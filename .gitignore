@@ -22,3 +22,7 @@ modules.order
 /acpi/
 *.aml
 *.fd
+
+# isolated worktrees and local superpowers scratch
+/.worktrees/
+/.superpowers/
