@@ -1,0 +1,775 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using PredatorHelper.Core.Config;
+using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Ec;
+
+namespace PredatorHelper.Core.Services;
+
+public interface IModeLedDaemon : IDisposable
+{
+    static readonly TimeSpan DefaultSettleDelay = TimeSpan.FromMilliseconds(200);
+    static readonly TimeSpan DefaultRgbYieldDuration = TimeSpan.FromMilliseconds(600);
+
+    bool IsEnabled { get; }
+    event Action<TimeSpan>? HardwareFlashTriggered;
+
+    void UpdateRules(IReadOnlyDictionary<ThermalMode, ModeLedRule> rules, bool restoreStockOnExit);
+    Task<HardwareResult> ApplyForModeAsync(ThermalMode mode, bool waitSettleDelay, CancellationToken ct = default);
+    Task<HardwareResult> PollOnceAsync(CancellationToken ct = default);
+    HardwareResult RestoreStock();
+}
+
+public sealed class ModeLedDaemon : IModeLedDaemon
+{
+    public static readonly TimeSpan DefaultSettleDelay = IModeLedDaemon.DefaultSettleDelay;
+    public static readonly TimeSpan DefaultRgbYieldDuration = IModeLedDaemon.DefaultRgbYieldDuration;
+    public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromMilliseconds(100);
+
+    private static readonly TimeSpan DisposeLockTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly IIt5570EcClient _ecClient;
+    private readonly ModeLedController _controller;
+    private readonly TimeProvider _timeProvider;
+    private readonly TimeSpan _settleDelay;
+    private readonly TimeSpan _rgbYieldDuration;
+    private readonly TimeSpan _pollInterval;
+    private readonly SemaphoreSlim _smbusLock = new(1, 1);
+    private readonly object _stateSync = new();
+    private readonly CancellationTokenSource _disposeCts = new();
+
+    private Dictionary<ThermalMode, ModeLedRule> _rules = [];
+    private bool _restoreStockOnExit;
+    private ThermalMode? _lastEcReadMode;
+    private ThermalMode? _lastHandledMode;
+    private ThermalMode? _pendingMode;
+    private CancellationTokenSource? _pendingSettleCts;
+    private long _applyGeneration;
+
+    private ITimer? _pollTimer;
+    private CancellationTokenSource? _loopCts;
+    private long _loopGeneration;
+    private bool _loopActive;
+    private int _pollInProgress;
+    private int _disposed;
+
+    public ModeLedDaemon(
+        IIt5570EcClient ecClient,
+        TimeProvider? timeProvider = null,
+        TimeSpan? settleDelay = null,
+        TimeSpan? rgbYieldDuration = null,
+        TimeSpan? pollInterval = null)
+    {
+        ArgumentNullException.ThrowIfNull(ecClient);
+        if (settleDelay.HasValue && settleDelay.Value < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(settleDelay), "Settle delay cannot be negative.");
+        }
+
+        if (rgbYieldDuration.HasValue && rgbYieldDuration.Value < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(rgbYieldDuration), "RGB yield duration cannot be negative.");
+        }
+
+        if (pollInterval.HasValue && pollInterval.Value <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pollInterval), "Poll interval must be positive.");
+        }
+
+        _ecClient = ecClient;
+        _controller = new ModeLedController(ecClient);
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _settleDelay = settleDelay ?? DefaultSettleDelay;
+        _rgbYieldDuration = rgbYieldDuration ?? DefaultRgbYieldDuration;
+        _pollInterval = pollInterval ?? DefaultPollInterval;
+    }
+
+    public bool IsEnabled => Volatile.Read(ref _disposed) == 0 && _ecClient.IsAvailable;
+
+    public event Action<TimeSpan>? HardwareFlashTriggered;
+
+    public void UpdateRules(IReadOnlyDictionary<ThermalMode, ModeLedRule> rules, bool restoreStockOnExit)
+    {
+        ArgumentNullException.ThrowIfNull(rules);
+
+        var copy = new Dictionary<ThermalMode, ModeLedRule>(rules.Count);
+        foreach ((ThermalMode mode, ModeLedRule? rule) in rules)
+        {
+            if (!Enum.IsDefined(mode))
+            {
+                throw new ArgumentOutOfRangeException(nameof(rules), mode, $"Unknown thermal mode '{mode}'.");
+            }
+
+            ArgumentNullException.ThrowIfNull(rule);
+            copy[mode] = rule;
+        }
+
+        lock (_stateSync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            _rules = copy;
+            _restoreStockOnExit = restoreStockOnExit;
+        }
+    }
+
+    public async Task<HardwareResult> ApplyForModeAsync(
+        ThermalMode mode,
+        bool waitSettleDelay,
+        CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (!Enum.IsDefined(mode))
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.InvalidArgument,
+                $"Unknown thermal mode '{mode}'.");
+        }
+
+        if (Volatile.Read(ref _disposed) != 0 || !_ecClient.IsAvailable)
+        {
+            CancelPendingSettle();
+            return HardwareResult.Fail(
+                HardwareStatus.Unavailable,
+                "IT5570 EC client is not available.");
+        }
+
+        ApplyReservation? reservation;
+        bool noRuleApplied;
+        lock (_stateSync)
+        {
+            if (Volatile.Read(ref _disposed) != 0 || !_ecClient.IsAvailable)
+            {
+                CancelPendingSettleLocked();
+                return HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "IT5570 EC client is not available.");
+            }
+
+            reservation = ReserveApplyLocked(mode, waitSettleDelay, ct, out noRuleApplied);
+        }
+
+        if (noRuleApplied)
+        {
+            return HardwareResult.Ok();
+        }
+
+        return await ExecuteReservationAsync(reservation!, ct).ConfigureAwait(false);
+    }
+
+    public async Task<HardwareResult> PollOnceAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        if (Volatile.Read(ref _disposed) != 0 || !_ecClient.IsAvailable)
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.Unavailable,
+                "IT5570 EC client is not available.");
+        }
+
+        ApplyReservation? reservation;
+        bool noRuleApplied;
+
+        using var acquireCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+        try
+        {
+            await _smbusLock.WaitAsync(acquireCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            if (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            return HardwareResult.Fail(
+                HardwareStatus.Unavailable,
+                "ModeLedDaemon has been disposed.");
+        }
+
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0 || !_ecClient.IsAvailable)
+            {
+                return HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "IT5570 EC client is not available.");
+            }
+
+            HardwareResult<ThermalMode> modeResult = ReadCurrentEcModeSafe();
+            if (!modeResult.IsOk)
+            {
+                return HardwareResult.Fail(modeResult.Status, modeResult.Message, modeResult.FirmwareCode);
+            }
+
+            ThermalMode observed = modeResult.Value;
+
+            lock (_stateSync)
+            {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    return HardwareResult.Fail(
+                        HardwareStatus.Unavailable,
+                        "ModeLedDaemon has been disposed.");
+                }
+
+                if (_lastEcReadMode is null && _lastHandledMode is null)
+                {
+                    _lastEcReadMode = observed;
+                    if (_pendingMode is null)
+                    {
+                        _lastHandledMode = observed;
+                    }
+
+                    return HardwareResult.Ok();
+                }
+
+                if (_pendingMode.HasValue)
+                {
+                    if (observed == _pendingMode.Value)
+                    {
+                        _lastEcReadMode = observed;
+                        return HardwareResult.Ok();
+                    }
+
+                    if (_lastEcReadMode.HasValue && observed == _lastEcReadMode.Value)
+                    {
+                        return HardwareResult.Ok();
+                    }
+                }
+                else if (_lastHandledMode.HasValue && observed == _lastHandledMode.Value)
+                {
+                    _lastEcReadMode = observed;
+                    return HardwareResult.Ok();
+                }
+
+                _lastEcReadMode = observed;
+                reservation = ReserveApplyLocked(observed, waitSettleDelay: true, ct, out noRuleApplied);
+            }
+        }
+        finally
+        {
+            _smbusLock.Release();
+        }
+
+        if (noRuleApplied)
+        {
+            return HardwareResult.Ok();
+        }
+
+        return await ExecuteReservationAsync(reservation!, ct).ConfigureAwait(false);
+    }
+
+    public HardwareResult RestoreStock()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || !_ecClient.IsAvailable)
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.Unavailable,
+                "IT5570 EC client is not available.");
+        }
+
+        CancelPendingSettle();
+
+        _smbusLock.Wait();
+        bool flashTriggered = false;
+        HardwareResult result;
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0 || !_ecClient.IsAvailable)
+            {
+                return HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "IT5570 EC client is not available.");
+            }
+
+            result = RestoreStockCore(out ThermalMode? restoredMode);
+            if (result.IsOk && restoredMode.HasValue)
+            {
+                flashTriggered = true;
+                lock (_stateSync)
+                {
+                    _lastEcReadMode = restoredMode.Value;
+                    _lastHandledMode = restoredMode.Value;
+                }
+            }
+        }
+        finally
+        {
+            _smbusLock.Release();
+        }
+
+        if (flashTriggered && Volatile.Read(ref _disposed) == 0)
+        {
+            HardwareFlashTriggered?.Invoke(_rgbYieldDuration);
+        }
+
+        return result;
+    }
+
+    public void StartBackgroundLoop()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        lock (_stateSync)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_pollTimer is not null)
+            {
+                return;
+            }
+
+            long generation = ++_loopGeneration;
+            _loopActive = true;
+            _loopCts = new CancellationTokenSource();
+            _pollTimer = _timeProvider.CreateTimer(OnTimerTick, state: generation, _pollInterval, _pollInterval);
+        }
+    }
+
+    public void StopBackgroundLoop()
+    {
+        ITimer? timer;
+        CancellationTokenSource? loopCts;
+
+        lock (_stateSync)
+        {
+            timer = _pollTimer;
+            loopCts = _loopCts;
+            _pollTimer = null;
+            _loopCts = null;
+            _loopActive = false;
+            _loopGeneration++;
+        }
+
+        if (loopCts is not null)
+        {
+            try
+            {
+                loopCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            loopCts.Dispose();
+        }
+
+        timer?.Dispose();
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        ITimer? timer;
+        CancellationTokenSource? loopCts;
+        bool shouldRestore;
+
+        lock (_stateSync)
+        {
+            timer = _pollTimer;
+            loopCts = _loopCts;
+            _pollTimer = null;
+            _loopCts = null;
+            _loopActive = false;
+            _loopGeneration++;
+            shouldRestore = _restoreStockOnExit;
+            CancelPendingSettleLocked();
+        }
+
+        if (loopCts is not null)
+        {
+            try
+            {
+                loopCts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            loopCts.Dispose();
+        }
+
+        timer?.Dispose();
+
+        try
+        {
+            _disposeCts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        if (shouldRestore)
+        {
+            bool acquired = false;
+            try
+            {
+                acquired = _smbusLock.Wait(DisposeLockTimeout);
+                if (_ecClient.IsAvailable)
+                {
+                    _ = RestoreStockCore(out _);
+                }
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine($"ModeLedDaemon.Dispose failed to restore stock Mode LED: {ex.Message}");
+            }
+            finally
+            {
+                if (acquired)
+                {
+                    _smbusLock.Release();
+                }
+            }
+        }
+    }
+
+    private void OnTimerTick(object? state)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || state is not long callbackGeneration)
+        {
+            return;
+        }
+
+        CancellationToken loopToken;
+        lock (_stateSync)
+        {
+            if (Volatile.Read(ref _disposed) != 0 ||
+                !_loopActive ||
+                callbackGeneration != _loopGeneration ||
+                _loopCts is null)
+            {
+                return;
+            }
+
+            loopToken = _loopCts.Token;
+        }
+
+        if (Interlocked.CompareExchange(ref _pollInProgress, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _ = RunBackgroundPollAsync(callbackGeneration, loopToken);
+    }
+
+    private async Task RunBackgroundPollAsync(long callbackGeneration, CancellationToken loopToken)
+    {
+        try
+        {
+            lock (_stateSync)
+            {
+                if (Volatile.Read(ref _disposed) != 0 ||
+                    !_loopActive ||
+                    callbackGeneration != _loopGeneration)
+                {
+                    return;
+                }
+            }
+
+            _ = await PollOnceAsync(loopToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"ModeLedDaemon background poll failed: {ex.Message}");
+        }
+        finally
+        {
+            Volatile.Write(ref _pollInProgress, 0);
+        }
+    }
+
+    private ApplyReservation? ReserveApplyLocked(
+        ThermalMode mode,
+        bool waitSettleDelay,
+        CancellationToken callerCt,
+        out bool noRuleApplied)
+    {
+        long generation = ++_applyGeneration;
+        CancelPendingSettleLocked();
+
+        if (!_rules.ContainsKey(mode))
+        {
+            _lastHandledMode = mode;
+            noRuleApplied = true;
+            return null;
+        }
+
+        noRuleApplied = false;
+        _pendingMode = mode;
+
+        var settleCts = new CancellationTokenSource();
+        var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+            callerCt,
+            settleCts.Token,
+            _disposeCts.Token);
+
+        _pendingSettleCts = settleCts;
+        return new ApplyReservation(mode, generation, waitSettleDelay, settleCts, linkedCts);
+    }
+
+    private void CancelPendingSettle()
+    {
+        lock (_stateSync)
+        {
+            _applyGeneration++;
+            CancelPendingSettleLocked();
+        }
+    }
+
+    private void CancelPendingSettleLocked()
+    {
+        _pendingMode = null;
+        CancellationTokenSource? pending = _pendingSettleCts;
+        _pendingSettleCts = null;
+
+        if (pending is not null)
+        {
+            try
+            {
+                pending.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
+    private async Task<HardwareResult> ExecuteReservationAsync(
+        ApplyReservation reservation,
+        CancellationToken callerCt)
+    {
+        bool flashTriggered = false;
+        HardwareResult result;
+
+        try
+        {
+            if (reservation.WaitSettleDelay && _settleDelay > TimeSpan.Zero)
+            {
+                await Task.Delay(_settleDelay, _timeProvider, reservation.LinkedCts.Token).ConfigureAwait(false);
+            }
+
+            await _smbusLock.WaitAsync(reservation.LinkedCts.Token).ConfigureAwait(false);
+            try
+            {
+                ModeLedRule? rule;
+                lock (_stateSync)
+                {
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        return HardwareResult.Fail(
+                            HardwareStatus.Unavailable,
+                            "ModeLedDaemon has been disposed.");
+                    }
+
+                    if (reservation.Generation != _applyGeneration ||
+                        reservation.SettleCts.IsCancellationRequested)
+                    {
+                        return HardwareResult.Ok();
+                    }
+
+                    if (!_rules.TryGetValue(reservation.Mode, out rule))
+                    {
+                        _pendingMode = null;
+                        _lastHandledMode = reservation.Mode;
+                        return HardwareResult.Ok();
+                    }
+                }
+
+                if (!_ecClient.IsAvailable)
+                {
+                    ClearPendingIfCurrent(reservation.Generation);
+                    return HardwareResult.Fail(
+                        HardwareStatus.Unavailable,
+                        "IT5570 EC client is not available.");
+                }
+
+                HardwareResult presetResult = ExecuteEcCall(() => _controller.ApplyPreset(rule.PresetCode));
+                if (!presetResult.IsOk)
+                {
+                    lock (_stateSync)
+                    {
+                        if (reservation.Generation == _applyGeneration)
+                        {
+                            _pendingMode = null;
+                            if (presetResult.Status == HardwareStatus.InvalidArgument)
+                            {
+                                _lastHandledMode = reservation.Mode;
+                            }
+                        }
+                    }
+
+                    return presetResult;
+                }
+
+                // 0xCD succeeded on hardware and triggered the keyboard + button flash.
+                flashTriggered = true;
+
+                lock (_stateSync)
+                {
+                    if (reservation.Generation == _applyGeneration)
+                    {
+                        _pendingMode = null;
+                        _lastHandledMode = reservation.Mode;
+                        _lastEcReadMode = reservation.Mode;
+                    }
+                }
+
+                result = ExecuteEcCall(() => _controller.ApplyEffect(rule.Effect, rule.EffectSpeed));
+            }
+            finally
+            {
+                _smbusLock.Release();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            ClearPendingIfCurrent(reservation.Generation);
+
+            if (callerCt.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "ModeLedDaemon has been disposed.");
+            }
+
+            return HardwareResult.Ok();
+        }
+        finally
+        {
+            lock (_stateSync)
+            {
+                if (ReferenceEquals(_pendingSettleCts, reservation.SettleCts))
+                {
+                    _pendingSettleCts = null;
+                }
+            }
+
+            reservation.LinkedCts.Dispose();
+            reservation.SettleCts.Dispose();
+        }
+
+        if (flashTriggered && Volatile.Read(ref _disposed) == 0)
+        {
+            HardwareFlashTriggered?.Invoke(_rgbYieldDuration);
+        }
+
+        return result;
+    }
+
+    private void ClearPendingIfCurrent(long generation)
+    {
+        lock (_stateSync)
+        {
+            if (generation == _applyGeneration)
+            {
+                _pendingMode = null;
+            }
+        }
+    }
+
+    private HardwareResult<ThermalMode> ReadCurrentEcModeSafe()
+    {
+        try
+        {
+            ThermalMode? mode = _ecClient.ReadCurrentEcMode();
+            if (mode is null)
+            {
+                return HardwareResult<ThermalMode>.Fail(
+                    HardwareStatus.Unavailable,
+                    "Current EC thermal mode could not be determined.");
+            }
+
+            return HardwareResult<ThermalMode>.Ok(mode.Value);
+        }
+        catch (TimeoutException ex)
+        {
+            return HardwareResult<ThermalMode>.Fail(
+                HardwareStatus.BusError,
+                $"Timed out reading current EC thermal mode: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException)
+        {
+            return HardwareResult<ThermalMode>.Fail(
+                HardwareStatus.TransportError,
+                $"Failed reading current EC thermal mode: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            return HardwareResult<ThermalMode>.Fail(
+                HardwareStatus.Unavailable,
+                $"IT5570 EC client is not available: {ex.Message}");
+        }
+    }
+
+    private HardwareResult RestoreStockCore(out ThermalMode? restoredMode)
+    {
+        restoredMode = null;
+        if (!_ecClient.IsAvailable)
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.Unavailable,
+                "IT5570 EC client is not available.");
+        }
+
+        HardwareResult<ThermalMode> modeResult = ReadCurrentEcModeSafe();
+        if (!modeResult.IsOk)
+        {
+            return HardwareResult.Fail(modeResult.Status, modeResult.Message, modeResult.FirmwareCode);
+        }
+
+        restoredMode = modeResult.Value;
+        byte stockCode = ThermalModeMap.ToStockLedCode(modeResult.Value);
+        return ExecuteEcCall(() => _controller.ApplyPreset(stockCode));
+    }
+
+    private static HardwareResult ExecuteEcCall(Func<HardwareResult> action)
+    {
+        try
+        {
+            return action();
+        }
+        catch (TimeoutException ex)
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.BusError,
+                $"IT5570 EC operation timed out: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is Win32Exception or IOException)
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.TransportError,
+                $"IT5570 EC transport error: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.Unavailable,
+                $"IT5570 EC client is not available: {ex.Message}");
+        }
+    }
+
+    private sealed record ApplyReservation(
+        ThermalMode Mode,
+        long Generation,
+        bool WaitSettleDelay,
+        CancellationTokenSource SettleCts,
+        CancellationTokenSource LinkedCts);
+}

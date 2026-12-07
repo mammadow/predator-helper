@@ -1,0 +1,740 @@
+using System.ComponentModel;
+using PredatorHelper.Core.Config;
+using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Ec;
+using PredatorHelper.Core.Services;
+
+namespace PredatorHelper.Tests.Services;
+
+public sealed class ModeLedDaemonTests
+{
+    private sealed class FakeIt5570EcClient : IIt5570EcClient
+    {
+        private readonly object _gate = new();
+
+        public bool IsAvailable { get; set; } = true;
+        public int ConsecutiveBusErrors { get; set; }
+        public ThermalMode? CurrentEcMode { get; set; } = ThermalMode.Balanced;
+        public Exception? ReadModeException { get; set; }
+        public HardwareResult NextSequenceResult { get; set; } = HardwareResult.Ok();
+        public Func<IReadOnlyList<SmbusStep>, bool, HardwareResult>? SequenceHandler { get; set; }
+        public Action? OnReadMode { get; set; }
+
+        public int ReadModeCount { get; private set; }
+        public List<(IReadOnlyList<SmbusStep> Steps, bool WaitQuietWindow)> Sequences { get; } = [];
+
+        public HardwareResult Initialize() =>
+            IsAvailable
+                ? HardwareResult.Ok()
+                : HardwareResult.Fail(HardwareStatus.Unavailable, "Unavailable");
+
+        public byte ReadXram(ushort addr) => 0;
+
+        public ThermalMode? ReadCurrentEcMode()
+        {
+            lock (_gate)
+            {
+                ReadModeCount++;
+            }
+
+            OnReadMode?.Invoke();
+
+            if (ReadModeException is not null)
+            {
+                throw ReadModeException;
+            }
+
+            return CurrentEcMode;
+        }
+
+        public (byte FanA, byte FanB) ReadFanPwmDuty() => (0, 0);
+
+        public void WriteSmbusDRegister(ushort addr, byte value)
+        {
+        }
+
+        public HardwareResult RunLightingSequence(IReadOnlyList<SmbusStep> steps, bool waitQuietWindow = true)
+        {
+            SmbusStep[] copy = steps.ToArray();
+            lock (_gate)
+            {
+                Sequences.Add((copy, waitQuietWindow));
+            }
+
+            return SequenceHandler is not null
+                ? SequenceHandler(copy, waitQuietWindow)
+                : NextSequenceResult;
+        }
+
+        public void ClearSequences()
+        {
+            lock (_gate)
+            {
+                Sequences.Clear();
+            }
+        }
+
+        public IReadOnlyList<(IReadOnlyList<SmbusStep> Steps, bool WaitQuietWindow)> SnapshotSequences()
+        {
+            lock (_gate)
+            {
+                return Sequences.ToArray();
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        private readonly object _lock = new();
+        private readonly List<FakeTimer> _timers = [];
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Volatile.Read(ref _ticks);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            lock (_lock)
+            {
+                var timer = new FakeTimer(this, callback, state, dueTime, period);
+                _timers.Add(timer);
+                return timer;
+            }
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            long target = Volatile.Read(ref _ticks) + delta.Ticks;
+            while (true)
+            {
+                FakeTimer? nextDue = null;
+                long earliestTick = long.MaxValue;
+
+                lock (_lock)
+                {
+                    foreach (FakeTimer timer in _timers)
+                    {
+                        if (!timer.Disposed &&
+                            timer.NextFireTick.HasValue &&
+                            timer.NextFireTick.Value <= target &&
+                            timer.NextFireTick.Value < earliestTick)
+                        {
+                            earliestTick = timer.NextFireTick.Value;
+                            nextDue = timer;
+                        }
+                    }
+
+                    if (nextDue is not null)
+                    {
+                        Volatile.Write(ref _ticks, earliestTick);
+                        nextDue.ScheduleNextLocked(earliestTick);
+                    }
+                }
+
+                if (nextDue is null)
+                {
+                    break;
+                }
+
+                nextDue.InvokeCallback();
+            }
+
+            Volatile.Write(ref _ticks, target);
+        }
+
+        private sealed class FakeTimer : ITimer
+        {
+            private readonly FakeTimeProvider _owner;
+            private readonly TimerCallback _callback;
+            private readonly object? _state;
+            private TimeSpan _period;
+
+            public FakeTimer(FakeTimeProvider owner, TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            {
+                _owner = owner;
+                _callback = callback;
+                _state = state;
+                _period = period;
+                NextFireTick = dueTime == Timeout.InfiniteTimeSpan
+                    ? null
+                    : Volatile.Read(ref _owner._ticks) + dueTime.Ticks;
+            }
+
+            public long? NextFireTick { get; private set; }
+            public bool Disposed { get; private set; }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (_owner._lock)
+                {
+                    if (Disposed)
+                    {
+                        return false;
+                    }
+
+                    _period = period;
+                    NextFireTick = dueTime == Timeout.InfiniteTimeSpan
+                        ? null
+                        : Volatile.Read(ref _owner._ticks) + dueTime.Ticks;
+                    return true;
+                }
+            }
+
+            public void ScheduleNextLocked(long firedAtTick)
+            {
+                if (Disposed)
+                {
+                    return;
+                }
+
+                NextFireTick = _period == Timeout.InfiniteTimeSpan || _period <= TimeSpan.Zero
+                    ? null
+                    : firedAtTick + _period.Ticks;
+            }
+
+            public void InvokeCallback()
+            {
+                bool shouldInvoke;
+                lock (_owner._lock)
+                {
+                    shouldInvoke = !Disposed;
+                }
+
+                if (shouldInvoke)
+                {
+                    _callback(_state);
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (_owner._lock)
+                {
+                    Disposed = true;
+                    NextFireTick = null;
+                }
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task PollOnceAsync_OnModeChange_WaitsSettleDelay_AppliesPresetAndEffect_AndSignals600msFlashYield()
+    {
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+
+        var rules = new Dictionary<ThermalMode, ModeLedRule>
+        {
+            [ThermalMode.Balanced] = new(3, ModeLedEffect.Static, 0),
+            [ThermalMode.Turbo] = new(7, ModeLedEffect.Breathing, 4),
+        };
+        daemon.UpdateRules(rules, restoreStockOnExit: false);
+
+        var flashYields = new List<TimeSpan>();
+        daemon.HardwareFlashTriggered += duration => flashYields.Add(duration);
+
+        // Initial poll records baseline mode without flashing.
+        HardwareResult initialPoll = await daemon.PollOnceAsync();
+        Assert.True(initialPoll.IsOk);
+        Assert.Empty(fakeEc.SnapshotSequences());
+        Assert.Empty(flashYields);
+
+        // EC 0x0554 switches from Balanced to Turbo.
+        fakeEc.CurrentEcMode = ThermalMode.Turbo;
+        Task<HardwareResult> changePollTask = daemon.PollOnceAsync();
+
+        // Must not send SMBus writes before the 200 ms settle window elapses.
+        fakeTime.Advance(TimeSpan.FromMilliseconds(199));
+        Assert.Empty(fakeEc.SnapshotSequences());
+        Assert.Empty(flashYields);
+        Assert.False(changePollTask.IsCompleted);
+
+        // At 200 ms settle completion, applies Preset(7) + Breathing(4) and signals 600 ms yield.
+        fakeTime.Advance(TimeSpan.FromMilliseconds(1));
+        HardwareResult changeResult = await changePollTask;
+        Assert.True(changeResult.IsOk);
+
+        IReadOnlyList<(IReadOnlyList<SmbusStep> Steps, bool WaitQuietWindow)> sequences = fakeEc.SnapshotSequences();
+        Assert.Equal(2, sequences.Count);
+
+        Assert.True(sequences[0].WaitQuietWindow);
+        Assert.Equal(4, sequences[0].Steps.Count);
+        AssertWriteWord(sequences[0].Steps[0], 0x00, 0xFC81);
+        AssertBlockWrite(sequences[0].Steps[1], 0x03, [7]);
+        AssertWriteWord(sequences[0].Steps[2], 0x00, 0xE080);
+        AssertWriteByte(sequences[0].Steps[3], 0x01, 0xCD);
+
+        Assert.True(sequences[1].WaitQuietWindow);
+        Assert.Equal(4, sequences[1].Steps.Count);
+        AssertWriteWord(sequences[1].Steps[0], 0x00, 0xFD81);
+        AssertBlockWrite(sequences[1].Steps[1], 0x03, [0x01, 4]);
+        AssertWriteWord(sequences[1].Steps[2], 0x00, 0xE080);
+        AssertWriteByte(sequences[1].Steps[3], 0x01, 0xA1);
+
+        TimeSpan yield = Assert.Single(flashYields);
+        Assert.Equal(TimeSpan.FromMilliseconds(600), yield);
+        Assert.Equal(IModeLedDaemon.DefaultSettleDelay, TimeSpan.FromMilliseconds(200));
+        Assert.Equal(IModeLedDaemon.DefaultRgbYieldDuration, TimeSpan.FromMilliseconds(600));
+    }
+
+    [Fact]
+    public async Task PollOnceAsync_WhenModeUnchanged_DoesNotResendFlash()
+    {
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Balanced] = new(7, ModeLedEffect.Cycle, 3),
+            },
+            restoreStockOnExit: false);
+
+        int flashCount = 0;
+        daemon.HardwareFlashTriggered += _ => flashCount++;
+
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+
+        Assert.Empty(fakeEc.SnapshotSequences());
+        Assert.Equal(0, flashCount);
+
+        // Even after explicitly applying Balanced, subsequent unchanged polls send zero writes.
+        Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+        Assert.Equal(2, fakeEc.SnapshotSequences().Count);
+        Assert.Equal(1, flashCount);
+
+        fakeEc.ClearSequences();
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+
+        Assert.Empty(fakeEc.SnapshotSequences());
+        Assert.Equal(1, flashCount);
+    }
+
+    [Fact]
+    public void Dispose_WhenRestoreStockOnExitEnabled_CallsRestoreStock()
+    {
+        // 1. restoreStockOnExit == true -> sends stock preset for current EC mode.
+        var ecEnabled = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Turbo };
+        var daemonEnabled = new ModeLedDaemon(ecEnabled, new FakeTimeProvider());
+        daemonEnabled.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Turbo] = new(7, ModeLedEffect.Breathing, 5),
+            },
+            restoreStockOnExit: true);
+
+        Assert.True(daemonEnabled.IsEnabled);
+        daemonEnabled.Dispose();
+        Assert.False(daemonEnabled.IsEnabled);
+
+        (IReadOnlyList<SmbusStep> steps, bool waitQuiet) = Assert.Single(ecEnabled.SnapshotSequences());
+        Assert.True(waitQuiet);
+        Assert.Equal(4, steps.Count);
+        AssertWriteWord(steps[0], 0x00, 0xFC81);
+        AssertBlockWrite(steps[1], 0x03, [ThermalModeMap.ToStockLedCode(ThermalMode.Turbo)]);
+        AssertWriteWord(steps[2], 0x00, 0xE080);
+        AssertWriteByte(steps[3], 0x01, 0xCD);
+
+        // Second Dispose is a no-op.
+        daemonEnabled.Dispose();
+        Assert.Single(ecEnabled.SnapshotSequences());
+
+        // 2. restoreStockOnExit == false -> skips stock restore on Dispose.
+        var ecDisabled = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Turbo };
+        var daemonDisabled = new ModeLedDaemon(ecDisabled, new FakeTimeProvider());
+        daemonDisabled.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Turbo] = new(7, ModeLedEffect.Breathing, 5),
+            },
+            restoreStockOnExit: false);
+
+        daemonDisabled.Dispose();
+        Assert.Empty(ecDisabled.SnapshotSequences());
+    }
+
+    [Fact]
+    public async Task ApplyForModeAsync_WhenEcUnavailable_ReturnsUnavailableWithoutThrowing()
+    {
+        var fakeEc = new FakeIt5570EcClient { IsAvailable = false };
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Turbo] = new(7, ModeLedEffect.Breathing, 4),
+            },
+            restoreStockOnExit: true);
+
+        Assert.False(daemon.IsEnabled);
+
+        HardwareResult applyResult = await daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: true);
+        HardwareResult pollResult = await daemon.PollOnceAsync();
+        HardwareResult restoreResult = daemon.RestoreStock();
+
+        Assert.Equal(HardwareStatus.Unavailable, applyResult.Status);
+        Assert.Equal(HardwareStatus.Unavailable, pollResult.Status);
+        Assert.Equal(HardwareStatus.Unavailable, restoreResult.Status);
+        Assert.Empty(fakeEc.SnapshotSequences());
+    }
+
+    [Fact]
+    public async Task ApplyForModeAsync_WhenRapidOverlappingModeSwitches_CancelsStaleSettleAndAppliesOnlyLatest()
+    {
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Performance] = new(6, ModeLedEffect.Static, 0),
+                [ThermalMode.Turbo] = new(86, ModeLedEffect.Cycle, 9),
+            },
+            restoreStockOnExit: false);
+
+        var yields = new List<TimeSpan>();
+        daemon.HardwareFlashTriggered += d => yields.Add(d);
+
+        // Start Performance settle timer at t = 0.
+        Task<HardwareResult> firstTask = daemon.ApplyForModeAsync(ThermalMode.Performance, waitSettleDelay: true);
+
+        // At t = 100 ms, rapidly switch to Turbo (cancels stale Performance settle).
+        fakeTime.Advance(TimeSpan.FromMilliseconds(100));
+        Task<HardwareResult> secondTask = daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: true);
+
+        HardwareResult firstResult = await firstTask;
+        Assert.True(firstResult.IsOk);
+        Assert.Empty(fakeEc.SnapshotSequences());
+
+        // At t = 200 ms (where stale Performance timer would have fired), nothing is sent.
+        fakeTime.Advance(TimeSpan.FromMilliseconds(100));
+        Assert.Empty(fakeEc.SnapshotSequences());
+        Assert.False(secondTask.IsCompleted);
+
+        // At t = 300 ms (200 ms after Turbo request), only Turbo preset + Cycle(9) execute.
+        fakeTime.Advance(TimeSpan.FromMilliseconds(100));
+        HardwareResult secondResult = await secondTask;
+        Assert.True(secondResult.IsOk);
+
+        IReadOnlyList<(IReadOnlyList<SmbusStep> Steps, bool WaitQuietWindow)> sequences = fakeEc.SnapshotSequences();
+        Assert.Equal(2, sequences.Count);
+        AssertBlockWrite(sequences[0].Steps[1], 0x03, [86]);
+        AssertBlockWrite(sequences[1].Steps[1], 0x03, [0x01, 9]);
+        AssertWriteByte(sequences[1].Steps[3], 0x01, (byte)ModeLedEffect.Cycle);
+        Assert.Single(yields, IModeLedDaemon.DefaultRgbYieldDuration);
+    }
+
+    [Fact]
+    public async Task PollOnceAsync_WhenEcDriftsBackToStockAfterApply_ReappliesRuleAfterSettleDelay()
+    {
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Balanced] = new(37, ModeLedEffect.Breathing, 2),
+                [ThermalMode.Turbo] = new(7, ModeLedEffect.Static, 0),
+            },
+            restoreStockOnExit: false);
+
+        // ScenarioEngine applies Turbo immediately.
+        Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false)).IsOk);
+        fakeEc.ClearSequences();
+
+        // Poll seeing Turbo matches last applied mode -> zero writes.
+        fakeEc.CurrentEcMode = ThermalMode.Turbo;
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+        Assert.Empty(fakeEc.SnapshotSequences());
+
+        // EC 0x0554 drifts back to Balanced -> PollOnceAsync waits 200 ms and applies Balanced rule.
+        fakeEc.CurrentEcMode = ThermalMode.Balanced;
+        Task<HardwareResult> driftPoll = daemon.PollOnceAsync();
+
+        fakeTime.Advance(TimeSpan.FromMilliseconds(199));
+        Assert.Empty(fakeEc.SnapshotSequences());
+
+        fakeTime.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.True((await driftPoll).IsOk);
+
+        IReadOnlyList<(IReadOnlyList<SmbusStep> Steps, bool WaitQuietWindow)> sequences = fakeEc.SnapshotSequences();
+        Assert.Equal(2, sequences.Count);
+        AssertBlockWrite(sequences[0].Steps[1], 0x03, [37]);
+        AssertBlockWrite(sequences[1].Steps[1], 0x03, [0x01, 2]);
+        AssertWriteByte(sequences[1].Steps[3], 0x01, (byte)ModeLedEffect.Breathing);
+    }
+
+    [Fact]
+    public async Task PollOnceAsync_WhenEcReadThrowsOrReturnsUnknown_MapsErrorsGracefullyAndPreservesBaseline()
+    {
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Balanced] = new(7, ModeLedEffect.Static, 0),
+            },
+            restoreStockOnExit: false);
+
+        // Establish Balanced baseline.
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+
+        fakeEc.ReadModeException = new TimeoutException("ISA lock timeout");
+        Assert.Equal(HardwareStatus.BusError, (await daemon.PollOnceAsync()).Status);
+
+        fakeEc.ReadModeException = new Win32Exception(5, "Access denied");
+        Assert.Equal(HardwareStatus.TransportError, (await daemon.PollOnceAsync()).Status);
+
+        fakeEc.ReadModeException = new InvalidOperationException("Not initialized");
+        Assert.Equal(HardwareStatus.Unavailable, (await daemon.PollOnceAsync()).Status);
+
+        fakeEc.ReadModeException = null;
+        fakeEc.CurrentEcMode = null;
+        Assert.Equal(HardwareStatus.Unavailable, (await daemon.PollOnceAsync()).Status);
+
+        // Recovering back to Balanced must NOT trigger a spurious flash since baseline stayed Balanced.
+        fakeEc.CurrentEcMode = ThermalMode.Balanced;
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+        Assert.Empty(fakeEc.SnapshotSequences());
+    }
+
+    [Fact]
+    public async Task ApplyForModeAsync_HandlesPresetFailure_EffectFailure_MissingRule_AndCancellation()
+    {
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+
+        int flashCount = 0;
+        daemon.HardwareFlashTriggered += _ => flashCount++;
+
+        // 1. Preset failure must not send ApplyEffect or fire flash yield.
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Turbo] = new(7, ModeLedEffect.Breathing, 4),
+            },
+            restoreStockOnExit: false);
+        fakeEc.NextSequenceResult = HardwareResult.Fail(HardwareStatus.BusError, "Bus busy");
+
+        HardwareResult presetFail = await daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false);
+        Assert.Equal(HardwareStatus.BusError, presetFail.Status);
+        Assert.Single(fakeEc.SnapshotSequences());
+        Assert.Equal(0, flashCount);
+
+        // 2. Preset succeeds but effect is invalid -> flash yield still fires because 0xCD already ran.
+        fakeEc.ClearSequences();
+        fakeEc.NextSequenceResult = HardwareResult.Ok();
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Turbo] = new(7, (ModeLedEffect)0xFF, 4),
+            },
+            restoreStockOnExit: false);
+
+        HardwareResult effectFail = await daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false);
+        Assert.Equal(HardwareStatus.InvalidArgument, effectFail.Status);
+        Assert.Single(fakeEc.SnapshotSequences());
+        Assert.Equal(1, flashCount);
+
+        // 3. Mode without a configured rule sends zero SMBus writes and cancels stale pending Turbo timer.
+        fakeEc.ClearSequences();
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Turbo] = new(7, ModeLedEffect.Static, 0),
+            },
+            restoreStockOnExit: false);
+
+        Task<HardwareResult> pendingTurbo = daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: true);
+        HardwareResult missingRuleResult = await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: true);
+        Assert.True(missingRuleResult.IsOk);
+        Assert.True((await pendingTurbo).IsOk);
+        fakeTime.Advance(TimeSpan.FromMilliseconds(300));
+        Assert.Empty(fakeEc.SnapshotSequences());
+
+        // 4. Caller CancellationToken cancels cleanly without writing SMBus.
+        using var cts = new CancellationTokenSource();
+        Task<HardwareResult> cancelledTask = daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: true, cts.Token);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledTask);
+        fakeTime.Advance(TimeSpan.FromMilliseconds(300));
+        Assert.Empty(fakeEc.SnapshotSequences());
+    }
+
+    [Fact]
+    public void Dispose_WhenRestoreStockThrowsOrEcErrors_SwallowsErrorsCleanly()
+    {
+        var fakeEc = new FakeIt5570EcClient
+        {
+            CurrentEcMode = ThermalMode.Performance,
+            ReadModeException = new TimeoutException("Simulated EC read failure on shutdown"),
+        };
+
+        var daemon = new ModeLedDaemon(fakeEc, new FakeTimeProvider());
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Performance] = new(6, ModeLedEffect.Static, 0),
+            },
+            restoreStockOnExit: true);
+
+        Exception? ex = Record.Exception(() => daemon.Dispose());
+        Assert.Null(ex);
+        Assert.False(daemon.IsEnabled);
+
+        // Also test when sequence throws IOException directly.
+        var fakeEc2 = new FakeIt5570EcClient
+        {
+            CurrentEcMode = ThermalMode.Performance,
+            SequenceHandler = (_, _) => throw new IOException("Simulated driver failure"),
+        };
+        var daemon2 = new ModeLedDaemon(fakeEc2, new FakeTimeProvider());
+        daemon2.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Performance] = new(6, ModeLedEffect.Static, 0),
+            },
+            restoreStockOnExit: true);
+
+        Assert.Null(Record.Exception(() => daemon2.Dispose()));
+    }
+
+    [Fact]
+    public async Task BackgroundLoop_PollsViaTimeProvider_AndStopsCleanlyOnDispose()
+    {
+        var baselineReadTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var turboReadTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(
+            fakeEc,
+            fakeTime,
+            pollInterval: TimeSpan.FromMilliseconds(100));
+
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Turbo] = new(7, ModeLedEffect.Breathing, 4),
+            },
+            restoreStockOnExit: false);
+
+        var flashTcs = new TaskCompletionSource<TimeSpan>(TaskCreationOptions.RunContinuationsAsynchronously);
+        daemon.HardwareFlashTriggered += duration => flashTcs.TrySetResult(duration);
+
+        fakeEc.OnReadMode = () =>
+        {
+            if (fakeEc.ReadModeCount == 1)
+            {
+                baselineReadTcs.TrySetResult();
+            }
+            else if (fakeEc.ReadModeCount >= 2)
+            {
+                turboReadTcs.TrySetResult();
+            }
+        };
+
+        daemon.StartBackgroundLoop();
+
+        // First poll interval establishes Balanced baseline.
+        fakeTime.Advance(TimeSpan.FromMilliseconds(100));
+        await baselineReadTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Empty(fakeEc.SnapshotSequences());
+
+        // Switch EC mode to Turbo; second poll starts 200 ms settle delay.
+        fakeEc.CurrentEcMode = ThermalMode.Turbo;
+        fakeTime.Advance(TimeSpan.FromMilliseconds(100));
+        await turboReadTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        fakeTime.Advance(TimeSpan.FromMilliseconds(200));
+        TimeSpan yield = await flashTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(IModeLedDaemon.DefaultRgbYieldDuration, yield);
+        Assert.Equal(2, fakeEc.SnapshotSequences().Count);
+
+        daemon.StopBackgroundLoop();
+        int readsAtStop = fakeEc.ReadModeCount;
+        fakeTime.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(readsAtStop, fakeEc.ReadModeCount);
+    }
+
+    [Fact]
+    public async Task RestoreStock_PreventsPollOnceFromImmediatelyReapplyingCustomRule_AndClampsPresetAndSpeed()
+    {
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Turbo };
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Turbo] = new(0x87, ModeLedEffect.Cycle, 25),
+            },
+            restoreStockOnExit: false);
+
+        // Apply Turbo rule with out-of-range bit7 preset and speed > 9; controller masks/clamps cleanly.
+        Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false)).IsOk);
+        IReadOnlyList<(IReadOnlyList<SmbusStep> Steps, bool WaitQuietWindow)> applied = fakeEc.SnapshotSequences();
+        Assert.Equal(2, applied.Count);
+        AssertBlockWrite(applied[0].Steps[1], 0x03, [7]);
+        AssertBlockWrite(applied[1].Steps[1], 0x03, [0x01, 9]);
+
+        // Explicit RestoreStock sends stock preset (5) and prevents subsequent unchanged polls from re-flashing.
+        fakeEc.ClearSequences();
+        int yieldCount = 0;
+        daemon.HardwareFlashTriggered += _ => yieldCount++;
+
+        HardwareResult restoreResult = daemon.RestoreStock();
+        Assert.True(restoreResult.IsOk);
+        Assert.Equal(1, yieldCount);
+        (IReadOnlyList<SmbusStep> restoreSteps, _) = Assert.Single(fakeEc.SnapshotSequences());
+        AssertBlockWrite(restoreSteps[1], 0x03, [ThermalModeMap.ToStockLedCode(ThermalMode.Turbo)]);
+
+        fakeEc.ClearSequences();
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+        Assert.Empty(fakeEc.SnapshotSequences());
+    }
+
+    private static void AssertWriteWord(SmbusStep step, byte command, ushort word)
+    {
+        Assert.Equal(SmbusStepKind.WriteWord, step.Kind);
+        Assert.Equal(command, step.Command);
+        Assert.Equal(word, step.WordOrByte);
+        Assert.Null(step.BlockData);
+    }
+
+    private static void AssertWriteByte(SmbusStep step, byte command, byte value)
+    {
+        Assert.Equal(SmbusStepKind.WriteByte, step.Kind);
+        Assert.Equal(command, step.Command);
+        Assert.Equal(value, step.WordOrByte);
+        Assert.Null(step.BlockData);
+    }
+
+    private static void AssertBlockWrite(SmbusStep step, byte command, byte[] expectedData)
+    {
+        Assert.Equal(SmbusStepKind.BlockWrite, step.Kind);
+        Assert.Equal(command, step.Command);
+        Assert.Equal(expectedData, step.BlockData);
+    }
+}
