@@ -120,6 +120,7 @@ public sealed class AcerServiceManagerTests : IDisposable
     [InlineData("AASSvc")]
     [InlineData("Spooler")]
     [InlineData("inpoutx64")]
+    [InlineData("KillerNetworkService")]
     [InlineData("")]
     public void SetOptionalServiceEnabled_RejectsUnknownOrAcerBloatwareService(string serviceName)
     {
@@ -137,20 +138,27 @@ public sealed class AcerServiceManagerTests : IDisposable
     }
 
     [Fact]
+    public void OptionalThirdPartyServices_UsesVerifiedKillerServiceNameWithSpaces()
+    {
+        Assert.Contains("Killer Network Service", AcerServiceManager.OptionalThirdPartyServices);
+        Assert.DoesNotContain("KillerNetworkService", AcerServiceManager.OptionalThirdPartyServices);
+    }
+
+    [Fact]
     public void SetOptionalServiceEnabled_TogglesValidOptionalService()
     {
         var backend = FakeServiceControlBackend.CreateWithAllServicesAutoRunning();
         var manager = new AcerServiceManager(backend);
 
-        HardwareResult disableResult = manager.SetOptionalServiceEnabled("KillerNetworkService", enabled: false);
+        HardwareResult disableResult = manager.SetOptionalServiceEnabled("Killer Network Service", enabled: false);
         Assert.True(disableResult.IsOk, disableResult.Message);
-        Assert.Equal("Stopped", backend.GetService("KillerNetworkService").State);
-        Assert.Equal("disabled", backend.GetService("KillerNetworkService").StartType);
+        Assert.Equal("Stopped", backend.GetService("Killer Network Service").State);
+        Assert.Equal("disabled", backend.GetService("Killer Network Service").StartType);
 
-        HardwareResult enableResult = manager.SetOptionalServiceEnabled("KillerNetworkService", enabled: true);
+        HardwareResult enableResult = manager.SetOptionalServiceEnabled("Killer Network Service", enabled: true);
         Assert.True(enableResult.IsOk, enableResult.Message);
-        Assert.Equal("Running", backend.GetService("KillerNetworkService").State);
-        Assert.Equal("auto", backend.GetService("KillerNetworkService").StartType);
+        Assert.Equal("Running", backend.GetService("Killer Network Service").State);
+        Assert.Equal("auto", backend.GetService("Killer Network Service").StartType);
     }
 
     [Fact]
@@ -333,8 +341,8 @@ public sealed class AcerServiceManagerTests : IDisposable
         var backend = new FakeServiceControlBackend();
         var manager = new AcerServiceManager(backend);
 
-        HardwareResult enableResult = manager.SetOptionalServiceEnabled("KillerNetworkService", enabled: true);
-        HardwareResult disableResult = manager.SetOptionalServiceEnabled("KillerNetworkService", enabled: false);
+        HardwareResult enableResult = manager.SetOptionalServiceEnabled("Killer Network Service", enabled: true);
+        HardwareResult disableResult = manager.SetOptionalServiceEnabled("Killer Network Service", enabled: false);
 
         Assert.Equal(HardwareStatus.Unavailable, enableResult.Status);
         Assert.Equal(HardwareStatus.Unavailable, disableResult.Status);

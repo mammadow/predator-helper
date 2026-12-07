@@ -49,6 +49,27 @@ public class ProbeArgsTests
         Assert.Equal(HardwareStatus.InvalidArgument, ProbeArgs.Parse(["hotkeys", "abc"]).Status);
     }
 
+    [Fact]
+    public void Parse_DiffMisc_DefaultsTo15SecondsAndDoesNotRequireYes()
+    {
+        var def = ProbeArgs.Parse(["diff-misc"]);
+        Assert.True(def.IsOk);
+        Assert.Equal(ProbeCommand.DiffMisc, def.Value!.Command);
+        Assert.False(def.Value.ConfirmedWrite);
+        Assert.Equal(15, def.Value.DurationSeconds);
+
+        var custom = ProbeArgs.Parse(["diff-misc", "10"]);
+        Assert.True(custom.IsOk);
+        Assert.Equal(ProbeCommand.DiffMisc, custom.Value!.Command);
+        Assert.False(custom.Value.ConfirmedWrite);
+        Assert.Equal(10, custom.Value.DurationSeconds);
+
+        Assert.Equal(HardwareStatus.InvalidArgument, ProbeArgs.Parse(["diff-misc", "0"]).Status);
+        Assert.Equal(HardwareStatus.InvalidArgument, ProbeArgs.Parse(["diff-misc", "-5"]).Status);
+        Assert.Equal(HardwareStatus.InvalidArgument, ProbeArgs.Parse(["diff-misc", "abc"]).Status);
+        Assert.Equal(HardwareStatus.InvalidArgument, ProbeArgs.Parse(["diff-misc", "10", "extra"]).Status);
+    }
+
     [Theory]
     [InlineData("test-fan", ProbeCommand.TestFan)]
     [InlineData("test-battery", ProbeCommand.TestBattery)]
@@ -97,6 +118,7 @@ public class ProbeArgsTests
 
     [Theory]
     [InlineData("hotkeys")]
+    [InlineData("diff-misc")]
     [InlineData("test-fan", "--yes")]
     [InlineData("test-battery", "--yes")]
     [InlineData("test-nvapi-oc", "--yes")]

@@ -42,6 +42,7 @@ internal static class Program
         {
             ProbeCommand.ReadOnly => RunReadOnly(options),
             ProbeCommand.Hotkeys => RunHotkeys(options.DurationSeconds),
+            ProbeCommand.DiffMisc => RunDiffMisc(options.DurationSeconds),
             ProbeCommand.TestFan => RunTestFan(),
             ProbeCommand.TestBattery => RunTestBattery(),
             ProbeCommand.TestNvapiOc => RunTestNvapiOc(),
@@ -58,6 +59,7 @@ internal static class Program
         Console.WriteLine("Usage:");
         Console.WriteLine("  PredatorHelper.Probe [readonly] [--json <path>]");
         Console.WriteLine("  PredatorHelper.Probe hotkeys [seconds=15]");
+        Console.WriteLine("  PredatorHelper.Probe diff-misc [seconds=15]");
         Console.WriteLine("  PredatorHelper.Probe test-fan --yes");
         Console.WriteLine("  PredatorHelper.Probe test-battery --yes");
         Console.WriteLine("  PredatorHelper.Probe test-nvapi-oc --yes");
@@ -432,11 +434,12 @@ internal static class Program
     private static int RunHotkeys(int durationSeconds)
     {
         Console.WriteLine($"=== PredatorHelper.Probe (hotkeys: {durationSeconds} s) ===");
-        Console.WriteLine("Press Predator / Mode buttons (or Ctrl+C to stop early)...");
+        Console.WriteLine("Press Predator / Mode buttons (WMI + Raw Input + EC 0x0554; Ctrl+C to stop early)...");
 
         var consoleGate = new object();
         var transport = new SystemManagementWmiTransport();
         using var watcher = new AcerHotkeyWatcher(transport);
+        using var rawListener = new RawInputHotkeyListener();
         using var ec = new It5570EcClient(new InpoutPortIo());
 
         watcher.HotkeyReceived += evt =>
@@ -447,10 +450,38 @@ internal static class Program
             }
         };
 
+        rawListener.InputReceived += evt =>
+        {
+            lock (consoleGate)
+            {
+                if (evt.Kind == RawInputEventKind.Keyboard)
+                {
+                    Console.WriteLine(
+                        $"[{evt.Timestamp:HH:mm:ss.fff}] RAW KB   MakeCode=0x{evt.MakeCode:X4} Flags=0x{evt.Flags:X4} VKey=0x{evt.VKey:X4}");
+                }
+                else
+                {
+                    Console.WriteLine(
+                        $"[{evt.Timestamp:HH:mm:ss.fff}] RAW HID  bytes=[{FormatHexBytes(evt.RawHidBytes ?? [])}]");
+                }
+            }
+        };
+
         HardwareResult watchResult = watcher.Start();
         if (!watchResult.IsOk)
         {
-            Console.Error.WriteLine($"Failed to start WMI hotkey watcher: {FormatFailure(watchResult)}");
+            Console.WriteLine($"[warn] WMI hotkey watcher unavailable ({FormatFailure(watchResult)})");
+        }
+
+        HardwareResult rawResult = rawListener.Start();
+        if (!rawResult.IsOk)
+        {
+            Console.WriteLine($"[warn] Raw Input hotkey listener unavailable ({FormatFailure(rawResult)})");
+        }
+
+        if (!watchResult.IsOk && !rawResult.IsOk)
+        {
+            Console.Error.WriteLine("Both WMI and Raw Input hotkey listeners failed to start.");
             return 1;
         }
 
@@ -536,6 +567,133 @@ internal static class Program
         Console.WriteLine("Hotkey capture complete.");
         return 0;
     }
+
+    private static int RunDiffMisc(int durationSeconds)
+    {
+        Console.WriteLine($"=== PredatorHelper.Probe (diff-misc: {durationSeconds} s) ===");
+        var gamingWmi = new AcerGamingWmi(new SystemManagementWmiTransport());
+
+        if (!TryCaptureMiscSnapshot(gamingWmi, "Before", out Dictionary<byte, HardwareResult<byte>> before))
+        {
+            return 1;
+        }
+
+        Console.WriteLine($"Captured baseline GetGamingMiscSetting(0x00..0x20). Waiting {durationSeconds} s...");
+        Console.WriteLine("Flip one PredatorSense toggle now (or press Ctrl+C to capture post-snapshot early)...");
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(durationSeconds));
+        ConsoleCancelEventHandler cancelHandler = (_, e) =>
+        {
+            e.Cancel = true;
+            cts.Cancel();
+        };
+        Console.CancelKeyPress += cancelHandler;
+
+        try
+        {
+            for (int remaining = durationSeconds; remaining > 0 && !cts.IsCancellationRequested; remaining--)
+            {
+                if (remaining == durationSeconds || remaining <= 5 || remaining % 5 == 0)
+                {
+                    Console.WriteLine($"  {remaining} s remaining...");
+                }
+
+                try
+                {
+                    Task.Delay(1000, cts.Token).GetAwaiter().GetResult();
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            Console.CancelKeyPress -= cancelHandler;
+        }
+
+        if (!TryCaptureMiscSnapshot(gamingWmi, "After", out Dictionary<byte, HardwareResult<byte>> after))
+        {
+            return 1;
+        }
+
+        int changeCount = 0;
+        Console.WriteLine();
+        Console.WriteLine("--- Diff (0x00..0x20) ---");
+        for (byte id = 0x00; id <= 0x20; id++)
+        {
+            HardwareResult<byte> b = before[id];
+            HardwareResult<byte> a = after[id];
+            string label = GetMiscSettingLabel(id);
+            string idDisplay = label.Length > 0 ? $"0x{id:X2} ({label})" : $"0x{id:X2}";
+
+            if (b.IsOk && a.IsOk)
+            {
+                if (b.Value != a.Value)
+                {
+                    changeCount++;
+                    Console.WriteLine($"  [{idDisplay}] CHANGED: 0x{b.Value:X2} ({b.Value}) -> 0x{a.Value:X2} ({a.Value})");
+                }
+            }
+            else if (b.Status != a.Status || b.FirmwareCode != a.FirmwareCode)
+            {
+                changeCount++;
+                string beforeStr = b.IsOk ? $"0x{b.Value:X2} ({b.Value})" : FormatFailure(b);
+                string afterStr = a.IsOk ? $"0x{a.Value:X2} ({a.Value})" : FormatFailure(a);
+                Console.WriteLine($"  [{idDisplay}] STATUS CHANGED: {beforeStr} -> {afterStr}");
+            }
+        }
+
+        if (changeCount == 0)
+        {
+            Console.WriteLine("  No misc registers changed across 0x00..0x20.");
+        }
+        else
+        {
+            Console.WriteLine($"Total changed registers: {changeCount}");
+        }
+
+        return 0;
+    }
+
+    private static bool TryCaptureMiscSnapshot(
+        AcerGamingWmi gamingWmi,
+        string label,
+        out Dictionary<byte, HardwareResult<byte>> snapshot)
+    {
+        snapshot = new Dictionary<byte, HardwareResult<byte>>(33);
+        Console.WriteLine($"[{label}] Reading GetGamingMiscSetting(0x00..0x20):");
+
+        for (byte id = 0x00; id <= 0x20; id++)
+        {
+            HardwareResult<byte> reading = gamingWmi.GetMiscSettingRaw(id);
+            snapshot[id] = reading;
+
+            if (reading.IsOk)
+            {
+                string known = GetMiscSettingLabel(id);
+                string suffix = known.Length > 0 ? $" ({known})" : string.Empty;
+                Console.WriteLine($"  [0x{id:X2}{suffix}] 0x{reading.Value:X2} ({reading.Value})");
+            }
+            else if (reading.Status is HardwareStatus.AccessDenied or HardwareStatus.Unavailable)
+            {
+                Console.Error.WriteLine($"  [0x{id:X2}] Aborting {label} sweep: {FormatFailure(reading)}");
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string GetMiscSettingLabel(byte id) => id switch
+    {
+        AcerGamingMiscIds.GpuModeCurrent => nameof(AcerGamingMiscIds.GpuModeCurrent),
+        AcerGamingMiscIds.GpuModeSupported => nameof(AcerGamingMiscIds.GpuModeSupported),
+        AcerGamingMiscIds.SupportedProfiles => nameof(AcerGamingMiscIds.SupportedProfiles),
+        AcerGamingMiscIds.PlatformProfile => nameof(AcerGamingMiscIds.PlatformProfile),
+        _ => string.Empty,
+    };
 
     private static int RunTestFan()
     {

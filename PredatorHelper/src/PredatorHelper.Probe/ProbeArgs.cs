@@ -7,6 +7,7 @@ public enum ProbeCommand
 {
     ReadOnly,
     Hotkeys,
+    DiffMisc,
     TestFan,
     TestBattery,
     TestNvapiOc,
@@ -115,6 +116,24 @@ public static class ProbeArgs
                     }
 
                     command = ProbeCommand.Hotkeys;
+                    break;
+
+                case "diff-misc":
+                    if (positionals.Count > 2)
+                    {
+                        return InvalidArgs("Command 'diff-misc' accepts at most one [seconds] argument.");
+                    }
+
+                    if (positionals.Count == 2)
+                    {
+                        if (!int.TryParse(positionals[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out durationSeconds) ||
+                            durationSeconds <= 0)
+                        {
+                            return InvalidArgs($"Invalid diff-misc duration '{positionals[1]}'. Expected a positive integer.");
+                        }
+                    }
+
+                    command = ProbeCommand.DiffMisc;
                     break;
 
                 case "test-fan":

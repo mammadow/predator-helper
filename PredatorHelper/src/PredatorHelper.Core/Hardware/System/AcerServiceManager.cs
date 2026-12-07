@@ -44,7 +44,7 @@ public sealed class AcerServiceManager
         "AcerARTAIMMXDriverService",
         "AcerPixyService",
         "DtsApo4Service",
-        "KillerNetworkService",
+        "Killer Network Service",
         "KAPSService",
         "KNDBWM",
     ];
