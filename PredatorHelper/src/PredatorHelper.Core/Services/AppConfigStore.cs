@@ -13,6 +13,12 @@ public sealed record ConfigLoadResult(
 
 public sealed class AppConfigStore
 {
+    private const double MinSoftwareSpeed = 0.1;
+    private const double MaxSoftwareSpeed = 5.0;
+    private const int MinKeyframeDurationMs = 50;
+    private const int MaxKeyframeDurationMs = 60_000;
+    private const int MaxCustomKeyframes = 64;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -348,6 +354,21 @@ public sealed class AppConfigStore
             return false;
         }
 
+        if (scenario.Lighting.SoftwareParameters is SoftwareEffectParameters software)
+        {
+            if (!double.IsFinite(software.Speed))
+            {
+                validationError = $"Scenario '{scenario.Id}' Lighting.SoftwareParameters.Speed must be finite.";
+                return false;
+            }
+
+            if (software.CustomKeyframes is not null && software.CustomKeyframes.Any(kf => kf is null))
+            {
+                validationError = $"Scenario '{scenario.Id}' Lighting.SoftwareParameters.CustomKeyframes cannot contain null entries.";
+                return false;
+            }
+        }
+
         if (scenario.LinkedExecutables is null || scenario.LinkedExecutables.Any(exe => exe is null))
         {
             validationError = $"Scenario '{scenario.Id}' LinkedExecutables cannot be null or contain null entries.";
@@ -437,6 +458,9 @@ public sealed class AppConfigStore
                 Pulsar = pulsar,
                 SoftwareBrightness = ClampByte(scenario.Lighting.SoftwareBrightness, 0, 100),
                 SoftwareFpsCap = Math.Clamp(scenario.Lighting.SoftwareFpsCap, 1, 60),
+                SoftwareParameters = scenario.Lighting.SoftwareParameters is null
+                    ? null
+                    : NormalizeSoftwareParameters(scenario.Lighting.SoftwareParameters),
             };
 
             normalizedScenarios.Add(scenario with
@@ -460,6 +484,32 @@ public sealed class AppConfigStore
 
     private static byte ClampByte(byte value, int min, int max) =>
         (byte)Math.Clamp((int)value, min, max);
+
+    private static SoftwareEffectParameters NormalizeSoftwareParameters(SoftwareEffectParameters parameters)
+    {
+        double clampedSpeed = Math.Clamp(parameters.Speed, MinSoftwareSpeed, MaxSoftwareSpeed);
+
+        List<RgbTimelineKeyframe>? normalizedKeyframes = null;
+        if (parameters.CustomKeyframes is not null)
+        {
+            int count = Math.Min(parameters.CustomKeyframes.Count, MaxCustomKeyframes);
+            normalizedKeyframes = new List<RgbTimelineKeyframe>(count);
+            for (int i = 0; i < count; i++)
+            {
+                RgbTimelineKeyframe frame = parameters.CustomKeyframes[i];
+                normalizedKeyframes.Add(frame with
+                {
+                    DurationMs = Math.Clamp(frame.DurationMs, MinKeyframeDurationMs, MaxKeyframeDurationMs),
+                });
+            }
+        }
+
+        return parameters with
+        {
+            Speed = clampedSpeed,
+            CustomKeyframes = normalizedKeyframes,
+        };
+    }
 
     private static FanCurvePoint ClampFanCurvePoint(FanCurvePoint point) =>
         new(

@@ -27,6 +27,95 @@ public sealed record ModeLedRule(
     ModeLedEffect Effect = ModeLedEffect.Static,
     byte EffectSpeed = 0);
 
+public sealed record RgbTimelineKeyframe(
+    int DurationMs,
+    RgbColor Zone1,
+    RgbColor Zone2,
+    RgbColor Zone3,
+    RgbColor Zone4,
+    bool SmoothTransition = true);
+
+public sealed record SoftwareEffectParameters(
+    double Speed = 1.0,
+    bool Reversed = false,
+    RgbColor PrimaryColor = default,
+    RgbColor SecondaryColor = default,
+    List<RgbTimelineKeyframe>? CustomKeyframes = null)
+{
+    public static readonly RgbColor DefaultPrimaryColor = new(0x00, 0xAE, 0xC7);
+    public static readonly RgbColor DefaultSecondaryColor = new(0xFF, 0x20, 0x60);
+
+    /// <summary>
+    /// Parameterless JSON deserialization constructor so omitted fields in partial JSON
+    /// retain Predator Cyan primary and vivid magenta-red secondary defaults.
+    /// </summary>
+    [JsonConstructor]
+    public SoftwareEffectParameters()
+        : this(
+            Speed: 1.0,
+            Reversed: false,
+            PrimaryColor: DefaultPrimaryColor,
+            SecondaryColor: DefaultSecondaryColor,
+            CustomKeyframes: null)
+    {
+    }
+
+    public static SoftwareEffectParameters CreateDefault() => new();
+
+    public bool Equals(SoftwareEffectParameters? other)
+    {
+        if (other is null)
+        {
+            return false;
+        }
+
+        if (ReferenceEquals(this, other))
+        {
+            return true;
+        }
+
+        if (!EqualityComparer<double>.Default.Equals(Speed, other.Speed) ||
+            Reversed != other.Reversed ||
+            PrimaryColor != other.PrimaryColor ||
+            SecondaryColor != other.SecondaryColor)
+        {
+            return false;
+        }
+
+        if (ReferenceEquals(CustomKeyframes, other.CustomKeyframes))
+        {
+            return true;
+        }
+
+        if (CustomKeyframes is null || other.CustomKeyframes is null)
+        {
+            return false;
+        }
+
+        return CustomKeyframes.SequenceEqual(other.CustomKeyframes);
+    }
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Speed);
+        hash.Add(Reversed);
+        hash.Add(PrimaryColor);
+        hash.Add(SecondaryColor);
+
+        if (CustomKeyframes is not null)
+        {
+            hash.Add(CustomKeyframes.Count);
+            foreach (RgbTimelineKeyframe frame in CustomKeyframes)
+            {
+                hash.Add(frame);
+            }
+        }
+
+        return hash.ToHashCode();
+    }
+}
+
 public sealed record KeyboardLightingConfig(
     KeyboardLightingLayer ActiveLayer,
     KeyboardZones StaticZones,
@@ -34,7 +123,8 @@ public sealed record KeyboardLightingConfig(
     string SoftwareEffectId,
     byte SoftwareBrightness,
     int SoftwareFpsCap = 24,
-    bool PauseSoftwareOnBattery = true);
+    bool PauseSoftwareOnBattery = true,
+    SoftwareEffectParameters? SoftwareParameters = null);
 
 public sealed record ScenarioProfile(
     string Id,
@@ -167,7 +257,8 @@ public sealed record AppConfig(
                 SoftwareEffectId: "gradient-wave",
                 SoftwareBrightness: 100,
                 SoftwareFpsCap: 24,
-                PauseSoftwareOnBattery: true),
+                PauseSoftwareOnBattery: true,
+                SoftwareParameters: SoftwareEffectParameters.CreateDefault()),
             RefreshRateOverrideHz: null,
             LockWindowsKey: false,
             LinkedExecutables: []);
@@ -189,7 +280,8 @@ public sealed record AppConfig(
                 SoftwareEffectId: "gradient-wave",
                 SoftwareBrightness: 100,
                 SoftwareFpsCap: 24,
-                PauseSoftwareOnBattery: true),
+                PauseSoftwareOnBattery: true,
+                SoftwareParameters: SoftwareEffectParameters.CreateDefault()),
             RefreshRateOverrideHz: null,
             LockWindowsKey: false,
             LinkedExecutables: []);
@@ -211,7 +303,8 @@ public sealed record AppConfig(
                 SoftwareEffectId: "breathing",
                 SoftwareBrightness: 60,
                 SoftwareFpsCap: 24,
-                PauseSoftwareOnBattery: true),
+                PauseSoftwareOnBattery: true,
+                SoftwareParameters: SoftwareEffectParameters.CreateDefault()),
             RefreshRateOverrideHz: null,
             LockWindowsKey: false,
             LinkedExecutables: []);

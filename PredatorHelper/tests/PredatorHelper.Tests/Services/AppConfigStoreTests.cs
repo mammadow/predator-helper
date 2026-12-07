@@ -102,6 +102,16 @@ public sealed class AppConfigStoreTests : IDisposable
 
         Assert.Equal((ushort)0x75, cfg.Global.PredatorKeyMakeCode);
         Assert.Equal((ushort)0x02, cfg.Global.PredatorKeyFlags);
+
+        Assert.NotNull(dailyUse.Lighting.SoftwareParameters);
+        Assert.NotNull(gaming.Lighting.SoftwareParameters);
+        Assert.NotNull(quiet.Lighting.SoftwareParameters);
+        Assert.NotSame(dailyUse.Lighting.SoftwareParameters, gaming.Lighting.SoftwareParameters);
+        Assert.Equal(1.0, dailyUse.Lighting.SoftwareParameters!.Speed);
+        Assert.False(dailyUse.Lighting.SoftwareParameters.Reversed);
+        Assert.Equal(new RgbColor(0x00, 0xAE, 0xC7), dailyUse.Lighting.SoftwareParameters.PrimaryColor);
+        Assert.Equal(SoftwareEffectParameters.DefaultSecondaryColor, dailyUse.Lighting.SoftwareParameters.SecondaryColor);
+        Assert.Null(dailyUse.Lighting.SoftwareParameters.CustomKeyframes);
     }
 
     [Fact]
@@ -300,6 +310,7 @@ public sealed class AppConfigStoreTests : IDisposable
         yield return ["cpu-points-null-item", MutateDefaultJson(root => root["Scenarios"]![0]!["CustomFanCurve"]!["CpuPoints"] = new JsonArray { null })];
         yield return ["gpu-points-null-item", MutateDefaultJson(root => root["Scenarios"]![0]!["CustomFanCurve"]!["GpuPoints"] = new JsonArray { null })];
         yield return ["linked-executables-null-item", MutateDefaultJson(root => root["Scenarios"]![0]!["LinkedExecutables"] = new JsonArray { null })];
+        yield return ["custom-keyframes-null-item", MutateDefaultJson(root => root["Scenarios"]![0]!["Lighting"]!["SoftwareParameters"]!["CustomKeyframes"] = new JsonArray { null })];
         yield return ["empty-scenarios", MutateDefaultJson(root => root["Scenarios"] = new JsonArray())];
         yield return ["empty-cpu-points", MutateDefaultJson(root => root["Scenarios"]![0]!["CustomFanCurve"]!["CpuPoints"] = new JsonArray())];
         yield return ["empty-gpu-points", MutateDefaultJson(root => root["Scenarios"]![0]!["CustomFanCurve"]!["GpuPoints"] = new JsonArray())];
@@ -537,8 +548,222 @@ public sealed class AppConfigStoreTests : IDisposable
         Assert.Equal(
             HardwareStatus.InvalidArgument,
             store.Save(baseline with { Scenarios = [baseline.Scenarios[0], baseline.Scenarios[1] with { Id = baseline.Scenarios[0].Id }] }).Status);
+        Assert.Equal(
+            HardwareStatus.InvalidArgument,
+            store.Save(baseline with
+            {
+                Scenarios =
+                [
+                    baseline.Scenarios[0] with
+                    {
+                        Lighting = baseline.Scenarios[0].Lighting with
+                        {
+                            SoftwareParameters = SoftwareEffectParameters.CreateDefault() with { Speed = double.NaN },
+                        },
+                    },
+                ],
+            }).Status);
+        Assert.Equal(
+            HardwareStatus.InvalidArgument,
+            store.Save(baseline with
+            {
+                Scenarios =
+                [
+                    baseline.Scenarios[0] with
+                    {
+                        Lighting = baseline.Scenarios[0].Lighting with
+                        {
+                            SoftwareParameters = SoftwareEffectParameters.CreateDefault() with
+                            {
+                                CustomKeyframes = [null!],
+                            },
+                        },
+                    },
+                ],
+            }).Status);
 
         Assert.Equal(baselineBytes, File.ReadAllBytes(configPath));
+    }
+
+    [Fact]
+    public void SaveAndLoad_SoftwareParametersAndCustomKeyframes_RoundTripWithDefensiveCopy()
+    {
+        string configPath = Path.Combine(_tempDir, "rgb-roundtrip", "config.json");
+        var store = new AppConfigStore(configPath);
+        AppConfig defaults = AppConfig.CreateDefault();
+
+        var keyframes = new List<RgbTimelineKeyframe>
+        {
+            new(
+                DurationMs: 250,
+                Zone1: new RgbColor(255, 0, 0),
+                Zone2: new RgbColor(0, 255, 0),
+                Zone3: new RgbColor(0, 0, 255),
+                Zone4: new RgbColor(255, 255, 255),
+                SmoothTransition: true),
+            new(
+                DurationMs: 500,
+                Zone1: new RgbColor(10, 20, 30),
+                Zone2: new RgbColor(40, 50, 60),
+                Zone3: new RgbColor(70, 80, 90),
+                Zone4: new RgbColor(100, 110, 120),
+                SmoothTransition: false),
+        };
+
+        var expectedParams = new SoftwareEffectParameters(
+            Speed: 2.5,
+            Reversed: true,
+            PrimaryColor: new RgbColor(12, 34, 56),
+            SecondaryColor: new RgbColor(210, 120, 45),
+            CustomKeyframes: keyframes);
+
+        AppConfig expected = defaults with
+        {
+            Scenarios =
+            [
+                defaults.Scenarios[0] with
+                {
+                    Lighting = defaults.Scenarios[0].Lighting with
+                    {
+                        ActiveLayer = KeyboardLightingLayer.SoftwareEffect,
+                        SoftwareEffectId = "custom-timeline",
+                        SoftwareParameters = expectedParams,
+                    },
+                },
+                defaults.Scenarios[1],
+                defaults.Scenarios[2],
+            ],
+        };
+
+        HardwareResult saveResult = store.Save(expected);
+        Assert.True(saveResult.IsOk, saveResult.Message);
+
+        // Mutate caller list after Save to ensure defensive copy/isolation doesn't affect persisted data.
+        keyframes.Add(new RgbTimelineKeyframe(100, default, default, default, default));
+
+        ConfigLoadResult loaded = new AppConfigStore(configPath).Load();
+        Assert.False(loaded.RecoveredFromCorruption);
+        Assert.Null(loaded.CorruptBackupPath);
+
+        SoftwareEffectParameters? actualParams = loaded.Config.Scenarios[0].Lighting.SoftwareParameters;
+        Assert.NotNull(actualParams);
+        Assert.Equal(2.5, actualParams!.Speed);
+        Assert.True(actualParams.Reversed);
+        Assert.Equal(new RgbColor(12, 34, 56), actualParams.PrimaryColor);
+        Assert.Equal(new RgbColor(210, 120, 45), actualParams.SecondaryColor);
+        Assert.NotNull(actualParams.CustomKeyframes);
+        Assert.Equal(2, actualParams.CustomKeyframes!.Count);
+        Assert.Equal(250, actualParams.CustomKeyframes[0].DurationMs);
+        Assert.True(actualParams.CustomKeyframes[0].SmoothTransition);
+        Assert.Equal(new RgbColor(255, 0, 0), actualParams.CustomKeyframes[0].Zone1);
+        Assert.Equal(500, actualParams.CustomKeyframes[1].DurationMs);
+        Assert.False(actualParams.CustomKeyframes[1].SmoothTransition);
+        Assert.Equal(new RgbColor(100, 110, 120), actualParams.CustomKeyframes[1].Zone4);
+    }
+
+    [Fact]
+    public void Load_WhenPartialJsonOmitsSoftwareParametersOrSubfields_PreservesCompatibilityAndDefaults()
+    {
+        string configPath = Path.Combine(_tempDir, "partial-rgb", "config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+
+        AppConfig defaults = AppConfig.CreateDefault();
+        JsonObject root = JsonNode.Parse(JsonSerializer.Serialize(defaults, TestJsonOptions))!.AsObject();
+
+        // Scenario 0 simulates Milestone 2 config omitting SoftwareParameters entirely.
+        ((JsonObject)root["Scenarios"]![0]!["Lighting"]!).Remove("SoftwareParameters");
+
+        // Scenario 1 simulates partial SoftwareParameters omitting PrimaryColor/SecondaryColor/Reversed.
+        root["Scenarios"]![1]!["Lighting"]!["SoftwareParameters"] = new JsonObject
+        {
+            ["Speed"] = 2.25,
+        };
+
+        File.WriteAllText(configPath, root.ToJsonString(TestJsonOptions));
+
+        ConfigLoadResult result = new AppConfigStore(configPath).Load();
+        Assert.False(result.RecoveredFromCorruption);
+        Assert.Null(result.CorruptBackupPath);
+
+        Assert.Null(result.Config.Scenarios[0].Lighting.SoftwareParameters);
+
+        SoftwareEffectParameters? partialParams = result.Config.Scenarios[1].Lighting.SoftwareParameters;
+        Assert.NotNull(partialParams);
+        Assert.Equal(2.25, partialParams!.Speed);
+        Assert.False(partialParams.Reversed);
+        Assert.Equal(new RgbColor(0x00, 0xAE, 0xC7), partialParams.PrimaryColor);
+        Assert.Equal(SoftwareEffectParameters.DefaultSecondaryColor, partialParams.SecondaryColor);
+        Assert.Null(partialParams.CustomKeyframes);
+    }
+
+    [Fact]
+    public void Load_AndSave_ClampSoftwareParametersSpeedDurationAndMaxKeyframesSafely()
+    {
+        string configPath = Path.Combine(_tempDir, "clamped-rgb", "config.json");
+        var store = new AppConfigStore(configPath);
+        AppConfig defaults = AppConfig.CreateDefault();
+
+        var oversizedKeyframes = Enumerable.Range(0, 70)
+            .Select(i => new RgbTimelineKeyframe(
+                DurationMs: i == 0 ? 10 : (i == 1 ? 999_999 : 200),
+                Zone1: new RgbColor((byte)(i % 256), 0, 0),
+                Zone2: new RgbColor(0, (byte)(i % 256), 0),
+                Zone3: new RgbColor(0, 0, (byte)(i % 256)),
+                Zone4: new RgbColor(255, 255, 255),
+                SmoothTransition: i % 2 == 0))
+            .ToList();
+
+        AppConfig outOfRange = defaults with
+        {
+            Scenarios =
+            [
+                defaults.Scenarios[0] with
+                {
+                    Lighting = defaults.Scenarios[0].Lighting with
+                    {
+                        SoftwareParameters = new SoftwareEffectParameters(
+                            Speed: 0.0,
+                            Reversed: false,
+                            PrimaryColor: new RgbColor(1, 2, 3),
+                            SecondaryColor: new RgbColor(4, 5, 6),
+                            CustomKeyframes: oversizedKeyframes),
+                    },
+                },
+                defaults.Scenarios[1] with
+                {
+                    Lighting = defaults.Scenarios[1].Lighting with
+                    {
+                        SoftwareParameters = new SoftwareEffectParameters(
+                            Speed: 20.0,
+                            Reversed: true,
+                            PrimaryColor: new RgbColor(7, 8, 9),
+                            SecondaryColor: new RgbColor(10, 11, 12),
+                            CustomKeyframes: null),
+                    },
+                },
+                defaults.Scenarios[2],
+            ],
+        };
+
+        HardwareResult saveResult = store.Save(outOfRange);
+        Assert.True(saveResult.IsOk, saveResult.Message);
+
+        ConfigLoadResult loaded = new AppConfigStore(configPath).Load();
+        Assert.False(loaded.RecoveredFromCorruption);
+
+        SoftwareEffectParameters s0 = loaded.Config.Scenarios[0].Lighting.SoftwareParameters!;
+        Assert.Equal(0.1, s0.Speed);
+        Assert.NotNull(s0.CustomKeyframes);
+        Assert.NotSame(oversizedKeyframes, s0.CustomKeyframes);
+        Assert.Equal(64, s0.CustomKeyframes!.Count);
+        Assert.Equal(50, s0.CustomKeyframes[0].DurationMs);
+        Assert.Equal(60_000, s0.CustomKeyframes[1].DurationMs);
+        Assert.Equal(200, s0.CustomKeyframes[2].DurationMs);
+        Assert.Equal((byte)63, s0.CustomKeyframes[63].Zone1.R);
+
+        SoftwareEffectParameters s1 = loaded.Config.Scenarios[1].Lighting.SoftwareParameters!;
+        Assert.Equal(5.0, s1.Speed);
+        Assert.Null(s1.CustomKeyframes);
     }
 
     [Fact]
