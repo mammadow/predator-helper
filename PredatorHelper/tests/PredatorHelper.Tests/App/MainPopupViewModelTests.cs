@@ -109,4 +109,57 @@ public sealed class MainPopupViewModelTests
         ScenarioProfile restored = rig.ConfigStore.Load().Config.Scenarios.First(s => s.Id == reloaded.Config.ActiveBaseScenarioId);
         Assert.True(restored.Lighting.StaticZones.Brightness > 0 || restored.Lighting.ActiveLayer != KeyboardLightingLayer.HardwareStatic);
     }
+
+    [Fact]
+    public async Task FiveModeSelector_QuickLightingSwatchesBrightness_ModeLedChipAndGpuModeReadout_WorkCleanly()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+
+        using var vm = new MainPopupViewModel(rig.Host, executablePathProvider: () => rig.FakeExePath);
+
+        // GPU/MUX mode readout from GamingWmi misc setting 0x08 (stub returns 0 -> Mode 0x00, check known mappings too)
+        Assert.Equal("Optimus", MainPopupViewModel.FormatGpuMode(HardwareResult<byte>.Ok(0x01)));
+        Assert.Equal("Discrete (NVIDIA Only)", MainPopupViewModel.FormatGpuMode(HardwareResult<byte>.Ok(0x02)));
+        Assert.Equal("Auto Select", MainPopupViewModel.FormatGpuMode(HardwareResult<byte>.Ok(0x03)));
+        Assert.Equal("Unavailable", MainPopupViewModel.FormatGpuMode(HardwareResult<byte>.Fail(HardwareStatus.Unavailable)));
+        Assert.False(string.IsNullOrWhiteSpace(vm.GpuModeText));
+
+        // Eco mode + Turbo OC badge
+        Assert.True((await vm.SetThermalModeAsync(ThermalMode.Eco)).IsOk);
+        Assert.True(vm.IsEcoMode);
+        Assert.False(vm.HasActiveGpuOc);
+        Assert.Equal("Stock Clocks", vm.AppliedGpuOcBadgeText);
+
+        Assert.True((await vm.SetThermalModeAsync(ThermalMode.Turbo)).IsOk);
+        Assert.True(vm.IsTurboMode);
+        Assert.True(vm.HasActiveGpuOc);
+        Assert.Contains("+100", vm.AppliedGpuOcBadgeText);
+        Assert.Contains("Mode LED:", vm.ModeLedStatusText);
+
+        // Quick swatches + brightness across active layer
+        Assert.Equal(6, vm.QuickColorSwatches.Count);
+        Assert.True((await vm.ApplyQuickColorSwatchAsync("#FF2020")).IsOk);
+        Assert.True((await vm.SetLightingBrightnessAsync(65)).IsOk);
+        Assert.Equal((byte)65, vm.LightingBrightness);
+
+        ConfigLoadResult reloaded = rig.ConfigStore.Load();
+        ScenarioProfile active = reloaded.Config.Scenarios.First(s => s.Id == reloaded.Config.ActiveBaseScenarioId);
+        Assert.Equal(new RgbColor(0xFF, 0x20, 0x20), active.Lighting.StaticZones.Zone1);
+        Assert.Equal((byte)65, active.Lighting.StaticZones.Brightness);
+
+        // Brightness scales SoftwareEffect layer too when active
+        AppConfig swConfig = reloaded.Config with
+        {
+            Scenarios = reloaded.Config.Scenarios
+                .Select(s => s.Id == active.Id
+                    ? s with { Lighting = s.Lighting with { ActiveLayer = KeyboardLightingLayer.SoftwareEffect, SoftwareBrightness = 90 } }
+                    : s)
+                .ToList(),
+        };
+        Assert.True((await rig.Host.SaveAndApplyConfigAsync(swConfig)).IsOk);
+        Assert.True((await vm.SetLightingBrightnessAsync(40)).IsOk);
+        ScenarioProfile swAfter = rig.ConfigStore.Load().Config.Scenarios.First(s => s.Id == active.Id);
+        Assert.Equal((byte)40, swAfter.Lighting.SoftwareBrightness);
+    }
 }

@@ -73,4 +73,20 @@ public partial class PopupWindow : Window
             Hide();
         }
     }
+
+    private void OnBrightnessSliderCommit(object sender, MouseButtonEventArgs e)
+    {
+        if (DataContext is MainPopupViewModel vm)
+        {
+            vm.CommitLightingBrightness();
+        }
+    }
+
+    private void OnBrightnessSliderKeyUp(object sender, KeyEventArgs e)
+    {
+        if (DataContext is MainPopupViewModel vm)
+        {
+            vm.CommitLightingBrightness();
+        }
+    }
 }

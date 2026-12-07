@@ -4,7 +4,9 @@ using PredatorHelper.App.Infrastructure;
 using PredatorHelper.App.Services;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Gpu;
 using PredatorHelper.Core.Hardware.System;
+using PredatorHelper.Core.Hardware.Wmi;
 using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.App.ViewModels;
@@ -12,6 +14,8 @@ namespace PredatorHelper.App.ViewModels;
 public sealed record ScenarioOption(string Id, string Name);
 
 public sealed record RefreshRateOption(int? Hz, string Label);
+
+public sealed record QuickColorSwatch(string Name, string Hex);
 
 public sealed class MainPopupViewModel : ViewModelBase, IDisposable
 {
@@ -44,6 +48,11 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
     private bool _autoStartEnabled;
     private bool _hasConflictingAcerServices;
     private bool _showInpoutRecoveryNotice;
+    private byte _lightingBrightness = 100;
+    private string _appliedGpuOcBadgeText = "Stock Clocks";
+    private bool _hasActiveGpuOc;
+    private string _gpuModeText = "Unavailable";
+    private string _modeLedStatusText = "Mode LED: cyan · Static";
     private string _cpuSummaryText = "CPU -- °C · -- MHz";
     private string _gpuSummaryText = "GPU -- °C · -- MHz";
     private string _fanRpmSummaryText = "Fans -- / -- RPM";
@@ -72,6 +81,15 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         _inpoutBackupPath = inpoutBackupPath ?? AcerServiceManager.DefaultInpoutBackupPath;
 
         BlueLightLevels = [BlueLightLevel.Off, BlueLightLevel.Low, BlueLightLevel.Medium, BlueLightLevel.High];
+        QuickColorSwatches =
+        [
+            new("Predator Cyan", "#00AEC7"),
+            new("Racing Red", "#FF2020"),
+            new("Cool Blue", "#3060FF"),
+            new("Eco Green", "#22C55E"),
+            new("Deep Purple", "#A855F7"),
+            new("Crisp White", "#F8FAFC"),
+        ];
 
         SelectModeCommand = new RelayCommand(p =>
         {
@@ -89,6 +107,21 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             }
         });
 
+        ApplyQuickColorCommand = new RelayCommand(p =>
+        {
+            string? hex = p switch
+            {
+                QuickColorSwatch swatch => swatch.Hex,
+                string str => str,
+                _ => null,
+            };
+            if (!string.IsNullOrWhiteSpace(hex))
+            {
+                _ = ApplyQuickColorSwatchAsync(hex);
+            }
+        });
+        ApplyLightingBrightnessCommand = new RelayCommand(() => _ = SetLightingBrightnessAsync(_lightingBrightness));
+
         OpenFansGpuCommand = new RelayCommand(() => _openFansGpu());
         OpenRgbStudioCommand = new RelayCommand(() => _openRgbStudio());
         OpenScenariosCommand = new RelayCommand(() => _openScenarios());
@@ -105,9 +138,12 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
     public ObservableCollection<ScenarioOption> Scenarios { get; } = [];
     public ObservableCollection<RefreshRateOption> RefreshRateOptions { get; } = [];
     public IReadOnlyList<BlueLightLevel> BlueLightLevels { get; }
+    public IReadOnlyList<QuickColorSwatch> QuickColorSwatches { get; }
 
     public RelayCommand SelectModeCommand { get; }
     public RelayCommand SelectFanModeCommand { get; }
+    public RelayCommand ApplyQuickColorCommand { get; }
+    public RelayCommand ApplyLightingBrightnessCommand { get; }
     public RelayCommand OpenFansGpuCommand { get; }
     public RelayCommand OpenRgbStudioCommand { get; }
     public RelayCommand OpenScenariosCommand { get; }
@@ -167,6 +203,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         {
             if (SetProperty(ref _selectedMode, value))
             {
+                OnPropertyChanged(nameof(IsEcoMode));
                 OnPropertyChanged(nameof(IsQuietMode));
                 OnPropertyChanged(nameof(IsBalancedMode));
                 OnPropertyChanged(nameof(IsPerformanceMode));
@@ -175,10 +212,41 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         }
     }
 
+    public bool IsEcoMode => _selectedMode == ThermalMode.Eco;
     public bool IsQuietMode => _selectedMode == ThermalMode.Quiet;
     public bool IsBalancedMode => _selectedMode == ThermalMode.Balanced;
     public bool IsPerformanceMode => _selectedMode == ThermalMode.Performance;
     public bool IsTurboMode => _selectedMode == ThermalMode.Turbo;
+
+    public bool HasActiveGpuOc
+    {
+        get => _hasActiveGpuOc;
+        private set => SetProperty(ref _hasActiveGpuOc, value);
+    }
+
+    public string AppliedGpuOcBadgeText
+    {
+        get => _appliedGpuOcBadgeText;
+        private set => SetProperty(ref _appliedGpuOcBadgeText, value);
+    }
+
+    public string GpuModeText
+    {
+        get => _gpuModeText;
+        private set => SetProperty(ref _gpuModeText, value);
+    }
+
+    public string ModeLedStatusText
+    {
+        get => _modeLedStatusText;
+        private set => SetProperty(ref _modeLedStatusText, value);
+    }
+
+    public byte LightingBrightness
+    {
+        get => _lightingBrightness;
+        set => SetProperty(ref _lightingBrightness, Math.Clamp(value, (byte)0, (byte)100));
+    }
 
     public FanMode SelectedFanMode
     {
@@ -335,6 +403,107 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
     {
         HasConflictingAcerServices = _host.ServiceManager.HasConflictingAcerServicesRunning();
         ShowInpoutRecoveryNotice = !_host.EcClient.IsAvailable && File.Exists(_inpoutBackupPath);
+    }
+
+    public static string FormatGpuMode(HardwareResult<byte> raw) =>
+        raw.IsOk
+            ? raw.Value switch
+            {
+                0x01 => "Optimus",
+                0x02 => "Discrete (NVIDIA Only)",
+                0x03 => "Auto Select",
+                _ => $"Mode 0x{raw.Value:X2}",
+            }
+            : "Unavailable";
+
+    public void CommitLightingBrightness() => _ = SetLightingBrightnessAsync(_lightingBrightness);
+
+    public async Task<HardwareResult> SetLightingBrightnessAsync(byte brightness, CancellationToken ct = default)
+    {
+        byte clamped = Math.Clamp(brightness, (byte)0, (byte)100);
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(
+            cfg => TransformEditableScenario(cfg, target =>
+            {
+                KeyboardLightingConfig next = target.Lighting.ActiveLayer switch
+                {
+                    KeyboardLightingLayer.HardwarePulsar => target.Lighting with
+                    {
+                        Pulsar = target.Lighting.Pulsar with { Brightness = clamped },
+                    },
+                    KeyboardLightingLayer.SoftwareEffect => target.Lighting with
+                    {
+                        SoftwareBrightness = clamped,
+                    },
+                    _ => target.Lighting with
+                    {
+                        StaticZones = target.Lighting.StaticZones with { Brightness = clamped },
+                    },
+                };
+
+                if (clamped > 0 && IsLightingActive(next))
+                {
+                    _lastEnabledLighting = next;
+                }
+
+                return target with { Lighting = next };
+            }),
+            ct);
+
+        _marshalToUi(() =>
+        {
+            SetStatus(res, $"Keyboard brightness set to {clamped}%.");
+            SyncFromRuntime();
+        });
+        return res;
+    }
+
+    public async Task<HardwareResult> ApplyQuickColorSwatchAsync(string hex, CancellationToken ct = default)
+    {
+        if (!RgbColor.TryParseHex(hex, out RgbColor color))
+        {
+            return HardwareResult.Fail(HardwareStatus.InvalidArgument, $"Invalid color '{hex}'.");
+        }
+
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(
+            cfg => TransformEditableScenario(cfg, target =>
+            {
+                byte brightness = GetActiveBrightness(target.Lighting);
+                if (brightness == 0)
+                {
+                    brightness = 100;
+                }
+
+                KeyboardLightingConfig next = target.Lighting.ActiveLayer switch
+                {
+                    KeyboardLightingLayer.HardwarePulsar => target.Lighting with
+                    {
+                        Pulsar = target.Lighting.Pulsar with { Brightness = brightness, Color = color },
+                    },
+                    KeyboardLightingLayer.SoftwareEffect => target.Lighting with
+                    {
+                        SoftwareBrightness = brightness,
+                        SoftwareParameters = (target.Lighting.SoftwareParameters ?? SoftwareEffectParameters.CreateDefault()) with
+                        {
+                            PrimaryColor = color,
+                        },
+                    },
+                    _ => target.Lighting with
+                    {
+                        StaticZones = new KeyboardZones(color, color, color, color, brightness),
+                    },
+                };
+
+                _lastEnabledLighting = next;
+                return target with { Lighting = next };
+            }),
+            ct);
+
+        _marshalToUi(() =>
+        {
+            SetStatus(res, $"Keyboard color set to {hex.ToUpperInvariant()}.");
+            SyncFromRuntime();
+        });
+        return res;
     }
 
     public async Task<HardwareResult> SelectBaseScenarioAsync(string scenarioId, CancellationToken ct = default)
@@ -584,6 +753,24 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             SelectedMode = state.ActiveMode;
             SelectedFanMode = active.FanMode;
             KeyboardLightingEnabled = IsLightingActive(active.Lighting);
+            LightingBrightness = GetActiveBrightness(active.Lighting);
+
+            HasActiveGpuOc = state.AppliedGpuOc != GpuClockOffset.Stock;
+            AppliedGpuOcBadgeText = HasActiveGpuOc
+                ? $"{state.AppliedGpuOc.CoreMhz:+#;-#;0} / {state.AppliedGpuOc.MemoryMhz:+#;-#;0} MHz"
+                : "Stock Clocks";
+
+            GpuModeText = FormatGpuMode(_host.GamingWmi.GetMiscSettingRaw(AcerGamingMiscIds.GpuModeCurrent));
+
+            if (cfg.Global.ModeLedRules.TryGetValue(state.ActiveMode, out ModeLedRule? ledRule))
+            {
+                string ledName = ModeLedPalette.GetName(ledRule.PresetCode) ?? $"#{ledRule.PresetCode}";
+                ModeLedStatusText = $"Mode LED: {ledName} · {ledRule.Effect}";
+            }
+            else
+            {
+                ModeLedStatusText = $"Mode LED: Stock ({state.ActiveMode})";
+            }
 
             RebuildRefreshRates();
             SelectedRefreshHz = active.RefreshRateOverrideHz;
@@ -660,14 +847,17 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         PowerBatteryText = $"{batt} · {ram}";
     }
 
-    private static bool IsLightingActive(KeyboardLightingConfig lighting) =>
+    private static byte GetActiveBrightness(KeyboardLightingConfig lighting) =>
         lighting.ActiveLayer switch
         {
-            KeyboardLightingLayer.HardwareStatic => lighting.StaticZones.Brightness > 0,
-            KeyboardLightingLayer.HardwarePulsar => lighting.Pulsar.Brightness > 0,
-            KeyboardLightingLayer.SoftwareEffect => lighting.SoftwareBrightness > 0,
-            _ => false,
+            KeyboardLightingLayer.HardwareStatic => lighting.StaticZones.Brightness,
+            KeyboardLightingLayer.HardwarePulsar => lighting.Pulsar.Brightness,
+            KeyboardLightingLayer.SoftwareEffect => lighting.SoftwareBrightness,
+            _ => 0,
         };
+
+    private static bool IsLightingActive(KeyboardLightingConfig lighting) =>
+        GetActiveBrightness(lighting) > 0;
 
     private ScenarioProfile ResolveEditableScenario(AppConfig cfg)
     {

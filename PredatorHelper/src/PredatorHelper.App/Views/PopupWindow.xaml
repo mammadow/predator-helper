@@ -3,9 +3,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:infra="clr-namespace:PredatorHelper.App.Infrastructure"
         Title="PredatorHelper"
-        Width="424"
+        Width="436"
         SizeToContent="Height"
-        MaxHeight="660"
+        MaxHeight="720"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -118,26 +118,48 @@
             <!-- Mode Selector -->
             <Border Style="{StaticResource CardBorderStyle}">
                 <StackPanel>
-                    <TextBlock Text="Performance Mode" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,6" />
-                    <UniformGrid Columns="4" Margin="0,0,0,2">
+                    <DockPanel Margin="0,0,0,6">
+                        <Border DockPanel.Dock="Right"
+                                Background="{StaticResource BgSurfaceBrush}"
+                                BorderBrush="{StaticResource BorderSubtleBrush}"
+                                BorderThickness="1"
+                                CornerRadius="4"
+                                Padding="6,2"
+                                VerticalAlignment="Center">
+                            <TextBlock Text="{Binding AppliedGpuOcBadgeText, StringFormat=GPU OC: {0}}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource AccentAmberBrush}" />
+                        </Border>
+                        <TextBlock Text="Performance Mode" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                    </DockPanel>
+                    <UniformGrid Columns="5" Margin="0,0,0,2">
+                        <ToggleButton Content="Eco"
+                                      Style="{StaticResource SegmentedToggleStyle}"
+                                      IsChecked="{Binding IsEcoMode, Mode=OneWay}"
+                                      Command="{Binding SelectModeCommand}"
+                                      CommandParameter="Eco"
+                                      Padding="4,6"
+                                      Margin="0,0,3,0" />
                         <ToggleButton Content="Quiet"
                                       Style="{StaticResource SegmentedToggleStyle}"
                                       IsChecked="{Binding IsQuietMode, Mode=OneWay}"
                                       Command="{Binding SelectModeCommand}"
                                       CommandParameter="Quiet"
-                                      Margin="0,0,4,0" />
+                                      Padding="4,6"
+                                      Margin="2,0,3,0" />
                         <ToggleButton Content="Balanced"
                                       Style="{StaticResource SegmentedToggleStyle}"
                                       IsChecked="{Binding IsBalancedMode, Mode=OneWay}"
                                       Command="{Binding SelectModeCommand}"
                                       CommandParameter="Balanced"
-                                      Margin="2,0,2,0" />
-                        <ToggleButton Content="Performance"
+                                      Padding="4,6"
+                                      Margin="2,0,3,0" />
+                        <ToggleButton Content="Perf"
+                                      ToolTip="Performance"
                                       Style="{StaticResource SegmentedToggleStyle}"
                                       IsChecked="{Binding IsPerformanceMode, Mode=OneWay}"
                                       Command="{Binding SelectModeCommand}"
                                       CommandParameter="Performance"
-                                      Margin="2,0,2,0" />
+                                      Padding="4,6"
+                                      Margin="2,0,3,0" />
                         <ToggleButton Content="Turbo"
                                       Style="{StaticResource SegmentedToggleStyle}"
                                       IsChecked="{Binding IsTurboMode, Mode=OneWay}"
@@ -146,7 +168,8 @@
                                       ToolTipService.ShowOnDisabled="True"
                                       Command="{Binding SelectModeCommand}"
                                       CommandParameter="Turbo"
-                                      Margin="4,0,0,0" />
+                                      Padding="4,6"
+                                      Margin="3,0,0,0" />
                     </UniformGrid>
                 </StackPanel>
             </Border>
@@ -205,13 +228,56 @@
                         </StackPanel>
                     </Grid>
 
-                    <CheckBox Content="80% Battery Charge Limit"
-                              IsChecked="{Binding BatteryChargeLimit80}"
-                              IsEnabled="{Binding CanToggleChargeLimit}" />
-                    <DockPanel>
-                        <Button DockPanel.Dock="Right" Content="RGB Studio..." Command="{Binding OpenRgbStudioCommand}" Padding="8,2" FontSize="11" />
-                        <CheckBox Content="Keyboard Lighting Enabled" IsChecked="{Binding KeyboardLightingEnabled}" VerticalAlignment="Center" />
+                    <DockPanel Margin="0,0,0,6">
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding GpuModeText, StringFormat=MUX: {0}}" FontSize="11" Foreground="{StaticResource AccentCyanBrush}" VerticalAlignment="Center" />
+                        <CheckBox Content="80% Battery Charge Limit"
+                                  IsChecked="{Binding BatteryChargeLimit80}"
+                                  IsEnabled="{Binding CanToggleChargeLimit}" />
                     </DockPanel>
+
+                    <Border Background="{StaticResource BgBaseBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8" Margin="0,0,0,6">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,4">
+                                <Button DockPanel.Dock="Right" Content="RGB Studio..." Command="{Binding OpenRgbStudioCommand}" Padding="8,2" FontSize="11" />
+                                <CheckBox Content="Keyboard Lighting" IsChecked="{Binding KeyboardLightingEnabled}" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <DockPanel Margin="0,2,0,4">
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding LightingBrightness, StringFormat={}{0}%}" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                <Slider Minimum="0"
+                                        Maximum="100"
+                                        TickFrequency="5"
+                                        IsSnapToTickEnabled="True"
+                                        Value="{Binding LightingBrightness, Mode=TwoWay}"
+                                        PreviewMouseLeftButtonUp="OnBrightnessSliderCommit"
+                                        PreviewKeyUp="OnBrightnessSliderKeyUp" />
+                            </DockPanel>
+                            <DockPanel>
+                                <Border DockPanel.Dock="Right" Background="{StaticResource BgSurfaceBrush}" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding ModeLedStatusText}" FontSize="10" Foreground="{StaticResource TextMutedBrush}" />
+                                </Border>
+                                <ItemsControl ItemsSource="{Binding QuickColorSwatches}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button ToolTip="{Binding Name}"
+                                                    Command="{Binding DataContext.ApplyQuickColorCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                    CommandParameter="{Binding}"
+                                                    Width="20"
+                                                    Height="20"
+                                                    Margin="0,0,5,0"
+                                                    Padding="0">
+                                                <Border CornerRadius="10" Width="14" Height="14" Background="{Binding Hex}" />
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
                     <CheckBox Content="Start with Windows (--minimized)" IsChecked="{Binding AutoStartEnabled}" />
                 </StackPanel>
             </Border>
