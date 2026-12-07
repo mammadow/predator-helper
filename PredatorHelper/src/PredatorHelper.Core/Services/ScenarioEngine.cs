@@ -19,6 +19,19 @@ public sealed class ScenarioEngine : IDisposable
 {
     private const int BatteryRefreshRateHz = 60;
 
+    private enum OsNotificationPolicy
+    {
+        None,
+        OnModeChangeOnly,
+        OnModeOrScenarioChange,
+    }
+
+    private sealed class PendingEvents
+    {
+        public ActiveRuntimeState? ChangedState;
+        public (ThermalMode Mode, string ScenarioName)? Notification;
+    }
+
     private readonly IAcerGamingWmi _gamingWmi;
     private readonly INvApiController _nvApi;
     private readonly IDisplayController _display;
@@ -39,6 +52,7 @@ public sealed class ScenarioEngine : IDisposable
     private ThermalMode? _manualModeOverride;
     private bool _isOnAcPower;
     private bool _hasAppliedConfig;
+    private bool _pendingGlobalHardwareSync;
     private bool _refreshRateOverridden;
     private int? _baselineRefreshRateHz;
     private GpuClockOffset _appliedGpuOc = GpuClockOffset.Stock;
@@ -95,32 +109,39 @@ public sealed class ScenarioEngine : IDisposable
     public event Action<ActiveRuntimeState>? StateChanged;
     public event Action<ThermalMode, string>? ModeNotificationRequested;
 
-    public async Task<HardwareResult> ApplyConfigAsync(AppConfig config, CancellationToken ct = default)
+    public Task<HardwareResult> ApplyConfigAsync(AppConfig config, CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(config);
         ct.ThrowIfCancellationRequested();
 
         if (config.Scenarios is null || config.Scenarios.Count == 0)
         {
-            return HardwareResult.Fail(
+            return Task.FromResult(HardwareResult.Fail(
                 HardwareStatus.InvalidArgument,
-                "AppConfig must contain at least one scenario.");
+                "AppConfig must contain at least one scenario."));
         }
 
-        ActiveRuntimeState? changedState = null;
-        HardwareResult result;
-
-        using var linkedCts = CreateLinkedDisposeCts(ct);
-        await WaitOperationLockAsync(linkedCts.Token, ct).ConfigureAwait(false);
-        try
+        return ExecuteLockedAsync(ct, async (pending, token) =>
         {
-            ThrowIfDisposed();
-
             _config = config;
             _isOnAcPower = _powerPlanWatcher.IsOnAcPower;
             _manualModeOverride = null;
             _baseScenarioId = ResolveBaseScenario(config, config.ActiveBaseScenarioId).Id;
+            _pendingGlobalHardwareSync = true;
+
+            (ScenarioProfile targetScenario, bool isAutoMatched) = ResolveTargetScenario(config);
+
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                SyncLogicalStateWhileSuspended(
+                    targetScenario,
+                    isAutoMatched,
+                    _isOnAcPower,
+                    manualOverride: null,
+                    pending);
+                return HardwareResult.Ok();
+            }
 
             HardwareResult? firstFailure = null;
 
@@ -129,59 +150,72 @@ public sealed class ScenarioEngine : IDisposable
                 RecordFirstFailure(ref firstFailure, _batteryWmi.SetChargeLimit(config.Global.BatteryChargeLimit80));
             }
 
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                SyncLogicalStateWhileSuspended(
+                    targetScenario,
+                    isAutoMatched,
+                    _isOnAcPower,
+                    manualOverride: null,
+                    pending);
+                return firstFailure ?? HardwareResult.Ok();
+            }
+
             RecordOptionalFailure(ref firstFailure, _display.SetBlueLightLevel(config.Global.BlueLight));
             _modeLedDaemon.UpdateRules(config.Global.ModeLedRules, config.Global.RestoreStockModeLedOnExit);
+            _pendingGlobalHardwareSync = false;
 
-            (ScenarioProfile targetScenario, bool isAutoMatched) = ResolveTargetScenario(config);
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                _pendingGlobalHardwareSync = true;
+                SyncLogicalStateWhileSuspended(
+                    targetScenario,
+                    isAutoMatched,
+                    _isOnAcPower,
+                    manualOverride: null,
+                    pending);
+                return firstFailure ?? HardwareResult.Ok();
+            }
+
             HardwareResult applyResult = await ApplyScenarioCoreAsync(
                 config,
                 targetScenario,
                 isAutoMatched,
                 _isOnAcPower,
                 manualOverride: null,
-                linkedCts.Token).ConfigureAwait(false);
+                pending,
+                OsNotificationPolicy.None,
+                forceStateChanged: true,
+                token).ConfigureAwait(false);
+
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                _pendingGlobalHardwareSync = true;
+                SyncLogicalStateWhileSuspended(
+                    targetScenario,
+                    isAutoMatched,
+                    _isOnAcPower,
+                    manualOverride: null,
+                    pending);
+            }
 
             RecordFirstFailure(ref firstFailure, applyResult);
-            if (Volatile.Read(ref _suspended) == 0)
-            {
-                _hasAppliedConfig = true;
-                changedState = _state;
-            }
-            result = firstFailure ?? HardwareResult.Ok();
-        }
-        finally
-        {
-            _operationLock.Release();
-        }
-
-        if (changedState is not null && Volatile.Read(ref _disposed) == 0)
-        {
-            StateChanged?.Invoke(changedState);
-        }
-
-        return result;
+            return firstFailure ?? HardwareResult.Ok();
+        });
     }
 
-    public async Task<HardwareResult> SelectBaseScenarioAsync(string scenarioId, CancellationToken ct = default)
+    public Task<HardwareResult> SelectBaseScenarioAsync(string scenarioId, CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ThrowIfDisposed();
         ct.ThrowIfCancellationRequested();
 
         if (string.IsNullOrWhiteSpace(scenarioId))
         {
-            return HardwareResult.Fail(HardwareStatus.InvalidArgument, "Scenario ID cannot be empty.");
+            return Task.FromResult(HardwareResult.Fail(HardwareStatus.InvalidArgument, "Scenario ID cannot be empty."));
         }
 
-        ActiveRuntimeState? changedState = null;
-        (ThermalMode Mode, string ScenarioName)? notification = null;
-        HardwareResult result = HardwareResult.Ok();
-
-        using var linkedCts = CreateLinkedDisposeCts(ct);
-        await WaitOperationLockAsync(linkedCts.Token, ct).ConfigureAwait(false);
-        try
+        return ExecuteLockedAsync(ct, async (pending, token) =>
         {
-            ThrowIfDisposed();
-
             if (_config is null)
             {
                 return HardwareResult.Fail(
@@ -204,63 +238,66 @@ public sealed class ScenarioEngine : IDisposable
                 return HardwareResult.Ok();
             }
 
-            ActiveRuntimeState previousState = _state;
             _manualModeOverride = null;
 
-            result = await ApplyScenarioCoreAsync(
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                SyncLogicalStateWhileSuspended(
+                    selected,
+                    isAutoMatched: false,
+                    _isOnAcPower,
+                    manualOverride: null,
+                    pending);
+                return HardwareResult.Ok();
+            }
+
+            HardwareResult result = await ApplyScenarioCoreAsync(
                 _config,
                 selected,
                 isAutoMatched: false,
                 _isOnAcPower,
                 manualOverride: null,
-                linkedCts.Token).ConfigureAwait(false);
+                pending,
+                OsNotificationPolicy.OnModeOrScenarioChange,
+                forceStateChanged: false,
+                token).ConfigureAwait(false);
 
-            ActiveRuntimeState nextState = _state;
-            if (nextState != previousState)
+            if (Volatile.Read(ref _suspended) != 0)
             {
-                changedState = nextState;
-                if (_config.Global.ShowModeOsd &&
-                    (nextState.ActiveMode != previousState.ActiveMode ||
-                     !string.Equals(nextState.ActiveScenarioId, previousState.ActiveScenarioId, StringComparison.Ordinal)))
-                {
-                    notification = (nextState.ActiveMode, GetScenarioDisplayName(selected));
-                }
+                SyncLogicalStateWhileSuspended(
+                    selected,
+                    isAutoMatched: false,
+                    _isOnAcPower,
+                    manualOverride: null,
+                    pending);
             }
-        }
-        finally
-        {
-            _operationLock.Release();
-        }
 
-        RaiseEvents(changedState, notification);
-        return result;
+            return result;
+        });
     }
 
-    public async Task<HardwareResult> EvaluateRunningProcessesAsync(CancellationToken ct = default)
+    public Task<HardwareResult> EvaluateRunningProcessesAsync(CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ThrowIfDisposed();
         ct.ThrowIfCancellationRequested();
 
         if (Volatile.Read(ref _suspended) != 0)
         {
-            return HardwareResult.Ok();
+            return Task.FromResult(HardwareResult.Ok());
         }
 
-        ActiveRuntimeState? changedState = null;
-        (ThermalMode Mode, string ScenarioName)? notification = null;
-        HardwareResult result = HardwareResult.Ok();
-
-        using var linkedCts = CreateLinkedDisposeCts(ct);
-        await WaitOperationLockAsync(linkedCts.Token, ct).ConfigureAwait(false);
-        try
+        return ExecuteLockedAsync(ct, async (pending, token) =>
         {
-            ThrowIfDisposed();
-
-            if (_config is null || Volatile.Read(ref _suspended) != 0)
+            if (_config is null)
             {
-                return _config is null
-                    ? HardwareResult.Fail(HardwareStatus.Unavailable, "ScenarioEngine has not been initialized with an AppConfig.")
-                    : HardwareResult.Ok();
+                return HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "ScenarioEngine has not been initialized with an AppConfig.");
+            }
+
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                return HardwareResult.Ok();
             }
 
             (ScenarioProfile targetScenario, bool isAutoMatched) = ResolveTargetScenario(_config);
@@ -272,171 +309,118 @@ public sealed class ScenarioEngine : IDisposable
                 return HardwareResult.Ok();
             }
 
-            ActiveRuntimeState previousState = _state;
             _manualModeOverride = null;
 
-            result = await ApplyScenarioCoreAsync(
+            return await ApplyScenarioCoreAsync(
                 _config,
                 targetScenario,
                 isAutoMatched,
                 _isOnAcPower,
                 manualOverride: null,
-                linkedCts.Token).ConfigureAwait(false);
-
-            ActiveRuntimeState nextState = _state;
-            if (nextState != previousState)
-            {
-                changedState = nextState;
-                if (_config.Global.ShowModeOsd &&
-                    (nextState.ActiveMode != previousState.ActiveMode ||
-                     !string.Equals(nextState.ActiveScenarioId, previousState.ActiveScenarioId, StringComparison.Ordinal)))
-                {
-                    notification = (nextState.ActiveMode, GetScenarioDisplayName(targetScenario));
-                }
-            }
-        }
-        finally
-        {
-            _operationLock.Release();
-        }
-
-        RaiseEvents(changedState, notification);
-        return result;
+                pending,
+                OsNotificationPolicy.OnModeOrScenarioChange,
+                forceStateChanged: false,
+                token).ConfigureAwait(false);
+        });
     }
 
-    public async Task<HardwareResult> ApplyManualThermalModeOverrideAsync(
+    public Task<HardwareResult> ApplyManualThermalModeOverrideAsync(
         ThermalMode mode,
         CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ThrowIfDisposed();
         ct.ThrowIfCancellationRequested();
 
         if (!Enum.IsDefined(mode))
         {
-            return HardwareResult.Fail(HardwareStatus.InvalidArgument, $"Unknown thermal mode '{mode}'.");
+            return Task.FromResult(HardwareResult.Fail(HardwareStatus.InvalidArgument, $"Unknown thermal mode '{mode}'."));
         }
 
-        ActiveRuntimeState? changedState = null;
-        (ThermalMode Mode, string ScenarioName)? notification = null;
-        HardwareResult result;
-
-        using var linkedCts = CreateLinkedDisposeCts(ct);
-        bool threwOperationCanceled = false;
-        try
+        return ExecuteLockedAsync(ct, async (pending, token) =>
         {
-            await WaitOperationLockAsync(linkedCts.Token, ct).ConfigureAwait(false);
-            try
+            if (_config is null)
             {
-                ThrowIfDisposed();
-
-                if (_config is null)
-                {
-                    return HardwareResult.Fail(
-                        HardwareStatus.Unavailable,
-                        "ScenarioEngine has not been initialized with an AppConfig.");
-                }
-
-                if (!_isOnAcPower && mode == ThermalMode.Turbo)
-                {
-                    return HardwareResult.Fail(
-                        HardwareStatus.RejectedByFirmware,
-                        "Turbo thermal mode requires AC power.");
-                }
-
-                if (Volatile.Read(ref _suspended) != 0)
-                {
-                    return HardwareResult.Ok();
-                }
-
-                ScenarioProfile activeScenario = GetActiveScenarioLocked(_config);
-                HardwareResult wmiResult = _gamingWmi.SetThermalMode(mode);
-                if (!wmiResult.IsOk)
-                {
-                    return wmiResult;
-                }
-
-                HardwareResult? firstFailure = null;
-                HardwareResult ocResult = ApplyGpuOverclock(
-                    _config,
-                    activeScenario,
-                    mode,
-                    _isOnAcPower,
-                    out GpuClockOffset appliedGpuOc);
-                RecordOptionalFailure(ref firstFailure, ocResult);
-
-                ActiveRuntimeState previousState = _state;
-                _manualModeOverride = mode;
-                ActiveRuntimeState nextState = new(
-                    ActiveScenarioId: activeScenario.Id,
-                    IsAutoMatchedScenario: _isAutoMatchedScenario,
-                    ActiveMode: mode,
-                    ManualModeOverride: mode,
-                    IsOnAcPower: _isOnAcPower,
-                    AppliedGpuOc: appliedGpuOc);
-                Volatile.Write(ref _state, nextState);
-
-                if (nextState != previousState)
-                {
-                    changedState = nextState;
-                }
-
-                if (_config.Global.ShowModeOsd)
-                {
-                    notification = (mode, GetScenarioDisplayName(activeScenario));
-                }
-
-                if (Volatile.Read(ref _suspended) == 0)
-                {
-                    HardwareResult ledResult = await _modeLedDaemon.ApplyForModeAsync(
-                        mode,
-                        waitSettleDelay: false,
-                        linkedCts.Token).ConfigureAwait(false);
-                    RecordOptionalFailure(ref firstFailure, ledResult);
-                }
-
-                result = firstFailure ?? HardwareResult.Ok();
+                return HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "ScenarioEngine has not been initialized with an AppConfig.");
             }
-            finally
+
+            if (!_isOnAcPower && mode == ThermalMode.Turbo)
             {
-                _operationLock.Release();
+                return HardwareResult.Fail(
+                    HardwareStatus.RejectedByFirmware,
+                    "Turbo thermal mode requires AC power.");
             }
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) != 0)
-        {
-            throw new ObjectDisposedException(nameof(ScenarioEngine));
-        }
-        catch (OperationCanceledException)
-        {
-            threwOperationCanceled = true;
-            throw;
-        }
-        finally
-        {
-            if (threwOperationCanceled)
-            {
-                RaiseEvents(changedState, notification: null);
-            }
-        }
 
-        RaiseEvents(changedState, notification);
-        return result;
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                return HardwareResult.Ok();
+            }
+
+            ScenarioProfile activeScenario = GetActiveScenarioLocked(_config);
+            HardwareResult wmiResult = _gamingWmi.SetThermalMode(mode);
+            if (!wmiResult.IsOk)
+            {
+                return wmiResult;
+            }
+
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                return HardwareResult.Ok();
+            }
+
+            HardwareResult? firstFailure = null;
+            HardwareResult ocResult = ApplyGpuOverclock(
+                _config,
+                activeScenario,
+                mode,
+                _isOnAcPower,
+                out GpuClockOffset appliedGpuOc);
+            RecordOptionalFailure(ref firstFailure, ocResult);
+
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                return HardwareResult.Ok();
+            }
+
+            ActiveRuntimeState previousState = _state;
+            _manualModeOverride = mode;
+            ActiveRuntimeState nextState = new(
+                ActiveScenarioId: activeScenario.Id,
+                IsAutoMatchedScenario: _isAutoMatchedScenario,
+                ActiveMode: mode,
+                ManualModeOverride: mode,
+                IsOnAcPower: _isOnAcPower,
+                AppliedGpuOc: appliedGpuOc);
+            Volatile.Write(ref _state, nextState);
+
+            if (nextState != previousState)
+            {
+                pending.ChangedState = nextState;
+            }
+
+            if (_config.Global.ShowModeOsd)
+            {
+                pending.Notification = (mode, GetScenarioDisplayName(activeScenario));
+            }
+
+            HardwareResult ledResult = await _modeLedDaemon.ApplyForModeAsync(
+                mode,
+                waitSettleDelay: false,
+                token).ConfigureAwait(false);
+            RecordOptionalFailure(ref firstFailure, ledResult);
+
+            return firstFailure ?? HardwareResult.Ok();
+        });
     }
 
-    public async Task<HardwareResult> ClearManualModeOverrideAsync(CancellationToken ct = default)
+    public Task<HardwareResult> ClearManualModeOverrideAsync(CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ThrowIfDisposed();
         ct.ThrowIfCancellationRequested();
 
-        ActiveRuntimeState? changedState = null;
-        (ThermalMode Mode, string ScenarioName)? notification = null;
-        HardwareResult result;
-
-        using var linkedCts = CreateLinkedDisposeCts(ct);
-        await WaitOperationLockAsync(linkedCts.Token, ct).ConfigureAwait(false);
-        try
+        return ExecuteLockedAsync(ct, async (pending, token) =>
         {
-            ThrowIfDisposed();
-
             if (_config is null)
             {
                 return HardwareResult.Fail(
@@ -449,52 +433,52 @@ public sealed class ScenarioEngine : IDisposable
                 return HardwareResult.Ok();
             }
 
-            ActiveRuntimeState previousState = _state;
             ScenarioProfile activeScenario = GetActiveScenarioLocked(_config);
             _manualModeOverride = null;
 
-            result = await ApplyScenarioCoreAsync(
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                SyncLogicalStateWhileSuspended(
+                    activeScenario,
+                    _isAutoMatchedScenario,
+                    _isOnAcPower,
+                    manualOverride: null,
+                    pending);
+                return HardwareResult.Ok();
+            }
+
+            HardwareResult result = await ApplyScenarioCoreAsync(
                 _config,
                 activeScenario,
                 _isAutoMatchedScenario,
                 _isOnAcPower,
                 manualOverride: null,
-                linkedCts.Token).ConfigureAwait(false);
+                pending,
+                OsNotificationPolicy.OnModeChangeOnly,
+                forceStateChanged: false,
+                token).ConfigureAwait(false);
 
-            ActiveRuntimeState nextState = _state;
-            if (nextState != previousState)
+            if (Volatile.Read(ref _suspended) != 0)
             {
-                changedState = nextState;
-                if (_config.Global.ShowModeOsd && nextState.ActiveMode != previousState.ActiveMode)
-                {
-                    notification = (nextState.ActiveMode, GetScenarioDisplayName(activeScenario));
-                }
+                SyncLogicalStateWhileSuspended(
+                    activeScenario,
+                    _isAutoMatchedScenario,
+                    _isOnAcPower,
+                    manualOverride: null,
+                    pending);
             }
-        }
-        finally
-        {
-            _operationLock.Release();
-        }
 
-        RaiseEvents(changedState, notification);
-        return result;
+            return result;
+        });
     }
 
-    public async Task<HardwareResult> HandlePowerSourceChangedAsync(bool onAcPower, CancellationToken ct = default)
+    public Task<HardwareResult> HandlePowerSourceChangedAsync(bool onAcPower, CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ThrowIfDisposed();
         ct.ThrowIfCancellationRequested();
 
-        ActiveRuntimeState? changedState = null;
-        (ThermalMode Mode, string ScenarioName)? notification = null;
-        HardwareResult result;
-
-        using var linkedCts = CreateLinkedDisposeCts(ct);
-        await WaitOperationLockAsync(linkedCts.Token, ct).ConfigureAwait(false);
-        try
+        return ExecuteLockedAsync(ct, async (pending, token) =>
         {
-            ThrowIfDisposed();
-
             if (_isOnAcPower == onAcPower && _hasAppliedConfig)
             {
                 return HardwareResult.Ok();
@@ -509,50 +493,58 @@ public sealed class ScenarioEngine : IDisposable
                 {
                     IsOnAcPower = onAcPower,
                     ManualModeOverride = null,
-                    AppliedGpuOc = onAcPower ? _state.AppliedGpuOc : GpuClockOffset.Stock,
+                    AppliedGpuOc = _appliedGpuOc,
                 };
                 if (updated != _state)
                 {
                     Volatile.Write(ref _state, updated);
-                    changedState = updated;
+                    pending.ChangedState = updated;
                 }
 
                 return HardwareResult.Ok();
             }
 
-            ActiveRuntimeState previousState = _state;
             ScenarioProfile activeScenario = GetActiveScenarioLocked(_config);
 
-            result = await ApplyScenarioCoreAsync(
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                SyncLogicalStateWhileSuspended(
+                    activeScenario,
+                    _isAutoMatchedScenario,
+                    onAcPower,
+                    manualOverride: null,
+                    pending);
+                return HardwareResult.Ok();
+            }
+
+            HardwareResult result = await ApplyScenarioCoreAsync(
                 _config,
                 activeScenario,
                 _isAutoMatchedScenario,
                 onAcPower,
                 manualOverride: null,
-                linkedCts.Token).ConfigureAwait(false);
+                pending,
+                OsNotificationPolicy.OnModeChangeOnly,
+                forceStateChanged: false,
+                token).ConfigureAwait(false);
 
-            ActiveRuntimeState nextState = _state;
-            if (nextState != previousState)
+            if (Volatile.Read(ref _suspended) != 0)
             {
-                changedState = nextState;
-                if (_config.Global.ShowModeOsd && nextState.ActiveMode != previousState.ActiveMode)
-                {
-                    notification = (nextState.ActiveMode, GetScenarioDisplayName(activeScenario));
-                }
+                SyncLogicalStateWhileSuspended(
+                    activeScenario,
+                    _isAutoMatchedScenario,
+                    onAcPower,
+                    manualOverride: null,
+                    pending);
             }
-        }
-        finally
-        {
-            _operationLock.Release();
-        }
 
-        RaiseEvents(changedState, notification);
-        return result;
+            return result;
+        });
     }
 
     public HardwareResult HandleSystemSuspending()
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ThrowIfDisposed();
         Volatile.Write(ref _suspended, 1);
 
         HardwareResult fanResult = _fanCurveEngine.OnSystemSuspending();
@@ -566,21 +558,13 @@ public sealed class ScenarioEngine : IDisposable
         return fanResult;
     }
 
-    public async Task<HardwareResult> HandleSystemResumedAsync(CancellationToken ct = default)
+    public Task<HardwareResult> HandleSystemResumedAsync(CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ThrowIfDisposed();
         ct.ThrowIfCancellationRequested();
 
-        ActiveRuntimeState? changedState = null;
-        (ThermalMode Mode, string ScenarioName)? notification = null;
-        HardwareResult result;
-
-        using var linkedCts = CreateLinkedDisposeCts(ct);
-        await WaitOperationLockAsync(linkedCts.Token, ct).ConfigureAwait(false);
-        try
+        return ExecuteLockedAsync(ct, async (pending, token) =>
         {
-            ThrowIfDisposed();
-
             Volatile.Write(ref _suspended, 0);
             bool currentAc = _powerPlanWatcher.IsOnAcPower;
             if (currentAc != _isOnAcPower)
@@ -599,7 +583,7 @@ public sealed class ScenarioEngine : IDisposable
                 if (updated != _state)
                 {
                     Volatile.Write(ref _state, updated);
-                    changedState = updated;
+                    pending.ChangedState = updated;
                 }
 
                 return _fanCurveEngine.OnSystemResumed();
@@ -607,12 +591,22 @@ public sealed class ScenarioEngine : IDisposable
 
             HardwareResult? firstFailure = null;
 
-            if (_config.Global.BlueLight != BlueLightLevel.Off)
+            if (_pendingGlobalHardwareSync)
+            {
+                if (_batteryWmi is not null)
+                {
+                    RecordFirstFailure(ref firstFailure, _batteryWmi.SetChargeLimit(_config.Global.BatteryChargeLimit80));
+                }
+
+                RecordOptionalFailure(ref firstFailure, _display.SetBlueLightLevel(_config.Global.BlueLight));
+                _modeLedDaemon.UpdateRules(_config.Global.ModeLedRules, _config.Global.RestoreStockModeLedOnExit);
+                _pendingGlobalHardwareSync = false;
+            }
+            else if (_config.Global.BlueLight != BlueLightLevel.Off)
             {
                 RecordOptionalFailure(ref firstFailure, _display.SetBlueLightLevel(_config.Global.BlueLight));
             }
 
-            ActiveRuntimeState previousState = _state;
             (ScenarioProfile targetScenario, bool isAutoMatched) = ResolveTargetScenario(_config);
 
             if (!string.Equals(targetScenario.Id, _activeScenarioId, StringComparison.OrdinalIgnoreCase) ||
@@ -627,31 +621,14 @@ public sealed class ScenarioEngine : IDisposable
                 isAutoMatched,
                 _isOnAcPower,
                 _manualModeOverride,
-                linkedCts.Token).ConfigureAwait(false);
+                pending,
+                OsNotificationPolicy.OnModeOrScenarioChange,
+                forceStateChanged: false,
+                token).ConfigureAwait(false);
 
             RecordFirstFailure(ref firstFailure, applyResult);
-
-            ActiveRuntimeState nextState = _state;
-            if (nextState != previousState)
-            {
-                changedState = nextState;
-                if (_config.Global.ShowModeOsd &&
-                    (nextState.ActiveMode != previousState.ActiveMode ||
-                     !string.Equals(nextState.ActiveScenarioId, previousState.ActiveScenarioId, StringComparison.Ordinal)))
-                {
-                    notification = (nextState.ActiveMode, GetScenarioDisplayName(targetScenario));
-                }
-            }
-
-            result = firstFailure ?? HardwareResult.Ok();
-        }
-        finally
-        {
-            _operationLock.Release();
-        }
-
-        RaiseEvents(changedState, notification);
-        return result;
+            return firstFailure ?? HardwareResult.Ok();
+        });
     }
 
     public void Dispose()
@@ -678,12 +655,56 @@ public sealed class ScenarioEngine : IDisposable
         }
     }
 
+    private async Task<HardwareResult> ExecuteLockedAsync(
+        CancellationToken callerToken,
+        Func<PendingEvents, CancellationToken, Task<HardwareResult>> operation)
+    {
+        using var linkedCts = CreateLinkedDisposeCts(callerToken);
+        var pending = new PendingEvents();
+        bool completed = false;
+        HardwareResult result;
+
+        try
+        {
+            await WaitOperationLockAsync(linkedCts.Token, callerToken).ConfigureAwait(false);
+            try
+            {
+                ThrowIfDisposed();
+                result = await operation(pending, linkedCts.Token).ConfigureAwait(false);
+                completed = true;
+            }
+            finally
+            {
+                _operationLock.Release();
+            }
+        }
+        catch (OperationCanceledException) when (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(ScenarioEngine));
+        }
+        catch (OperationCanceledException)
+        {
+            RaiseEvents(pending.ChangedState, notification: null);
+            throw;
+        }
+
+        if (completed)
+        {
+            RaiseEvents(pending.ChangedState, pending.Notification);
+        }
+
+        return result;
+    }
+
     private async Task<HardwareResult> ApplyScenarioCoreAsync(
         AppConfig config,
         ScenarioProfile scenario,
         bool isAutoMatched,
         bool isOnAcPower,
         ThermalMode? manualOverride,
+        PendingEvents pending,
+        OsNotificationPolicy notificationPolicy,
+        bool forceStateChanged,
         CancellationToken ct)
     {
         if (Volatile.Read(ref _suspended) != 0)
@@ -735,19 +756,10 @@ public sealed class ScenarioEngine : IDisposable
             return HardwareResult.Ok();
         }
 
-        HardwareResult ledResult = await _modeLedDaemon.ApplyForModeAsync(
-            effectiveMode,
-            waitSettleDelay: false,
-            ct).ConfigureAwait(false);
-        RecordOptionalFailure(ref firstFailure, ledResult);
-
-        if (Volatile.Read(ref _suspended) != 0)
-        {
-            return HardwareResult.Ok();
-        }
-
+        ActiveRuntimeState previousState = _state;
         _activeScenarioId = scenario.Id;
         _isAutoMatchedScenario = isAutoMatched;
+        _hasAppliedConfig = true;
 
         ActiveRuntimeState nextState = new(
             ActiveScenarioId: scenario.Id,
@@ -758,8 +770,67 @@ public sealed class ScenarioEngine : IDisposable
             AppliedGpuOc: appliedGpuOc);
         Volatile.Write(ref _state, nextState);
 
+        if (forceStateChanged || nextState != previousState)
+        {
+            pending.ChangedState = nextState;
+        }
+
+        if (config.Global.ShowModeOsd && ShouldNotifyOsd(notificationPolicy, previousState, nextState))
+        {
+            pending.Notification = (effectiveMode, GetScenarioDisplayName(scenario));
+        }
+
+        HardwareResult ledResult = await _modeLedDaemon.ApplyForModeAsync(
+            effectiveMode,
+            waitSettleDelay: false,
+            ct).ConfigureAwait(false);
+        RecordOptionalFailure(ref firstFailure, ledResult);
+
         return firstFailure ?? HardwareResult.Ok();
     }
+
+    private void SyncLogicalStateWhileSuspended(
+        ScenarioProfile scenario,
+        bool isAutoMatched,
+        bool isOnAcPower,
+        ThermalMode? manualOverride,
+        PendingEvents pending)
+    {
+        ActiveRuntimeState previousState = _state;
+        ThermalMode effectiveMode = ResolveEffectiveMode(scenario, isOnAcPower, manualOverride);
+        _activeScenarioId = scenario.Id;
+        _isAutoMatchedScenario = isAutoMatched;
+
+        ActiveRuntimeState nextState = new(
+            ActiveScenarioId: scenario.Id,
+            IsAutoMatchedScenario: isAutoMatched,
+            ActiveMode: effectiveMode,
+            ManualModeOverride: manualOverride,
+            IsOnAcPower: isOnAcPower,
+            AppliedGpuOc: _appliedGpuOc);
+        Volatile.Write(ref _state, nextState);
+
+        if (nextState != previousState)
+        {
+            pending.ChangedState = nextState;
+        }
+
+        pending.Notification = null;
+    }
+
+    private static bool ShouldNotifyOsd(
+        OsNotificationPolicy policy,
+        ActiveRuntimeState previousState,
+        ActiveRuntimeState nextState) =>
+        policy switch
+        {
+            OsNotificationPolicy.None => false,
+            OsNotificationPolicy.OnModeChangeOnly => nextState.ActiveMode != previousState.ActiveMode,
+            OsNotificationPolicy.OnModeOrScenarioChange =>
+                nextState.ActiveMode != previousState.ActiveMode ||
+                !string.Equals(nextState.ActiveScenarioId, previousState.ActiveScenarioId, StringComparison.Ordinal),
+            _ => false,
+        };
 
     private HardwareResult ApplyScenarioFans(ScenarioProfile scenario) =>
         scenario.FanMode switch

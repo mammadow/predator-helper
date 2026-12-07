@@ -187,19 +187,9 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
                 return true;
 
             case PbtPowerSettingChange:
-                if (lParam == 0)
+                if (TryHandlePowerSettingChange(lParam, out bool parsedSettingAc))
                 {
-                    if (TryRefreshAcPowerStatus(out bool fallbackAcStatus))
-                    {
-                        PowerSourceChanged?.Invoke(fallbackAcStatus);
-                    }
-
-                    return true;
-                }
-
-                if (TryParseAcDcPowerSetting(lParam, out bool parsedAcStatus))
-                {
-                    if (TryApplyObservedAcPowerStatus(parsedAcStatus, out bool updatedAcStatus))
+                    if (TryApplyObservedAcPowerStatus(parsedSettingAc, out bool updatedAcStatus))
                     {
                         PowerSourceChanged?.Invoke(updatedAcStatus);
                     }
@@ -235,29 +225,44 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
         _ => null,
     };
 
-    private static bool TryParseAcDcPowerSetting(nint lParam, out bool isOnAcPower)
+    private bool TryHandlePowerSettingChange(nint lParam, out bool isOnAcPower)
     {
         isOnAcPower = false;
         if (lParam == 0)
         {
-            return false;
+            bool? fallback = _readAcPowerStatus();
+            if (fallback.HasValue)
+            {
+                isOnAcPower = fallback.Value;
+            }
+
+            return true;
         }
 
         PowerBroadcastSettingHeader header = Marshal.PtrToStructure<PowerBroadcastSettingHeader>(lParam);
-        if (header.PowerSetting != GuidAcDcPowerSource || header.DataLength < sizeof(uint))
+        if (header.PowerSetting != GuidAcDcPowerSource)
         {
             return false;
         }
 
-        int headerSize = Marshal.SizeOf<PowerBroadcastSettingHeader>();
-        uint rawValue = unchecked((uint)Marshal.ReadInt32(lParam, headerSize));
-        bool? parsed = ParseAcDcPowerSourceValue(rawValue);
-        if (!parsed.HasValue)
+        if (header.DataLength >= sizeof(uint))
         {
-            return false;
+            int headerSize = Marshal.SizeOf<PowerBroadcastSettingHeader>();
+            uint rawValue = unchecked((uint)Marshal.ReadInt32(lParam, headerSize));
+            bool? parsed = ParseAcDcPowerSourceValue(rawValue);
+            if (parsed.HasValue)
+            {
+                isOnAcPower = parsed.Value;
+                return true;
+            }
         }
 
-        isOnAcPower = parsed.Value;
+        bool? osFallback = _readAcPowerStatus();
+        if (osFallback.HasValue)
+        {
+            isOnAcPower = osFallback.Value;
+        }
+
         return true;
     }
 

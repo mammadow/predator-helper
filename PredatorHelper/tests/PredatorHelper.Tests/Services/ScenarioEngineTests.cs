@@ -227,6 +227,7 @@ public sealed class ScenarioEngineTests
         public int UpdateRulesCount { get; private set; }
         public List<(ThermalMode Mode, bool WaitSettleDelay)> AppliedModes { get; } = [];
         public HardwareResult NextApplyResult { get; set; } = HardwareResult.Ok();
+        public Func<ThermalMode, bool, CancellationToken, Task<HardwareResult>>? ApplyHandler { get; set; }
 
         public event Action<TimeSpan>? HardwareFlashTriggered;
 
@@ -239,6 +240,11 @@ public sealed class ScenarioEngineTests
 
         public Task<HardwareResult> ApplyForModeAsync(ThermalMode mode, bool waitSettleDelay, CancellationToken ct = default)
         {
+            if (ApplyHandler is not null)
+            {
+                return ApplyHandler(mode, waitSettleDelay, ct);
+            }
+
             ct.ThrowIfCancellationRequested();
             if (!IsEnabled)
             {
@@ -900,17 +906,82 @@ public sealed class ScenarioEngineTests
             Marshal.FreeHGlobal(otherGuidBuffer);
         }
 
+        // PoAc (0) -> AC true, then PoHot (2) -> AC false.
+        nint backToAcBuffer = AllocPowerSettingBuffer(WindowsPowerPlanWatcher.GuidAcDcPowerSource, 0u);
+        nint poHotBuffer = AllocPowerSettingBuffer(WindowsPowerPlanWatcher.GuidAcDcPowerSource, 2u);
+        try
+        {
+            powerEventSignal.Reset();
+            _ = Win32TestNative.SendMessageW(
+                watcher.WindowHandle,
+                WindowsPowerPlanWatcher.WmPowerBroadcast,
+                WindowsPowerPlanWatcher.PbtPowerSettingChange,
+                backToAcBuffer);
+            Assert.True(powerEventSignal.Wait(TimeSpan.FromSeconds(2)));
+            Assert.True(watcher.IsOnAcPower);
+
+            powerEventSignal.Reset();
+            nint hotRes = Win32TestNative.SendMessageW(
+                watcher.WindowHandle,
+                WindowsPowerPlanWatcher.WmPowerBroadcast,
+                WindowsPowerPlanWatcher.PbtPowerSettingChange,
+                poHotBuffer);
+            Assert.Equal((nint)1, hotRes);
+            Assert.True(powerEventSignal.Wait(TimeSpan.FromSeconds(2)));
+            Assert.False(watcher.IsOnAcPower);
+            Assert.False(powerEvents[^1]);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(backToAcBuffer);
+            Marshal.FreeHGlobal(poHotBuffer);
+        }
+
+        // Truncated DataLength < sizeof(uint) falls back to GetSystemPowerStatus reader.
+        simulatedAc = true;
+        nint shortLenBuffer = AllocPowerSettingBuffer(WindowsPowerPlanWatcher.GuidAcDcPowerSource, 1u, dataLength: 2);
+        try
+        {
+            powerEventSignal.Reset();
+            nint shortRes = Win32TestNative.SendMessageW(
+                watcher.WindowHandle,
+                WindowsPowerPlanWatcher.WmPowerBroadcast,
+                WindowsPowerPlanWatcher.PbtPowerSettingChange,
+                shortLenBuffer);
+            Assert.Equal((nint)1, shortRes);
+            Assert.True(powerEventSignal.Wait(TimeSpan.FromSeconds(2)));
+            Assert.True(watcher.IsOnAcPower);
+            Assert.True(powerEvents[^1]);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(shortLenBuffer);
+        }
+
+        // lParam == 0 on PBT_POWERSETTINGCHANGE falls back to GetSystemPowerStatus reader.
+        simulatedAc = false;
+        powerEventSignal.Reset();
+        nint zeroLParamRes = Win32TestNative.SendMessageW(
+            watcher.WindowHandle,
+            WindowsPowerPlanWatcher.WmPowerBroadcast,
+            WindowsPowerPlanWatcher.PbtPowerSettingChange,
+            0);
+        Assert.Equal((nint)1, zeroLParamRes);
+        Assert.True(powerEventSignal.Wait(TimeSpan.FromSeconds(2)));
+        Assert.False(watcher.IsOnAcPower);
+        Assert.False(powerEvents[^1]);
+
         watcher.Dispose();
         watcher.Dispose();
         Assert.Throws<ObjectDisposedException>(() => _ = watcher.Start());
     }
 
-    private static nint AllocPowerSettingBuffer(Guid settingGuid, uint value)
+    private static nint AllocPowerSettingBuffer(Guid settingGuid, uint value, int dataLength = 4)
     {
         nint buffer = Marshal.AllocHGlobal(24);
         byte[] guidBytes = settingGuid.ToByteArray();
         Marshal.Copy(guidBytes, 0, buffer, 16);
-        Marshal.WriteInt32(buffer, 16, 4);
+        Marshal.WriteInt32(buffer, 16, dataLength);
         Marshal.WriteInt32(buffer, 20, unchecked((int)value));
         return buffer;
     }
@@ -1125,5 +1196,164 @@ public sealed class ScenarioEngineTests
         Assert.Equal(1, harness.FanCurve.OnSystemSuspendingCount);
         Assert.Equal(FanMode.Auto, harness.FanCurve.CurrentState.Mode);
         Assert.DoesNotContain("CustomCurve", harness.FanCurve.Calls);
+    }
+
+    [Fact]
+    public async Task EvaluateRunningProcesses_WhenCancelledDuringModeLed_CommitsStateAndRestoresBaseOnExit()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var defaults = AppConfig.CreateDefault();
+        var gaming = defaults.Scenarios[1] with { LinkedExecutables = ["game.exe"] };
+        var config = defaults with { Scenarios = [gaming, defaults.Scenarios[0]] };
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+
+        using var cts = new CancellationTokenSource();
+        var stateEvents = new List<ActiveRuntimeState>();
+        var notifications = new List<(ThermalMode, string)>();
+        harness.Engine.StateChanged += s => stateEvents.Add(s);
+        harness.Engine.ModeNotificationRequested += (m, s) => notifications.Add((m, s));
+
+        // Cancel caller token inside ModeLedDaemon after ScenarioEngine finished hardware writes & committed state.
+        harness.ModeLed.ApplyHandler = (_, _, token) =>
+        {
+            cts.Cancel();
+            token.ThrowIfCancellationRequested();
+            return Task.FromResult(HardwareResult.Ok());
+        };
+
+        harness.Processes.RunningProcesses.Add("game.exe");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => harness.Engine.EvaluateRunningProcessesAsync(cts.Token));
+
+        Assert.Equal("gaming", harness.Engine.State.ActiveScenarioId);
+        Assert.True(harness.Engine.State.IsAutoMatchedScenario);
+        Assert.Equal(ThermalMode.Turbo, harness.Engine.State.ActiveMode);
+        Assert.Equal(GpuClockOffset.PredatorTurbo, harness.Engine.State.AppliedGpuOc);
+        Assert.Single(stateEvents);
+        Assert.Equal("gaming", stateEvents[0].ActiveScenarioId);
+        Assert.Empty(notifications);
+
+        // Next evaluation after game exits must restore daily-use cleanly.
+        harness.ModeLed.ApplyHandler = null;
+        harness.Processes.RunningProcesses.Remove("game.exe");
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal("daily-use", harness.Engine.State.ActiveScenarioId);
+        Assert.False(harness.Engine.State.IsAutoMatchedScenario);
+        Assert.Equal(GpuClockOffset.Stock, harness.Engine.State.AppliedGpuOc);
+    }
+
+    [Fact]
+    public async Task EvaluateRunningProcesses_WhenDisposedDuringModeLed_ThrowsObjectDisposedException()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var defaults = AppConfig.CreateDefault();
+        var gaming = defaults.Scenarios[1] with { LinkedExecutables = ["game.exe"] };
+        var config = defaults with { Scenarios = [gaming, defaults.Scenarios[0]] };
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+
+        var enteredModeLed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.ModeLed.ApplyHandler = async (_, _, token) =>
+        {
+            enteredModeLed.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return HardwareResult.Ok();
+        };
+
+        var stateEventsAfterConfig = new List<ActiveRuntimeState>();
+        harness.Engine.StateChanged += s => stateEventsAfterConfig.Add(s);
+
+        harness.Processes.RunningProcesses.Add("game.exe");
+        Task<HardwareResult> evalTask = harness.Engine.EvaluateRunningProcessesAsync();
+
+        await enteredModeLed.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        harness.Engine.Dispose();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => evalTask);
+        Assert.Empty(stateEventsAfterConfig);
+    }
+
+    [Fact]
+    public async Task ApplyManualThermalModeOverride_WhenSuspendedMidTransition_AbortsGpuOcStateAndOsd()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var config = AppConfig.CreateDefault();
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+
+        var notifications = new List<(ThermalMode, string)>();
+        harness.Engine.ModeNotificationRequested += (m, s) => notifications.Add((m, s));
+
+        int ocCallsBefore = harness.NvApi.SetClockOffsetCalls.Count;
+        harness.GamingWmi.OnSetThermalMode = _mode => { _ = harness.Engine.HandleSystemSuspending(); };
+
+        Assert.True((await harness.Engine.ApplyManualThermalModeOverrideAsync(ThermalMode.Turbo)).IsOk);
+        Assert.Equal(ocCallsBefore, harness.NvApi.SetClockOffsetCalls.Count);
+        Assert.Null(harness.Engine.State.ManualModeOverride);
+        Assert.Equal(ThermalMode.Balanced, harness.Engine.State.ActiveMode);
+        Assert.Empty(notifications);
+    }
+
+    [Fact]
+    public async Task SuspendGuards_DeferGlobalConfigUntilResume_KeepLogicalStateSynced_AndNotifyWhenConfigNull()
+    {
+        // 1. HandleSystemResumedAsync with _config == null emits StateChanged if AC status changed while asleep.
+        using (var nullCfgHarness = new EngineHarness(onAcPower: true))
+        {
+            var states = new List<ActiveRuntimeState>();
+            nullCfgHarness.Engine.StateChanged += s => states.Add(s);
+
+            Assert.True(nullCfgHarness.Engine.HandleSystemSuspending().IsOk);
+            nullCfgHarness.PowerWatcher.IsOnAcPower = false;
+            Assert.True((await nullCfgHarness.Engine.HandleSystemResumedAsync()).IsOk);
+
+            Assert.False(nullCfgHarness.Engine.State.IsOnAcPower);
+            Assert.Single(states);
+            Assert.False(states[0].IsOnAcPower);
+            Assert.Equal(1, nullCfgHarness.FanCurve.OnSystemResumedCount);
+        }
+
+        // 2. ApplyConfigAsync while suspended skips ChargeLimit & BlueLight until resume; suspended updates keep State in sync.
+        using (var harness = new EngineHarness(onAcPower: true))
+        {
+            Assert.True(harness.Engine.HandleSystemSuspending().IsOk);
+
+            var defaults = AppConfig.CreateDefault();
+            var gaming = defaults.Scenarios[1] with { AcMode = ThermalMode.Turbo, DcMode = ThermalMode.Performance };
+            var config = defaults with
+            {
+                ActiveBaseScenarioId = defaults.Scenarios[0].Id,
+                Global = defaults.Global with
+                {
+                    BatteryChargeLimit80 = true,
+                    BlueLight = BlueLightLevel.High,
+                },
+                Scenarios = [defaults.Scenarios[0], gaming],
+            };
+
+            Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+            Assert.Empty(harness.BatteryWmi.ChargeLimitCalls);
+            Assert.Empty(harness.Display.SetBlueLightCalls);
+
+            // Logical updates while suspended update State without calling FanCurveEngine.
+            int fanCallsBefore = harness.FanCurve.Calls.Count;
+            Assert.True((await harness.Engine.SelectBaseScenarioAsync(gaming.Id)).IsOk);
+            Assert.Equal(gaming.Id, harness.Engine.State.ActiveScenarioId);
+            Assert.Equal(ThermalMode.Turbo, harness.Engine.State.ActiveMode);
+            Assert.Equal(fanCallsBefore, harness.FanCurve.Calls.Count);
+
+            Assert.True((await harness.Engine.HandlePowerSourceChangedAsync(false)).IsOk);
+            Assert.False(harness.Engine.State.IsOnAcPower);
+            Assert.Equal(ThermalMode.Performance, harness.Engine.State.ActiveMode);
+            Assert.Equal(fanCallsBefore, harness.FanCurve.Calls.Count);
+
+            // Resume applies deferred BatteryChargeLimit80, BlueLightLevel, and scenario hardware.
+            harness.PowerWatcher.IsOnAcPower = false;
+            Assert.True((await harness.Engine.HandleSystemResumedAsync()).IsOk);
+            Assert.Equal([true], harness.BatteryWmi.ChargeLimitCalls);
+            Assert.Equal([BlueLightLevel.High], harness.Display.SetBlueLightCalls);
+            Assert.Equal(ThermalMode.Performance, harness.Engine.State.ActiveMode);
+            Assert.Equal(60, harness.Display.CurrentRefreshRate);
+        }
     }
 }
