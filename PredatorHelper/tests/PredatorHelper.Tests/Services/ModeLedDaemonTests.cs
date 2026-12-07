@@ -715,6 +715,125 @@ public sealed class ModeLedDaemonTests
         Assert.Empty(fakeEc.SnapshotSequences());
     }
 
+    [Fact]
+    public async Task Dispose_WhenSmbusLockTimesOut_SkipsRestoreStock()
+    {
+        using var enteredSmbus = new ManualResetEventSlim(false);
+        using var releaseSmbus = new ManualResetEventSlim(false);
+        int callCount = 0;
+
+        var fakeEc = new FakeIt5570EcClient
+        {
+            CurrentEcMode = ThermalMode.Turbo,
+            SequenceHandler = (_, _) =>
+            {
+                if (Interlocked.Increment(ref callCount) == 1)
+                {
+                    enteredSmbus.Set();
+                    Assert.True(releaseSmbus.Wait(TimeSpan.FromSeconds(5)));
+                }
+
+                return HardwareResult.Ok();
+            },
+        };
+
+        var fakeTime = new FakeTimeProvider();
+        var daemon = new ModeLedDaemon(
+            fakeEc,
+            fakeTime,
+            settleDelay: null,
+            rgbYieldDuration: null,
+            pollInterval: null,
+            disposeLockTimeout: TimeSpan.Zero);
+
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Turbo] = new(7, ModeLedEffect.Static, 0),
+            },
+            restoreStockOnExit: true);
+
+        int flashCount = 0;
+        daemon.HardwareFlashTriggered += _ => flashCount++;
+
+        Task<HardwareResult> inFlight = Task.Run(
+            () => daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false));
+        Assert.True(enteredSmbus.Wait(TimeSpan.FromSeconds(5)));
+
+        // SMBus lock is held by inFlight, so Dispose times out immediately and skips RestoreStockCore.
+        daemon.Dispose();
+        Assert.False(daemon.IsEnabled);
+        Assert.Equal(0, fakeEc.ReadModeCount);
+        Assert.Single(fakeEc.SnapshotSequences());
+
+        releaseSmbus.Set();
+        HardwareResult inFlightResult = await inFlight;
+        Assert.True(inFlightResult.IsOk);
+        Assert.Equal(0, fakeEc.ReadModeCount);
+        Assert.Equal(2, fakeEc.SnapshotSequences().Count);
+        Assert.Equal(0, flashCount);
+    }
+
+    [Fact]
+    public async Task Dispose_StopsBackgroundTimerTicks()
+    {
+        var firstReadTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
+        fakeEc.OnReadMode = () => firstReadTcs.TrySetResult();
+
+        var fakeTime = new FakeTimeProvider();
+        var daemon = new ModeLedDaemon(
+            fakeEc,
+            fakeTime,
+            pollInterval: TimeSpan.FromMilliseconds(100));
+
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Balanced] = new(3, ModeLedEffect.Static, 0),
+            },
+            restoreStockOnExit: false);
+
+        daemon.StartBackgroundLoop();
+        fakeTime.Advance(TimeSpan.FromMilliseconds(100));
+        await firstReadTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        daemon.Dispose();
+        int readsAtDispose = fakeEc.ReadModeCount;
+
+        fakeTime.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal(readsAtDispose, fakeEc.ReadModeCount);
+    }
+
+    [Fact]
+    public async Task ApplyForModeAsync_WhenApplyPresetRejectedByFirmware_SuppressesHardwareFlashTriggered()
+    {
+        var fakeEc = new FakeIt5570EcClient
+        {
+            CurrentEcMode = ThermalMode.Balanced,
+            NextSequenceResult = HardwareResult.Fail(HardwareStatus.RejectedByFirmware, "Preset rejected", 0x05u),
+        };
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Turbo] = new(7, ModeLedEffect.Breathing, 4),
+            },
+            restoreStockOnExit: false);
+
+        int flashCount = 0;
+        daemon.HardwareFlashTriggered += _ => flashCount++;
+
+        HardwareResult result = await daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false);
+
+        Assert.Equal(HardwareStatus.RejectedByFirmware, result.Status);
+        Assert.Equal(0x05u, result.FirmwareCode);
+        Assert.Single(fakeEc.SnapshotSequences());
+        Assert.Equal(0, flashCount);
+    }
+
     private static void AssertWriteWord(SmbusStep step, byte command, ushort word)
     {
         Assert.Equal(SmbusStepKind.WriteWord, step.Kind);

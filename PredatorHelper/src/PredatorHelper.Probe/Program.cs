@@ -470,18 +470,27 @@ internal static class Program
         HardwareResult watchResult = watcher.Start();
         if (!watchResult.IsOk)
         {
-            Console.WriteLine($"[warn] WMI hotkey watcher unavailable ({FormatFailure(watchResult)})");
+            lock (consoleGate)
+            {
+                Console.WriteLine($"[warn] WMI hotkey watcher unavailable ({FormatFailure(watchResult)})");
+            }
         }
 
         HardwareResult rawResult = rawListener.Start();
         if (!rawResult.IsOk)
         {
-            Console.WriteLine($"[warn] Raw Input hotkey listener unavailable ({FormatFailure(rawResult)})");
+            lock (consoleGate)
+            {
+                Console.WriteLine($"[warn] Raw Input hotkey listener unavailable ({FormatFailure(rawResult)})");
+            }
         }
 
         if (!watchResult.IsOk && !rawResult.IsOk)
         {
-            Console.Error.WriteLine("Both WMI and Raw Input hotkey listeners failed to start.");
+            lock (consoleGate)
+            {
+                Console.Error.WriteLine("Both WMI and Raw Input hotkey listeners failed to start.");
+            }
             return 1;
         }
 
@@ -496,17 +505,26 @@ internal static class Program
                 byte initial = ec.ReadXram(It5570EcClient.XramModeAcpi);
                 lastEcByte = initial;
                 ThermalMode? mode = ThermalModeMap.FromEcByte(initial);
-                Console.WriteLine($"[init] EC 0x0554 = 0x{initial:X2} ({mode?.ToString() ?? "Unknown"})");
+                lock (consoleGate)
+                {
+                    Console.WriteLine($"[init] EC 0x0554 = 0x{initial:X2} ({mode?.ToString() ?? "Unknown"})");
+                }
             }
             catch (Exception ex) when (ex is Win32Exception or IOException or TimeoutException or InvalidOperationException)
             {
-                Console.WriteLine($"[warn] Initial EC 0x0554 read failed: {ex.Message}");
+                lock (consoleGate)
+                {
+                    Console.WriteLine($"[warn] Initial EC 0x0554 read failed: {ex.Message}");
+                }
                 ecReady = false;
             }
         }
         else
         {
-            Console.WriteLine($"[warn] EC unavailable ({FormatFailure(ecInit)}); logging WMI events only.");
+            lock (consoleGate)
+            {
+                Console.WriteLine($"[warn] EC unavailable ({FormatFailure(ecInit)}); logging WMI events only.");
+            }
         }
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(durationSeconds));

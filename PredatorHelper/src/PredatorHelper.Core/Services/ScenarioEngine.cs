@@ -124,7 +124,7 @@ public sealed class ScenarioEngine : IDisposable
 
         return ExecuteLockedAsync(ct, async (pending, token) =>
         {
-            _config = config;
+            Volatile.Write(ref _config, config);
             _isOnAcPower = _powerPlanWatcher.IsOnAcPower;
             _manualModeOverride = null;
             _baseScenarioId = ResolveBaseScenario(config, config.ActiveBaseScenarioId).Id;
@@ -167,6 +167,11 @@ public sealed class ScenarioEngine : IDisposable
 
             if (Volatile.Read(ref _suspended) != 0)
             {
+                if (config.Global.BlueLight != BlueLightLevel.Off)
+                {
+                    _ = _display.RestoreGammaRamp();
+                }
+
                 _pendingGlobalHardwareSync = true;
                 SyncLogicalStateWhileSuspended(
                     targetScenario,
@@ -598,7 +603,14 @@ public sealed class ScenarioEngine : IDisposable
                     pending.ChangedState = updated;
                 }
 
-                return _fanCurveEngine.OnSystemResumed();
+                HardwareResult resumeFanResult = _fanCurveEngine.OnSystemResumed();
+                if (Volatile.Read(ref _suspended) != 0)
+                {
+                    _ = _fanCurveEngine.OnSystemSuspending();
+                    return HardwareResult.Ok();
+                }
+
+                return resumeFanResult;
             }
 
             HardwareResult? firstFailure = null;
@@ -610,13 +622,34 @@ public sealed class ScenarioEngine : IDisposable
                     RecordFirstFailure(ref firstFailure, _batteryWmi.SetChargeLimit(_config.Global.BatteryChargeLimit80));
                 }
 
+                if (Volatile.Read(ref _suspended) != 0)
+                {
+                    return HardwareResult.Ok();
+                }
+
                 RecordOptionalFailure(ref firstFailure, _display.SetBlueLightLevel(_config.Global.BlueLight));
                 _modeLedDaemon.UpdateRules(_config.Global.ModeLedRules, _config.Global.RestoreStockModeLedOnExit);
                 _pendingGlobalHardwareSync = false;
+
+                if (Volatile.Read(ref _suspended) != 0)
+                {
+                    if (_config.Global.BlueLight != BlueLightLevel.Off)
+                    {
+                        _ = _display.RestoreGammaRamp();
+                    }
+
+                    return HardwareResult.Ok();
+                }
             }
             else if (_config.Global.BlueLight != BlueLightLevel.Off)
             {
                 RecordOptionalFailure(ref firstFailure, _display.SetBlueLightLevel(_config.Global.BlueLight));
+
+                if (Volatile.Read(ref _suspended) != 0)
+                {
+                    _ = _display.RestoreGammaRamp();
+                    return HardwareResult.Ok();
+                }
             }
 
             (ScenarioProfile targetScenario, bool isAutoMatched) = ResolveTargetScenario(_config);
@@ -738,6 +771,7 @@ public sealed class ScenarioEngine : IDisposable
 
         if (Volatile.Read(ref _suspended) != 0)
         {
+            _ = _fanCurveEngine.OnSystemSuspending();
             return HardwareResult.Ok();
         }
 

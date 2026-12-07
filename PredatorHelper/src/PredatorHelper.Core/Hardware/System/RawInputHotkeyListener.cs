@@ -97,12 +97,8 @@ public sealed class RawInputHotkeyListener : IRawInputHotkeyListener
                 return HardwareResult.Ok();
             }
 
-            using var ready = new ManualResetEventSlim(false);
-            HardwareResult startResult = HardwareResult.Fail(
-                HardwareStatus.Unavailable,
-                "Raw Input hotkey thread failed to initialize.");
-
-            var thread = new Thread(() => RunMessageLoop(ready, result => startResult = result))
+            var attempt = new StartAttemptState();
+            var thread = new Thread(() => RunMessageLoop(attempt))
             {
                 IsBackground = true,
                 Name = "PredatorHelper.RawInputHotkeyListener",
@@ -110,27 +106,39 @@ public sealed class RawInputHotkeyListener : IRawInputHotkeyListener
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
 
-            if (!ready.Wait(TimeSpan.FromSeconds(5)))
+            try
             {
-                SignalThreadShutdown(Volatile.Read(ref _hwnd), Volatile.Read(ref _nativeThreadId), thread);
-                Volatile.Write(ref _hwnd, 0);
-                Volatile.Write(ref _nativeThreadId, 0);
-                return HardwareResult.Fail(
-                    HardwareStatus.Unavailable,
-                    "Timed out starting Raw Input hotkey listener.");
-            }
+                if (!attempt.Ready.Wait(TimeSpan.FromSeconds(5)))
+                {
+                    Interlocked.Exchange(ref attempt.Aborted, 1);
+                    SignalThreadShutdown(Volatile.Read(ref _hwnd), Volatile.Read(ref _nativeThreadId), thread);
+                    Volatile.Write(ref _hwnd, 0);
+                    Volatile.Write(ref _nativeThreadId, 0);
+                    return HardwareResult.Fail(
+                        HardwareStatus.Unavailable,
+                        "Timed out starting Raw Input hotkey listener.");
+                }
 
-            if (!startResult.IsOk)
+                if (!attempt.Result.IsOk)
+                {
+                    if (Thread.CurrentThread.ManagedThreadId != thread.ManagedThreadId)
+                    {
+                        _ = thread.Join(TimeSpan.FromSeconds(2));
+                    }
+
+                    Volatile.Write(ref _hwnd, 0);
+                    Volatile.Write(ref _nativeThreadId, 0);
+                    return attempt.Result;
+                }
+
+                _thread = thread;
+                _started = true;
+                return HardwareResult.Ok();
+            }
+            finally
             {
-                thread.Join(TimeSpan.FromSeconds(2));
-                Volatile.Write(ref _hwnd, 0);
-                Volatile.Write(ref _nativeThreadId, 0);
-                return startResult;
+                attempt.DisposeReady();
             }
-
-            _thread = thread;
-            _started = true;
-            return HardwareResult.Ok();
         }
     }
 
@@ -169,6 +177,11 @@ public sealed class RawInputHotkeyListener : IRawInputHotkeyListener
             _ = NativeMethods.PostMessageW(hwnd, WmClose, 0, 0);
         }
 
+        if (Thread.CurrentThread.ManagedThreadId == thread.ManagedThreadId)
+        {
+            return;
+        }
+
         if (thread.Join(TimeSpan.FromSeconds(2)))
         {
             return;
@@ -182,7 +195,7 @@ public sealed class RawInputHotkeyListener : IRawInputHotkeyListener
         _ = thread.Join(TimeSpan.FromSeconds(2));
     }
 
-    private void RunMessageLoop(ManualResetEventSlim ready, Action<HardwareResult> setStartResult)
+    private void RunMessageLoop(StartAttemptState attempt)
     {
         nint hInstance = NativeMethods.GetModuleHandleW(null);
         string className = $"PredatorHelper_RawInput_{Guid.NewGuid():N}";
@@ -194,6 +207,16 @@ public sealed class RawInputHotkeyListener : IRawInputHotkeyListener
 
         try
         {
+            if (IsAttemptCancelled(attempt))
+            {
+                attempt.Result = HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "Raw Input hotkey listener start was aborted.");
+                attempt.TrySetReady();
+                signaled = true;
+                return;
+            }
+
             var wc = new WNDCLASSEXW
             {
                 cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
@@ -205,8 +228,8 @@ public sealed class RawInputHotkeyListener : IRawInputHotkeyListener
             if (NativeMethods.RegisterClassExW(ref wc) == 0)
             {
                 int err = Marshal.GetLastWin32Error();
-                setStartResult(FailFromWin32("RegisterClassExW", err));
-                ready.Set();
+                attempt.Result = FailFromWin32("RegisterClassExW", err);
+                attempt.TrySetReady();
                 signaled = true;
                 return;
             }
@@ -230,29 +253,60 @@ public sealed class RawInputHotkeyListener : IRawInputHotkeyListener
             if (hwnd == 0)
             {
                 int err = Marshal.GetLastWin32Error();
-                setStartResult(FailFromWin32("CreateWindowExW(HWND_MESSAGE)", err));
-                ready.Set();
+                attempt.Result = FailFromWin32("CreateWindowExW(HWND_MESSAGE)", err);
+                attempt.TrySetReady();
                 signaled = true;
                 return;
             }
 
-            Volatile.Write(ref _nativeThreadId, NativeMethods.GetCurrentThreadId());
-            Volatile.Write(ref _hwnd, hwnd);
+            if (IsAttemptCancelled(attempt))
+            {
+                attempt.Result = HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "Raw Input hotkey listener start was aborted.");
+                attempt.TrySetReady();
+                signaled = true;
+                return;
+            }
 
             if (!TryRegisterDevices(hwnd, out List<RAWINPUTDEVICE> registered, out HardwareResult regFailure))
             {
-                setStartResult(regFailure);
-                ready.Set();
+                attempt.Result = regFailure;
+                attempt.TrySetReady();
                 signaled = true;
                 return;
             }
 
             _registeredDevices = registered;
-            setStartResult(HardwareResult.Ok());
-            ready.Set();
+
+            if (IsAttemptCancelled(attempt))
+            {
+                attempt.Result = HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "Raw Input hotkey listener start was aborted.");
+                attempt.TrySetReady();
+                signaled = true;
+                return;
+            }
+
+            Volatile.Write(ref _nativeThreadId, NativeMethods.GetCurrentThreadId());
+            Interlocked.Exchange(ref _hwnd, hwnd);
+
+            if (IsAttemptCancelled(attempt))
+            {
+                attempt.Result = HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "Raw Input hotkey listener start was aborted.");
+                attempt.TrySetReady();
+                signaled = true;
+                return;
+            }
+
+            attempt.Result = HardwareResult.Ok();
+            attempt.TrySetReady();
             signaled = true;
 
-            while (Volatile.Read(ref _disposed) == 0)
+            while (!IsAttemptCancelled(attempt))
             {
                 int msgResult = NativeMethods.GetMessageW(out MSG msg, 0, 0, 0);
                 if (msgResult <= 0)
@@ -268,10 +322,10 @@ public sealed class RawInputHotkeyListener : IRawInputHotkeyListener
         {
             if (!signaled)
             {
-                setStartResult(HardwareResult.Fail(
+                attempt.Result = HardwareResult.Fail(
                     HardwareStatus.Unavailable,
-                    "Raw Input message thread exited during startup."));
-                ready.Set();
+                    "Raw Input message thread exited during startup.");
+                attempt.TrySetReady();
             }
 
             UnregisterCurrentDevices();
@@ -291,6 +345,9 @@ public sealed class RawInputHotkeyListener : IRawInputHotkeyListener
             GC.KeepAlive(wndProc);
         }
     }
+
+    private bool IsAttemptCancelled(StartAttemptState attempt) =>
+        Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref attempt.Aborted) != 0;
 
     private static bool TryRegisterDevices(
         nint hwnd,
@@ -577,6 +634,41 @@ public sealed class RawInputHotkeyListener : IRawInputHotkeyListener
             status,
             $"{operation} failed (Win32 error {win32Error}: {detail}).",
             unchecked((uint)win32Error));
+    }
+
+    private sealed class StartAttemptState
+    {
+        private int _readyDisposed;
+
+        public ManualResetEventSlim Ready { get; } = new(false);
+        public int Aborted;
+        public HardwareResult Result = HardwareResult.Fail(
+            HardwareStatus.Unavailable,
+            "Raw Input hotkey thread failed to initialize.");
+
+        public void TrySetReady()
+        {
+            if (Volatile.Read(ref _readyDisposed) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                Ready.Set();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        public void DisposeReady()
+        {
+            if (Interlocked.Exchange(ref _readyDisposed, 1) == 0)
+            {
+                Ready.Dispose();
+            }
+        }
     }
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]

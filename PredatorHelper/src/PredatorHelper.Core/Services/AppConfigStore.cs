@@ -261,7 +261,7 @@ public sealed class AppConfigStore
                 return false;
             }
 
-            if (string.Equals(scenario!.Id, config.ActiveBaseScenarioId, StringComparison.Ordinal))
+            if (string.Equals(scenario!.Id, config.ActiveBaseScenarioId, StringComparison.OrdinalIgnoreCase))
             {
                 activeScenarioFound = true;
             }

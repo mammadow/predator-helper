@@ -15,6 +15,7 @@ public sealed class WinKeyAndBatteryCalibrationTests
         public int SetHookCount { get; private set; }
         public int UnhookCount { get; private set; }
         public int CallNextHookCount { get; private set; }
+        public nint LastCallNextHookHandle { get; private set; } = new(-1);
         public int? LastHookId { get; private set; }
         public LowLevelKeyboardProc? CapturedProc { get; private set; }
         public List<nint> UnhookedHandles { get; } = [];
@@ -59,6 +60,7 @@ public sealed class WinKeyAndBatteryCalibrationTests
         public nint CallNextHookEx(nint hhk, int nCode, nint wParam, nint lParam)
         {
             CallNextHookCount++;
+            LastCallNextHookHandle = hhk;
             return new nint(42);
         }
     }
@@ -216,18 +218,22 @@ public sealed class WinKeyAndBatteryCalibrationTests
             WriteHookStruct(0x5B, 0x81); // VK_LWIN keyup -> must pass through
             Assert.Equal((nint)42, proc(0, 0x0101, lParam));
             Assert.Equal(1, native.CallNextHookCount);
+            Assert.Equal(nint.Zero, native.LastCallNextHookHandle);
 
             WriteHookStruct(0x5C, 0x81); // VK_RWIN syskeyup -> must pass through
             Assert.Equal((nint)42, proc(0, 0x0105, lParam));
             Assert.Equal(2, native.CallNextHookCount);
+            Assert.Equal(nint.Zero, native.LastCallNextHookHandle);
 
             WriteHookStruct(0x41, 0x00); // VK_A down -> pass through
             Assert.Equal((nint)42, proc(0, 0x0100, lParam));
             Assert.Equal(3, native.CallNextHookCount);
+            Assert.Equal(nint.Zero, native.LastCallNextHookHandle);
 
             WriteHookStruct(0x5B, 0x00); // nCode < 0 -> pass through
             Assert.Equal((nint)42, proc(-1, 0x0100, lParam));
             Assert.Equal(4, native.CallNextHookCount);
+            Assert.Equal(nint.Zero, native.LastCallNextHookHandle);
         }
         finally
         {
@@ -592,5 +598,54 @@ public sealed class WinKeyAndBatteryCalibrationTests
         Assert.True(completedPoll.IsOk);
         Assert.Equal(BatteryCalibrationPhase.Completed, completedPoll.Value!.Phase);
         Assert.Empty(wmi.SetChargeLimitCalls);
+    }
+
+    [Fact]
+    public void BatteryCalibrationController_HandlesStartFailures_AndIdempotentSecondStart()
+    {
+        var wmi = new FakeAcerBatteryWmi();
+        using var controller = new BatteryCalibrationController(wmi, () => MakeTelemetry(90, true));
+
+        // 1. GetBatteryHealthStatus failure during StartCalibration -> Failed, no SetCalibrationMode call.
+        wmi.EnqueueHealthFailure(HardwareStatus.AccessDenied, "Elevation required.", 5u);
+        HardwareResult healthFailure = controller.StartCalibration();
+        Assert.False(healthFailure.IsOk);
+        Assert.Equal(HardwareStatus.AccessDenied, healthFailure.Status);
+        Assert.Equal(5u, healthFailure.FirmwareCode);
+        Assert.Equal(BatteryCalibrationPhase.Failed, controller.CurrentStatus.Phase);
+        Assert.Equal("Elevation required.", controller.CurrentStatus.Message);
+        Assert.Empty(wmi.SetCalibrationModeCalls);
+
+        // 2. SetCalibrationMode(true) failure -> Failed with preserved PreviousChargeLimit80 and firmware error.
+        wmi.EnqueueHealth(MakeHealth(chargeLimitEnabled: true, calibrationActive: false));
+        wmi.NextSetCalibrationModeResult = HardwareResult.Fail(
+            HardwareStatus.RejectedByFirmware,
+            "Firmware refused calibration.",
+            0x12u);
+
+        HardwareResult modeFailure = controller.StartCalibration();
+        Assert.False(modeFailure.IsOk);
+        Assert.Equal(HardwareStatus.RejectedByFirmware, modeFailure.Status);
+        Assert.Equal(0x12u, modeFailure.FirmwareCode);
+        Assert.Equal(BatteryCalibrationPhase.Failed, controller.CurrentStatus.Phase);
+        Assert.True(controller.CurrentStatus.PreviousChargeLimit80);
+        Assert.Equal(90, controller.CurrentStatus.BatteryPercent);
+        Assert.True(controller.CurrentStatus.OnAcPower);
+        Assert.Equal("Firmware refused calibration.", controller.CurrentStatus.Message);
+        Assert.Equal(new[] { true }, wmi.SetCalibrationModeCalls);
+
+        // 3. Successful StartCalibration followed by idempotent second StartCalibration while ActiveInFirmware.
+        wmi.NextSetCalibrationModeResult = HardwareResult.Ok();
+        wmi.EnqueueHealth(MakeHealth(chargeLimitEnabled: true, calibrationActive: false));
+        Assert.True(controller.StartCalibration().IsOk);
+        Assert.Equal(BatteryCalibrationPhase.ActiveInFirmware, controller.CurrentStatus.Phase);
+        int healthCountAfterStart = wmi.GetHealthCount;
+        int setModeCountAfterStart = wmi.SetCalibrationModeCalls.Count;
+
+        // No additional health response queued: second StartCalibration returns Ok without invoking WMI.
+        Assert.True(controller.StartCalibration().IsOk);
+        Assert.Equal(BatteryCalibrationPhase.ActiveInFirmware, controller.CurrentStatus.Phase);
+        Assert.Equal(healthCountAfterStart, wmi.GetHealthCount);
+        Assert.Equal(setModeCountAfterStart, wmi.SetCalibrationModeCalls.Count);
     }
 }

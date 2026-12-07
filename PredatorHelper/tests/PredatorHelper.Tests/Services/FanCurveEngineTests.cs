@@ -592,10 +592,10 @@ public sealed class FanCurveEngineTests
         // Large SpeedPercent difference does not overflow 32-bit int subtraction before double promotion.
         List<FanCurvePoint> extremeSpeedSpan =
         [
-            new(0, int.MinValue / 2),
-            new(100, int.MaxValue / 2),
+            new(0, -1_000_000_000),
+            new(100, 1_200_000_000),
         ];
-        Assert.Equal(0, FanCurveEvaluator.EvaluateRawPercent(extremeSpeedSpan, 50));
+        Assert.Equal(100, FanCurveEvaluator.EvaluateRawPercent(extremeSpeedSpan, 50));
     }
 
     [Fact]

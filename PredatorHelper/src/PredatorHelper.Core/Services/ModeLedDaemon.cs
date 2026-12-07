@@ -26,7 +26,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     public static readonly TimeSpan DefaultRgbYieldDuration = IModeLedDaemon.DefaultRgbYieldDuration;
     public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromMilliseconds(100);
 
-    private static readonly TimeSpan DisposeLockTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DefaultDisposeLockTimeout = TimeSpan.FromSeconds(5);
 
     private readonly IIt5570EcClient _ecClient;
     private readonly ModeLedController _controller;
@@ -34,6 +34,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     private readonly TimeSpan _settleDelay;
     private readonly TimeSpan _rgbYieldDuration;
     private readonly TimeSpan _pollInterval;
+    private readonly TimeSpan _disposeLockTimeout;
     private readonly SemaphoreSlim _smbusLock = new(1, 1);
     private readonly object _stateSync = new();
     private readonly CancellationTokenSource _disposeCts = new();
@@ -59,6 +60,23 @@ public sealed class ModeLedDaemon : IModeLedDaemon
         TimeSpan? settleDelay = null,
         TimeSpan? rgbYieldDuration = null,
         TimeSpan? pollInterval = null)
+        : this(
+            ecClient,
+            timeProvider,
+            settleDelay,
+            rgbYieldDuration,
+            pollInterval,
+            DefaultDisposeLockTimeout)
+    {
+    }
+
+    internal ModeLedDaemon(
+        IIt5570EcClient ecClient,
+        TimeProvider? timeProvider,
+        TimeSpan? settleDelay,
+        TimeSpan? rgbYieldDuration,
+        TimeSpan? pollInterval,
+        TimeSpan disposeLockTimeout)
     {
         ArgumentNullException.ThrowIfNull(ecClient);
         if (settleDelay.HasValue && settleDelay.Value < TimeSpan.Zero)
@@ -76,12 +94,18 @@ public sealed class ModeLedDaemon : IModeLedDaemon
             throw new ArgumentOutOfRangeException(nameof(pollInterval), "Poll interval must be positive.");
         }
 
+        if (disposeLockTimeout < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(disposeLockTimeout), "Dispose lock timeout cannot be negative.");
+        }
+
         _ecClient = ecClient;
         _controller = new ModeLedController(ecClient);
         _timeProvider = timeProvider ?? TimeProvider.System;
         _settleDelay = settleDelay ?? DefaultSettleDelay;
         _rgbYieldDuration = rgbYieldDuration ?? DefaultRgbYieldDuration;
         _pollInterval = pollInterval ?? DefaultPollInterval;
+        _disposeLockTimeout = disposeLockTimeout;
     }
 
     public bool IsEnabled => Volatile.Read(ref _disposed) == 0 && _ecClient.IsAvailable;
@@ -413,8 +437,12 @@ public sealed class ModeLedDaemon : IModeLedDaemon
             bool acquired = false;
             try
             {
-                acquired = _smbusLock.Wait(DisposeLockTimeout);
-                if (_ecClient.IsAvailable)
+                acquired = _smbusLock.Wait(_disposeLockTimeout);
+                if (!acquired)
+                {
+                    Trace.WriteLine("ModeLedDaemon.Dispose timed out waiting for SMBus lock; skipping stock Mode LED restore.");
+                }
+                else if (_ecClient.IsAvailable)
                 {
                     _ = RestoreStockCore(out _);
                 }

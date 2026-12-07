@@ -181,6 +181,7 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
         public List<string> CreatedFolderNames { get; } = [];
         public Exception? GetFolderException { get; set; }
         public Exception? CreateFolderException { get; set; }
+        public Func<string, object?, FakeTaskFolder>? CreateFolderHandler { get; set; }
         public Exception? GetTaskException { get; set; }
         public Exception? RegisterException { get; set; }
         public Exception? DeleteException { get; set; }
@@ -202,6 +203,11 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
 
         public FakeTaskFolder CreateFolder(string name, object? sddl)
         {
+            if (CreateFolderHandler is not null)
+            {
+                return CreateFolderHandler(name, sddl);
+            }
+
             if (CreateFolderException is not null)
             {
                 throw CreateFolderException;
@@ -660,6 +666,84 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
             HardwareStatus.Unavailable,
             unavailableBackend.RegisterLogonTask(new LogonTaskDefinition(@"\PredatorHelper\Task", exePath, "", true)).Status);
         Assert.Equal(HardwareStatus.Unavailable, unavailableBackend.DeleteTask(TaskSchedulerHelper.DefaultTaskPath).Status);
+    }
+
+    [Fact]
+    public void ComTaskSchedulerBackend_HandlesCreateFolderRace_ClrExceptions_AndRelativeExecutablePath()
+    {
+        var released = new List<object>();
+
+        ComTaskSchedulerBackend CreateBackend(FakeScheduleService svc) => new(
+            serviceFactory: () => svc,
+            isComObject: static obj => obj is FakeComObjectBase,
+            finalReleaseComObject: obj => released.Add(obj));
+
+        // 1. 0x800700B7 concurrent CreateFolder retry + relative executable path normalization.
+        var raceService = new FakeScheduleService();
+        FakeTaskFolder? concurrentlyCreatedFolder = null;
+        raceService.RootFolder.CreateFolderHandler = (name, _) =>
+        {
+            concurrentlyCreatedFolder = new FakeTaskFolder(name);
+            raceService.RootFolder.SubFolders[name] = concurrentlyCreatedFolder;
+            throw new COMException($"Folder '{name}' already exists.", unchecked((int)0x800700B7));
+        };
+
+        string relativeExe = Path.Combine("relative-sub", "PredatorHelper.App.exe");
+        string expectedFullPath = Path.GetFullPath(relativeExe);
+        string? expectedWorkingDir = Path.GetDirectoryName(expectedFullPath);
+
+        HardwareResult raceRegisterResult = CreateBackend(raceService).RegisterLogonTask(new LogonTaskDefinition(
+            TaskPath: @"\PredatorHelper\PredatorHelperAutoStart",
+            ExecutablePath: relativeExe,
+            Arguments: "--minimized",
+            RunHighestLevel: true));
+        Assert.True(raceRegisterResult.IsOk, raceRegisterResult.Message);
+        Assert.NotNull(concurrentlyCreatedFolder);
+        Assert.True(concurrentlyCreatedFolder!.Tasks.TryGetValue("PredatorHelperAutoStart", out var registered));
+        Assert.Equal(expectedFullPath, registered.Definition.Actions.Items[0].Path);
+        Assert.Equal(expectedWorkingDir, registered.Definition.Actions.Items[0].WorkingDirectory);
+        Assert.Contains(concurrentlyCreatedFolder, released);
+
+        // 2. CLR-projected UnauthorizedAccessException -> AccessDenied across Register, TaskExists, and DeleteTask.
+        string exePath = CreateDummyExecutable("ClrException.exe");
+        var unauthorizedService = new FakeScheduleService();
+        unauthorizedService.RootFolder.SubFolders["PredatorHelper"] = new FakeTaskFolder("PredatorHelper")
+        {
+            RegisterException = new UnauthorizedAccessException("CLR access denied on register."),
+            GetTaskException = new UnauthorizedAccessException("CLR access denied on query."),
+            DeleteException = new UnauthorizedAccessException("CLR access denied on delete."),
+        };
+        var unauthorizedBackend = CreateBackend(unauthorizedService);
+        Assert.Equal(
+            HardwareStatus.AccessDenied,
+            unauthorizedBackend.RegisterLogonTask(new LogonTaskDefinition(
+                TaskSchedulerHelper.DefaultTaskPath,
+                exePath,
+                "--minimized",
+                true)).Status);
+        Assert.Equal(HardwareStatus.AccessDenied, unauthorizedBackend.TaskExists(TaskSchedulerHelper.DefaultTaskPath).Status);
+        Assert.Equal(HardwareStatus.AccessDenied, unauthorizedBackend.DeleteTask(TaskSchedulerHelper.DefaultTaskPath).Status);
+
+        // 3. CLR-projected FileNotFoundException -> TaskExists returns Ok(false); Register & DeleteTask return Unavailable.
+        var fileNotFoundService = new FakeScheduleService();
+        fileNotFoundService.RootFolder.SubFolders["PredatorHelper"] = new FakeTaskFolder("PredatorHelper")
+        {
+            GetTaskException = new FileNotFoundException("Task file not found."),
+            RegisterException = new FileNotFoundException("Target task folder vanished."),
+            DeleteException = new FileNotFoundException("Task file not found."),
+        };
+        var fileNotFoundBackend = CreateBackend(fileNotFoundService);
+        HardwareResult<bool> missingExists = fileNotFoundBackend.TaskExists(TaskSchedulerHelper.DefaultTaskPath);
+        Assert.True(missingExists.IsOk);
+        Assert.False(missingExists.Value);
+        Assert.Equal(
+            HardwareStatus.Unavailable,
+            fileNotFoundBackend.RegisterLogonTask(new LogonTaskDefinition(
+                TaskSchedulerHelper.DefaultTaskPath,
+                exePath,
+                "--minimized",
+                true)).Status);
+        Assert.Equal(HardwareStatus.Unavailable, fileNotFoundBackend.DeleteTask(TaskSchedulerHelper.DefaultTaskPath).Status);
     }
 
     // -------------------------------------------------------------------------

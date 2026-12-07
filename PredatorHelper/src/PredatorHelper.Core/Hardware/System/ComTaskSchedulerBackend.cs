@@ -78,11 +78,12 @@ public sealed class ComTaskSchedulerBackend : ITaskSchedulerBackend
             return HardwareResult.Fail(HardwareStatus.InvalidArgument, "Executable path cannot be empty.");
         }
 
+        string fullPath;
         string? workingDirectory;
         try
         {
-            _ = Path.GetFullPath(definition.ExecutablePath);
-            workingDirectory = Path.GetDirectoryName(definition.ExecutablePath);
+            fullPath = Path.GetFullPath(definition.ExecutablePath);
+            workingDirectory = Path.GetDirectoryName(fullPath);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -135,7 +136,7 @@ public sealed class ComTaskSchedulerBackend : ITaskSchedulerBackend
                     dynamic actions = actionsObj;
                     actionObj = actions.Create(TaskActionExec);
                     dynamic action = actionObj;
-                    action.Path = definition.ExecutablePath;
+                    action.Path = fullPath;
                     action.Arguments = definition.Arguments ?? string.Empty;
 
                     if (!string.IsNullOrWhiteSpace(workingDirectory))

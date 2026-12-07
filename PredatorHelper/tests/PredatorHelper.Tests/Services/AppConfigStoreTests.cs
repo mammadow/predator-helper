@@ -575,6 +575,22 @@ public sealed class AppConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public void LoadAndSave_MatchActiveBaseScenarioId_CaseInsensitively()
+    {
+        string configPath = Path.Combine(_tempDir, "case-id", "config.json");
+        var store = new AppConfigStore(configPath);
+        AppConfig config = AppConfig.CreateDefault() with { ActiveBaseScenarioId = "DAILY-USE" };
+
+        HardwareResult saveResult = store.Save(config);
+        Assert.True(saveResult.IsOk, saveResult.Message);
+
+        ConfigLoadResult loadResult = store.Load();
+        Assert.False(loadResult.RecoveredFromCorruption);
+        Assert.Null(loadResult.CorruptBackupPath);
+        Assert.Equal("DAILY-USE", loadResult.Config.ActiveBaseScenarioId);
+    }
+
+    [Fact]
     public void DefaultConfigPath_TargetsLocalAppDataPredatorHelperConfigJson()
     {
         string expectedSuffix = Path.Combine("PredatorHelper", "config.json");

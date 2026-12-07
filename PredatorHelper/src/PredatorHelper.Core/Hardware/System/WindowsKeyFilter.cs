@@ -93,7 +93,6 @@ public sealed class WindowsKeyFilter : IWindowsKeyFilter
                     return HardwareResult.Ok();
                 }
 
-                Volatile.Write(ref _hookActive, true);
                 nint handle = _native.SetWindowsHookEx(WhKeyboardLl, _hookProc, out int win32Error);
 
                 if (Volatile.Read(ref _disposed) != 0)
@@ -116,6 +115,7 @@ public sealed class WindowsKeyFilter : IWindowsKeyFilter
                 }
 
                 Volatile.Write(ref _hookHandle, handle);
+                Volatile.Write(ref _hookActive, true);
                 Volatile.Write(ref _isLocked, true);
                 return HardwareResult.Ok();
             }
@@ -173,7 +173,7 @@ public sealed class WindowsKeyFilter : IWindowsKeyFilter
             }
         }
 
-        return _native.CallNextHookEx(Volatile.Read(ref _hookHandle), nCode, wParam, lParam);
+        return _native.CallNextHookEx(nint.Zero, nCode, wParam, lParam);
     }
 
     private bool SafeUnhook(nint handle)

@@ -122,6 +122,7 @@ public sealed class ScenarioEngineTests
         public int RestoreGammaRampCount { get; private set; }
         public HardwareResult NextSetRefreshRateResult { get; set; } = HardwareResult.Ok();
         public HardwareResult NextSetBlueLightResult { get; set; } = HardwareResult.Ok();
+        public Action<BlueLightLevel>? OnSetBlueLightLevel { get; set; }
 
         public IReadOnlyList<int> GetSupportedRefreshRates() => SupportedRates;
 
@@ -142,6 +143,7 @@ public sealed class ScenarioEngineTests
         public HardwareResult SetBlueLightLevel(BlueLightLevel level)
         {
             SetBlueLightCalls.Add(level);
+            OnSetBlueLightLevel?.Invoke(level);
             return NextSetBlueLightResult;
         }
 
@@ -163,6 +165,7 @@ public sealed class ScenarioEngineTests
         public (int Cpu, int Gpu)? LastManualSpeeds { get; private set; }
         public int OnSystemSuspendingCount { get; private set; }
         public int OnSystemResumedCount { get; private set; }
+        public Action<FanCurveConfig>? OnSetCustomCurve { get; set; }
         public FanControlState CurrentState { get; private set; } = new(FanMode.Auto, null, null, false);
 
         public HardwareResult SetAuto()
@@ -191,6 +194,7 @@ public sealed class ScenarioEngineTests
         {
             Calls.Add("CustomCurve");
             LastCustomCurve = curve;
+            OnSetCustomCurve?.Invoke(curve);
             CurrentState = new(FanMode.Custom, null, null, false);
             return HardwareResult.Ok();
         }
@@ -971,10 +975,11 @@ public sealed class ScenarioEngineTests
         Assert.False(watcher.IsOnAcPower);
         Assert.False(powerEvents[^1]);
 
-        // simulatedAc == null (e.g. ACLineStatus == 255 / API failure) on lParam == 0 or DataLength < sizeof(uint)
-        // must preserve existing IsOnAcPower without emitting PowerSourceChanged.
+        // simulatedAc == null (e.g. ACLineStatus == 255 / API failure) on lParam == 0, DataLength < sizeof(uint),
+        // or unknown dataValue == 99 must preserve existing IsOnAcPower without emitting PowerSourceChanged.
         nint poAcResetBuffer = AllocPowerSettingBuffer(WindowsPowerPlanWatcher.GuidAcDcPowerSource, 0u);
         nint shortLenNullBuffer = AllocPowerSettingBuffer(WindowsPowerPlanWatcher.GuidAcDcPowerSource, 1u, dataLength: 2);
+        nint unknownValueNullBuffer = AllocPowerSettingBuffer(WindowsPowerPlanWatcher.GuidAcDcPowerSource, 99u);
         try
         {
             powerEventSignal.Reset();
@@ -1004,11 +1009,20 @@ public sealed class ScenarioEngineTests
                 shortLenNullBuffer));
             Assert.True(watcher.IsOnAcPower);
             Assert.Equal(eventsBeforeNullFallback, powerEvents.Count);
+
+            Assert.Equal((nint)1, Win32TestNative.SendMessageW(
+                watcher.WindowHandle,
+                WindowsPowerPlanWatcher.WmPowerBroadcast,
+                WindowsPowerPlanWatcher.PbtPowerSettingChange,
+                unknownValueNullBuffer));
+            Assert.True(watcher.IsOnAcPower);
+            Assert.Equal(eventsBeforeNullFallback, powerEvents.Count);
         }
         finally
         {
             Marshal.FreeHGlobal(poAcResetBuffer);
             Marshal.FreeHGlobal(shortLenNullBuffer);
+            Marshal.FreeHGlobal(unknownValueNullBuffer);
         }
 
         watcher.Dispose();
@@ -1395,5 +1409,82 @@ public sealed class ScenarioEngineTests
             Assert.Equal(ThermalMode.Performance, harness.Engine.State.ActiveMode);
             Assert.Equal(60, harness.Display.CurrentRefreshRate);
         }
+    }
+
+    [Fact]
+    public async Task EvaluateRunningProcesses_WhenSuspendFiresDuringSetCustomCurve_ReRestoresAutoFans()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var gaming = AppConfig.CreateDefault().Scenarios[1] with
+        {
+            FanMode = FanMode.Custom,
+            CustomFanCurve = AppConfig.CreateDefaultFanCurve(),
+            LinkedExecutables = ["game.exe"],
+        };
+        var config = AppConfig.CreateDefault() with
+        {
+            Scenarios = [gaming, AppConfig.CreateDefault().Scenarios[0]],
+        };
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+
+        int nvapiCallsBefore = harness.NvApi.SetClockOffsetCalls.Count;
+        harness.FanCurve.OnSetCustomCurve = _curve => { _ = harness.Engine.HandleSystemSuspending(); };
+        harness.Processes.RunningProcesses.Add("game.exe");
+
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal(2, harness.FanCurve.OnSystemSuspendingCount);
+        Assert.Equal("Suspend", harness.FanCurve.Calls[^1]);
+        Assert.Equal(FanMode.Auto, harness.FanCurve.CurrentState.Mode);
+        Assert.Equal(nvapiCallsBefore, harness.NvApi.SetClockOffsetCalls.Count);
+    }
+
+    [Fact]
+    public async Task ApplyConfigAndResume_WhenSuspendFiresDuringBlueLight_RestoresGammaRamp()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var defaults = AppConfig.CreateDefault();
+        var config = defaults with
+        {
+            Global = defaults.Global with { BlueLight = BlueLightLevel.High },
+        };
+
+        harness.Display.OnSetBlueLightLevel = _level => { _ = harness.Engine.HandleSystemSuspending(); };
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+        Assert.Equal(2, harness.Display.RestoreGammaRampCount);
+
+        // Resume also restores gamma ramp if suspend fires concurrently with SetBlueLightLevel.
+        Assert.True((await harness.Engine.HandleSystemResumedAsync()).IsOk);
+        Assert.Equal(4, harness.Display.RestoreGammaRampCount);
+    }
+
+    [Fact]
+    public async Task EvaluateRunningProcesses_WhenSuspendFiresDuringModeLed_SuppressesOsdNotification()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var defaults = AppConfig.CreateDefault();
+        var gaming = defaults.Scenarios[1] with { LinkedExecutables = ["game.exe"] };
+        var config = defaults with
+        {
+            Global = defaults.Global with { ShowModeOsd = true },
+            Scenarios = [gaming, defaults.Scenarios[0]],
+        };
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+
+        var notifications = new List<(ThermalMode, string)>();
+        harness.Engine.ModeNotificationRequested += (m, s) => notifications.Add((m, s));
+        harness.ModeLed.ApplyHandler = (_, _, _) =>
+        {
+            _ = harness.Engine.HandleSystemSuspending();
+            return Task.FromResult(HardwareResult.Ok());
+        };
+
+        harness.Processes.RunningProcesses.Add("game.exe");
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+
+        Assert.Empty(notifications);
+        Assert.Equal(1, harness.FanCurve.OnSystemSuspendingCount);
+        Assert.Equal(FanMode.Auto, harness.FanCurve.CurrentState.Mode);
     }
 }
