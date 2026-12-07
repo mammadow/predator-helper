@@ -1,0 +1,440 @@
+using System.Globalization;
+
+namespace PredatorHelper.Core.Hardware.Wmi;
+
+public interface IAcerGamingWmi
+{
+    HardwareResult<ThermalMode> GetThermalMode();
+    HardwareResult SetThermalMode(ThermalMode mode);
+    HardwareResult<ulong> GetSupportedProfilesRaw();
+    HardwareResult<FanBehaviorState> GetFanBehavior(FanChannel mask = FanChannel.Both);
+    HardwareResult SetFanBehavior(FanChannel mask, FanMode cpuMode, FanMode gpuMode);
+    HardwareResult SetFanSpeed(byte fanIndex, byte percent);
+    HardwareResult<ulong> GetSupportedSensorsMask();
+    HardwareResult<ushort> ReadSensorRaw(byte sensorId);
+    HardwareResult<ThermalSnapshot> ReadThermalSnapshot();
+    HardwareResult SetKeyboardZoneColors(KeyboardZones zones);
+    HardwareResult<RgbColor> GetKeyboardZoneColor(byte zoneMask);
+    HardwareResult SetKeyboardPulsarEffect(PulsarEffectConfig config);
+    HardwareResult<byte[]> GetKeyboardPulsarEffectRaw();
+    HardwareResult<byte> GetMiscSettingRaw(byte settingId);
+    HardwareResult SetMiscSettingRaw(byte settingId, byte value);
+}
+
+public sealed class AcerGamingWmi : IAcerGamingWmi
+{
+    public const string WmiClassName = "AcerGamingFunction";
+
+    private const byte MiscSupportedProfilesId = 0x0A;
+    private const byte MiscThermalProfileId = 0x0B;
+    private const ushort SysInfoSupportedSensorsCommand = 0x0000;
+    private const ushort SysInfoReadSensorCommand = 0x0001;
+    private const uint KeyboardDeviceId = 1;
+
+    private const byte SensorCpuTemp = 0x01;
+    private const byte SensorCpuFanRpm = 0x02;
+    private const byte SensorSystemTemp = 0x03;
+    private const byte SensorGpuFanRpm = 0x06;
+    private const byte SensorGpuTemp = 0x0A;
+
+    private static readonly byte[] KeyboardZoneMasks = [1, 2, 4, 8];
+
+    private readonly IWmiTransport _transport;
+
+    public AcerGamingWmi(IWmiTransport transport)
+    {
+        ArgumentNullException.ThrowIfNull(transport);
+        _transport = transport;
+    }
+
+    public HardwareResult<ThermalMode> GetThermalMode()
+    {
+        HardwareResult<byte> rawResult = GetMiscSettingRaw(MiscThermalProfileId);
+        if (!rawResult.IsOk)
+        {
+            return HardwareResult<ThermalMode>.Fail(rawResult.Status, rawResult.Message, rawResult.FirmwareCode);
+        }
+
+        ThermalMode? mapped = ThermalModeMap.FromWmiValue(rawResult.Value);
+        return mapped is null
+            ? HardwareResult<ThermalMode>.Fail(
+                HardwareStatus.TransportError,
+                $"Unknown thermal mode WMI value 0x{rawResult.Value:X2}.")
+            : HardwareResult<ThermalMode>.Ok(mapped.Value);
+    }
+
+    public HardwareResult SetThermalMode(ThermalMode mode)
+    {
+        if (!Enum.IsDefined(mode))
+        {
+            return HardwareResult.Fail(HardwareStatus.InvalidArgument, $"Unknown thermal mode '{mode}'.");
+        }
+
+        return SetMiscSettingRaw(MiscThermalProfileId, ThermalModeMap.ToWmiValue(mode));
+    }
+
+    public HardwareResult<ulong> GetSupportedProfilesRaw()
+    {
+        HardwareResult<ulong> rawResult = InvokeUInt64("GetGamingMiscSetting", (uint)MiscSupportedProfilesId);
+        if (!rawResult.IsOk)
+        {
+            return rawResult;
+        }
+
+        byte status = (byte)(rawResult.Value & 0xFF);
+        return status != 0
+            ? HardwareResult<ulong>.Fail(
+                HardwareStatus.RejectedByFirmware,
+                $"GetGamingMiscSetting(0x{MiscSupportedProfilesId:X2}) rejected by firmware with status 0x{status:X2}.",
+                status)
+            : HardwareResult<ulong>.Ok(rawResult.Value >> 8);
+    }
+
+    public HardwareResult<FanBehaviorState> GetFanBehavior(FanChannel mask = FanChannel.Both)
+    {
+        if (mask == 0)
+        {
+            return HardwareResult<FanBehaviorState>.Fail(
+                HardwareStatus.InvalidArgument,
+                "Fan channel mask must not be zero.");
+        }
+
+        HardwareResult<ulong> rawResult = InvokeUInt64("GetGamingFanBehavior", (uint)(ushort)mask);
+        if (!rawResult.IsOk)
+        {
+            return HardwareResult<FanBehaviorState>.Fail(rawResult.Status, rawResult.Message, rawResult.FirmwareCode);
+        }
+
+        (byte status, FanBehaviorState state) = AcerGamingPayload.UnpackFanBehavior(rawResult.Value);
+        return status != 0
+            ? HardwareResult<FanBehaviorState>.Fail(
+                HardwareStatus.RejectedByFirmware,
+                $"GetGamingFanBehavior(0x{(ushort)mask:X}) rejected by firmware with status 0x{status:X2}.",
+                status)
+            : HardwareResult<FanBehaviorState>.Ok(state);
+    }
+
+    public HardwareResult SetFanBehavior(FanChannel mask, FanMode cpuMode, FanMode gpuMode)
+    {
+        if (mask == 0 || !Enum.IsDefined(cpuMode) || !Enum.IsDefined(gpuMode))
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.InvalidArgument,
+                $"Invalid fan behavior arguments: mask={mask}, cpu={cpuMode}, gpu={gpuMode}.");
+        }
+
+        ulong input = AcerGamingPayload.PackFanBehavior(mask, cpuMode, gpuMode);
+        return InvokeStatusCommand("SetGamingFanBehavior", input);
+    }
+
+    public HardwareResult SetFanSpeed(byte fanIndex, byte percent)
+    {
+        ulong input = AcerGamingPayload.PackFanSpeed(fanIndex, percent);
+        return InvokeStatusCommand("SetGamingFanSpeed", input);
+    }
+
+    public HardwareResult<ulong> GetSupportedSensorsMask()
+    {
+        uint input = AcerGamingPayload.PackSysInfoCommand(SysInfoSupportedSensorsCommand);
+        HardwareResult<ulong> rawResult = InvokeUInt64("GetGamingSysInfo", input);
+        if (!rawResult.IsOk)
+        {
+            return rawResult;
+        }
+
+        byte status = (byte)(rawResult.Value & 0xFF);
+        return status != 0
+            ? HardwareResult<ulong>.Fail(
+                HardwareStatus.RejectedByFirmware,
+                $"GetGamingSysInfo(0x0000) rejected by firmware with status 0x{status:X2}.",
+                status)
+            : HardwareResult<ulong>.Ok(rawResult.Value >> 8);
+    }
+
+    public HardwareResult<ushort> ReadSensorRaw(byte sensorId)
+    {
+        uint input = AcerGamingPayload.PackSysInfoCommand(SysInfoReadSensorCommand, sensorId);
+        HardwareResult<ulong> rawResult = InvokeUInt64("GetGamingSysInfo", input);
+        if (!rawResult.IsOk)
+        {
+            return HardwareResult<ushort>.Fail(rawResult.Status, rawResult.Message, rawResult.FirmwareCode);
+        }
+
+        (byte status, ushort value) = AcerGamingPayload.UnpackSysInfoReading(rawResult.Value);
+        return status != 0
+            ? HardwareResult<ushort>.Fail(
+                HardwareStatus.RejectedByFirmware,
+                $"GetGamingSysInfo(sensor 0x{sensorId:X2}) rejected by firmware with status 0x{status:X2}.",
+                status)
+            : HardwareResult<ushort>.Ok(value);
+    }
+
+    public HardwareResult<ThermalSnapshot> ReadThermalSnapshot()
+    {
+        Span<byte> sensorIds = [SensorCpuTemp, SensorCpuFanRpm, SensorSystemTemp, SensorGpuFanRpm, SensorGpuTemp];
+        Span<int?> values = stackalloc int?[5];
+        int successCount = 0;
+        HardwareResult<ushort>? firstRejection = null;
+
+        for (int i = 0; i < sensorIds.Length; i++)
+        {
+            HardwareResult<ushort> reading = ReadSensorRaw(sensorIds[i]);
+            if (reading.IsOk)
+            {
+                values[i] = reading.Value;
+                successCount++;
+                continue;
+            }
+
+            if (reading.Status != HardwareStatus.RejectedByFirmware)
+            {
+                return HardwareResult<ThermalSnapshot>.Fail(reading.Status, reading.Message, reading.FirmwareCode);
+            }
+
+            firstRejection ??= reading;
+        }
+
+        if (successCount == 0 && firstRejection.HasValue)
+        {
+            return HardwareResult<ThermalSnapshot>.Fail(
+                HardwareStatus.RejectedByFirmware,
+                firstRejection.Value.Message,
+                firstRejection.Value.FirmwareCode);
+        }
+
+        return HardwareResult<ThermalSnapshot>.Ok(new ThermalSnapshot(
+            CpuTempC: values[0],
+            GpuTempC: values[4],
+            SystemTempC: values[2],
+            CpuFanRpm: values[1],
+            GpuFanRpm: values[3]));
+    }
+
+    public HardwareResult SetKeyboardZoneColors(KeyboardZones zones)
+    {
+        RgbColor[] colors = [zones.Zone1, zones.Zone2, zones.Zone3, zones.Zone4];
+        for (int i = 0; i < KeyboardZoneMasks.Length; i++)
+        {
+            ulong input = AcerGamingPayload.PackRgbZone(KeyboardZoneMasks[i], colors[i]);
+            HardwareResult zoneRes = InvokeStatusCommand("SetGamingRgbKb", input);
+            if (!zoneRes.IsOk)
+            {
+                return zoneRes;
+            }
+        }
+
+        var staticConfig = new PulsarEffectConfig(
+            PulsarEffect.Static,
+            Speed: 0,
+            Brightness: Math.Clamp(zones.Brightness, (byte)0, (byte)100),
+            Direction: 1,
+            Color: zones.Zone1);
+
+        return SetKeyboardPulsarEffect(staticConfig);
+    }
+
+    public HardwareResult<RgbColor> GetKeyboardZoneColor(byte zoneMask)
+    {
+        HardwareResult<ulong> rawResult = InvokeUInt64("GetGamingRgbKb", (uint)zoneMask);
+        if (!rawResult.IsOk)
+        {
+            return HardwareResult<RgbColor>.Fail(rawResult.Status, rawResult.Message, rawResult.FirmwareCode);
+        }
+
+        (byte status, RgbColor color) = AcerGamingPayload.UnpackRgbZone(rawResult.Value);
+        return status != 0
+            ? HardwareResult<RgbColor>.Fail(
+                HardwareStatus.RejectedByFirmware,
+                $"GetGamingRgbKb(0x{zoneMask:X2}) rejected by firmware with status 0x{status:X2}.",
+                status)
+            : HardwareResult<RgbColor>.Ok(color);
+    }
+
+    public HardwareResult SetKeyboardPulsarEffect(PulsarEffectConfig config)
+    {
+        if (!Enum.IsDefined(config.Effect))
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.InvalidArgument,
+                $"Unknown Pulsar effect '{config.Effect}'.");
+        }
+
+        byte[] payload = AcerGamingPayload.PackPulsarEffect(config);
+        return InvokeStatusCommand("SetGamingKBBacklight", payload);
+    }
+
+    public HardwareResult<byte[]> GetKeyboardPulsarEffectRaw()
+    {
+        HardwareResult<WmiMethodOutput> call = _transport.InvokeInstanceMethod(
+            WmiClassName,
+            "GetGamingKBBacklight",
+            new Dictionary<string, object> { ["gmInput"] = KeyboardDeviceId });
+
+        if (!call.IsOk)
+        {
+            return HardwareResult<byte[]>.Fail(call.Status, call.Message, call.FirmwareCode);
+        }
+
+        IReadOnlyDictionary<string, object?> props = call.Value!.Properties;
+        if (props.TryGetValue("gmReturn", out object? returnObj) &&
+            returnObj is not null &&
+            TryConvertToUInt64(returnObj, out ulong statusRaw) &&
+            statusRaw != 0)
+        {
+            return HardwareResult<byte[]>.Fail(
+                HardwareStatus.RejectedByFirmware,
+                $"GetGamingKBBacklight rejected by firmware with status 0x{statusRaw:X2}.",
+                (uint)statusRaw);
+        }
+
+        if (!props.TryGetValue("gmOutput", out object? outputObj) ||
+            !TryConvertToByteArray(outputObj, out byte[] bytes))
+        {
+            return HardwareResult<byte[]>.Fail(
+                HardwareStatus.TransportError,
+                "GetGamingKBBacklight did not return a byte array in 'gmOutput'.");
+        }
+
+        return HardwareResult<byte[]>.Ok(bytes);
+    }
+
+    public HardwareResult<byte> GetMiscSettingRaw(byte settingId)
+    {
+        HardwareResult<ulong> rawResult = InvokeUInt64("GetGamingMiscSetting", (uint)settingId);
+        if (!rawResult.IsOk)
+        {
+            return HardwareResult<byte>.Fail(rawResult.Status, rawResult.Message, rawResult.FirmwareCode);
+        }
+
+        (byte status, byte value) = AcerGamingPayload.UnpackMiscGet(rawResult.Value);
+        return status != 0
+            ? HardwareResult<byte>.Fail(
+                HardwareStatus.RejectedByFirmware,
+                $"GetGamingMiscSetting(0x{settingId:X2}) rejected by firmware with status 0x{status:X2}.",
+                status)
+            : HardwareResult<byte>.Ok(value);
+    }
+
+    public HardwareResult SetMiscSettingRaw(byte settingId, byte value)
+    {
+        ulong input = AcerGamingPayload.PackMiscSet(settingId, value);
+        return InvokeStatusCommand("SetGamingMiscSetting", input);
+    }
+
+    private HardwareResult InvokeStatusCommand(string methodName, object gmInput)
+    {
+        HardwareResult<ulong> rawResult = InvokeUInt64(methodName, gmInput);
+        if (!rawResult.IsOk)
+        {
+            return HardwareResult.Fail(rawResult.Status, rawResult.Message, rawResult.FirmwareCode);
+        }
+
+        byte status = (byte)(rawResult.Value & 0xFF);
+        return status != 0
+            ? HardwareResult.Fail(
+                HardwareStatus.RejectedByFirmware,
+                $"{methodName} rejected by firmware with status 0x{status:X2}.",
+                status)
+            : HardwareResult.Ok();
+    }
+
+    private HardwareResult<ulong> InvokeUInt64(string methodName, object gmInput)
+    {
+        HardwareResult<WmiMethodOutput> call = _transport.InvokeInstanceMethod(
+            WmiClassName,
+            methodName,
+            new Dictionary<string, object> { ["gmInput"] = gmInput });
+
+        if (!call.IsOk)
+        {
+            return HardwareResult<ulong>.Fail(call.Status, call.Message, call.FirmwareCode);
+        }
+
+        if (!call.Value!.Properties.TryGetValue("gmOutput", out object? rawObj) ||
+            !TryConvertToUInt64(rawObj, out ulong value))
+        {
+            return HardwareResult<ulong>.Fail(
+                HardwareStatus.TransportError,
+                $"{methodName} did not return a convertible integer 'gmOutput'.");
+        }
+
+        return HardwareResult<ulong>.Ok(value);
+    }
+
+    private static bool TryConvertToUInt64(object? rawValue, out ulong value)
+    {
+        value = 0;
+        switch (rawValue)
+        {
+            case null:
+                return false;
+            case ulong u64:
+                value = u64;
+                return true;
+            case uint u32:
+                value = u32;
+                return true;
+            case ushort u16:
+                value = u16;
+                return true;
+            case byte u8:
+                value = u8;
+                return true;
+            case long i64 when i64 >= 0:
+                value = (ulong)i64;
+                return true;
+            case int i32 when i32 >= 0:
+                value = (uint)i32;
+                return true;
+            case short i16 when i16 >= 0:
+                value = (ushort)i16;
+                return true;
+            case sbyte i8 when i8 >= 0:
+                value = (byte)i8;
+                return true;
+            case string str:
+                return ulong.TryParse(str.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+            default:
+                try
+                {
+                    value = Convert.ToUInt64(rawValue, CultureInfo.InvariantCulture);
+                    return true;
+                }
+                catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException)
+                {
+                    return false;
+                }
+        }
+    }
+
+    private static bool TryConvertToByteArray(object? rawValue, out byte[] bytes)
+    {
+        bytes = [];
+        if (rawValue is byte[] direct)
+        {
+            bytes = direct;
+            return true;
+        }
+
+        if (rawValue is Array array)
+        {
+            try
+            {
+                var buffer = new byte[array.Length];
+                for (int i = 0; i < array.Length; i++)
+                {
+                    buffer[i] = Convert.ToByte(array.GetValue(i), CultureInfo.InvariantCulture);
+                }
+
+                bytes = buffer;
+                return true;
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException)
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+}
