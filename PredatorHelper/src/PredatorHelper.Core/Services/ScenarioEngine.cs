@@ -41,6 +41,7 @@ public sealed class ScenarioEngine : IDisposable
     private readonly IProcessSnapshotProvider _processSnapshotProvider;
     private readonly IWindowsKeyFilter _windowsKeyFilter;
     private readonly IAcerBatteryWmi? _batteryWmi;
+    private readonly IRgbAnimationEngine? _rgbAnimationEngine;
 
     private readonly SemaphoreSlim _operationLock = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
@@ -69,7 +70,8 @@ public sealed class ScenarioEngine : IDisposable
         IPowerPlanWatcher powerPlanWatcher,
         IProcessSnapshotProvider processSnapshotProvider,
         IWindowsKeyFilter windowsKeyFilter,
-        IAcerBatteryWmi? batteryWmi = null)
+        IAcerBatteryWmi? batteryWmi = null,
+        IRgbAnimationEngine? rgbAnimationEngine = null)
     {
         ArgumentNullException.ThrowIfNull(gamingWmi);
         ArgumentNullException.ThrowIfNull(nvApi);
@@ -89,6 +91,7 @@ public sealed class ScenarioEngine : IDisposable
         _processSnapshotProvider = processSnapshotProvider;
         _windowsKeyFilter = windowsKeyFilter;
         _batteryWmi = batteryWmi;
+        _rgbAnimationEngine = rgbAnimationEngine;
 
         _isOnAcPower = powerPlanWatcher.IsOnAcPower;
         _state = new ActiveRuntimeState(
@@ -565,6 +568,7 @@ public sealed class ScenarioEngine : IDisposable
         Volatile.Write(ref _suspended, 1);
 
         HardwareResult fanResult = _fanCurveEngine.OnSystemSuspending();
+        _rgbAnimationEngine?.OnSystemSuspending();
 
         AppConfig? config = Volatile.Read(ref _config);
         if (config is not null && config.Global.BlueLight != BlueLightLevel.Off)
@@ -604,9 +608,11 @@ public sealed class ScenarioEngine : IDisposable
                 }
 
                 HardwareResult resumeFanResult = _fanCurveEngine.OnSystemResumed();
+                _rgbAnimationEngine?.OnSystemResumed(currentAc);
                 if (Volatile.Read(ref _suspended) != 0)
                 {
                     _ = _fanCurveEngine.OnSystemSuspending();
+                    _rgbAnimationEngine?.OnSystemSuspending();
                     return HardwareResult.Ok();
                 }
 
@@ -651,6 +657,8 @@ public sealed class ScenarioEngine : IDisposable
                     return HardwareResult.Ok();
                 }
             }
+
+            _rgbAnimationEngine?.OnSystemResumed(currentAc);
 
             (ScenarioProfile targetScenario, bool isAutoMatched) = ResolveTargetScenario(_config);
 
@@ -800,6 +808,16 @@ public sealed class ScenarioEngine : IDisposable
         if (Volatile.Read(ref _suspended) != 0)
         {
             return HardwareResult.Ok();
+        }
+
+        if (_rgbAnimationEngine is not null)
+        {
+            RecordOptionalFailure(ref firstFailure, _rgbAnimationEngine.ApplyLighting(scenario.Lighting, isOnAcPower));
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                _rgbAnimationEngine.OnSystemSuspending();
+                return HardwareResult.Ok();
+            }
         }
 
         ActiveRuntimeState previousState = _state;

@@ -7,6 +7,7 @@ using PredatorHelper.Core.Hardware.Gpu;
 using PredatorHelper.Core.Hardware.System;
 using PredatorHelper.Core.Hardware.Wmi;
 using PredatorHelper.Core.Services;
+using PredatorHelper.Core.Services.Rgb;
 
 namespace PredatorHelper.Tests.Services;
 
@@ -1610,5 +1611,167 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
         Assert.Equal(BatteryCalibrationPhase.Failed, abortedPoll.Value!.Phase);
         Assert.False(wmiTransport.CalibrationActive);
         Assert.True(wmiTransport.ChargeLimitEnabled);
+    }
+
+    private sealed class FakeSessionDisplayWatcher : ISessionDisplayWatcher
+    {
+        public bool IsSessionLocked { get; private set; }
+        public bool IsDisplayOff { get; private set; }
+        public event Action<bool>? SessionLockChanged;
+        public event Action<bool>? DisplayPowerChanged;
+
+        public void SetSessionLocked(bool locked)
+        {
+            IsSessionLocked = locked;
+            SessionLockChanged?.Invoke(locked);
+        }
+
+        public void SetDisplayOff(bool off)
+        {
+            IsDisplayOff = off;
+            DisplayPowerChanged?.Invoke(off);
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    [Fact]
+    public async Task HeadlessIntegration_Milestone3RgbStreaming_CoordinatesScenarioSwitchModeLedYieldAndPauseResume()
+    {
+        string configPath = Path.Combine(_tempDir, "m3-config.json");
+        var store = new AppConfigStore(configPath);
+        AppConfig defaults = AppConfig.CreateDefault();
+
+        ScenarioProfile daily = defaults.Scenarios[0];
+        ScenarioProfile typingGame = defaults.Scenarios[1] with
+        {
+            LinkedExecutables = ["hl2.exe"],
+            Lighting = new KeyboardLightingConfig(
+                ActiveLayer: KeyboardLightingLayer.SoftwareEffect,
+                StaticZones: defaults.Scenarios[1].Lighting.StaticZones,
+                Pulsar: defaults.Scenarios[1].Lighting.Pulsar,
+                SoftwareEffectId: "typing-reactive",
+                SoftwareBrightness: 90,
+                SoftwareFpsCap: 20,
+                PauseSoftwareOnBattery: true,
+                SoftwareParameters: SoftwareEffectParameters.CreateDefault()),
+        };
+
+        AppConfig savedConfig = defaults with { Scenarios = [daily, typingGame] };
+        Assert.True(store.Save(savedConfig).IsOk);
+        AppConfig loaded = store.Load().Config;
+
+        var fakeTime = new FakeTimeProvider();
+        var wmiTransport = new StatefulFakeWmiTransport();
+        var gamingWmi = new AcerGamingWmi(wmiTransport);
+        var batteryWmi = new AcerBatteryWmi(wmiTransport);
+        var fakeEc = new FakeIt5570EcClient();
+        var rgbDriver = new FastKeyboardRgbDriver(fakeEc);
+        var fakeNvApi = new FakeNvApiController();
+        var fakeDisplay = new FakeDisplayController();
+        var fakePower = new FakePowerPlanWatcher { IsOnAcPower = true };
+        var fakeProcesses = new FakeProcessSnapshotProvider();
+        var winKeyHook = new FakeKeyboardHookNative();
+        var typingHook = new FakeKeyboardHookNative();
+        using var winKeyFilter = new WindowsKeyFilter(winKeyHook);
+        using var typingListener = new TypingActivityListener(typingHook, fakeTime);
+        using var sessionWatcher = new FakeSessionDisplayWatcher();
+        using var fanEngine = new FanCurveEngine(gamingWmi, fakeTime);
+        using var modeLedDaemon = new ModeLedDaemon(
+            fakeEc,
+            fakeTime,
+            settleDelay: TimeSpan.FromMilliseconds(200),
+            rgbYieldDuration: TimeSpan.FromMilliseconds(600));
+        using var rgbEngine = new RgbAnimationEngine(
+            gamingWmi,
+            rgbDriver,
+            fakeEc,
+            modeLedDaemon: modeLedDaemon,
+            sessionDisplayWatcher: sessionWatcher,
+            typingSource: typingListener,
+            timeProvider: fakeTime);
+
+        var renderedFrames = new List<KeyboardZones>();
+        rgbEngine.FrameRendered += renderedFrames.Add;
+
+        using var scenarioEngine = new ScenarioEngine(
+            gamingWmi,
+            fakeNvApi,
+            fakeDisplay,
+            fanEngine,
+            modeLedDaemon,
+            fakePower,
+            fakeProcesses,
+            winKeyFilter,
+            batteryWmi,
+            rgbEngine);
+
+        // 1. Startup applies Daily Use HardwareStatic via WMI without activating typing hook.
+        Assert.True((await scenarioEngine.ApplyConfigAsync(loaded)).IsOk);
+        Assert.Equal(KeyboardLightingLayer.HardwareStatic, rgbEngine.CurrentState.ActiveLayer);
+        Assert.False(typingListener.IsActive);
+
+        // 2. Game launches -> switches to SoftwareEffect typing-reactive, starts pass-through hook lazily,
+        //    and Mode-LED 600ms flash holds EC keyboard streaming until yield window passes.
+        fakeEc.AppliedCommands.Clear();
+        fakeProcesses.Running.Add("hl2.exe");
+        Assert.True((await scenarioEngine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal(KeyboardLightingLayer.SoftwareEffect, rgbEngine.CurrentState.ActiveLayer);
+        Assert.True(typingListener.IsActive);
+        Assert.Equal(1, typingHook.SetHookCount);
+
+        // Trigger a key pulse and confirm strictly pass-through + frame emission.
+        Assert.NotNull(typingHook.CapturedProc);
+        _ = InvokeHookCallback(typingHook.CapturedProc!, 0x0100, 0x41);
+        Assert.Equal(1, typingHook.CallNextHookCount);
+
+        // Simulate external Mode-LED flash (e.g., Mode key on AC -> triggers 600ms yield).
+        fakeEc.CurrentEcMode = ThermalMode.Turbo;
+        await modeLedDaemon.PollOnceAsync().WaitAsync(TimeSpan.FromSeconds(2));
+        fakeEc.CurrentEcMode = ThermalMode.Performance;
+        Task<HardwareResult> pollTask = modeLedDaemon.PollOnceAsync();
+        fakeTime.Advance(TimeSpan.FromMilliseconds(200));
+        Assert.True((await pollTask.WaitAsync(TimeSpan.FromSeconds(2))).IsOk);
+
+        // Session lock pauses software RGB and stops typing hook immediately; unlock restores it cleanly.
+        sessionWatcher.SetSessionLocked(true);
+        Assert.True(rgbEngine.CurrentState.IsPaused);
+        Assert.False(typingListener.IsActive);
+        Assert.Equal(1, typingHook.UnhookCount);
+
+        sessionWatcher.SetSessionLocked(false);
+        Assert.False(rgbEngine.CurrentState.IsPaused);
+        Assert.True(typingListener.IsActive);
+
+        // Yield expires -> frames resume streaming via EC.
+        int framesBeforeAdvance = renderedFrames.Count;
+        fakeTime.Advance(TimeSpan.FromMilliseconds(650));
+        Assert.True(renderedFrames.Count > framesBeforeAdvance);
+
+        // Battery unplug pauses software RGB and unhooks typing listener cleanly.
+        fakePower.RaisePowerSourceChanged(false);
+        bool pausedOnBattery = false;
+        for (int i = 0; i < 40; i++)
+        {
+            if (rgbEngine.CurrentState.IsPaused && !typingListener.IsActive)
+            {
+                pausedOnBattery = true;
+                break;
+            }
+
+            await Task.Delay(15);
+        }
+
+        Assert.True(pausedOnBattery);
+
+        rgbEngine.Dispose();
+        scenarioEngine.Dispose();
+        fanEngine.Dispose();
+        modeLedDaemon.Dispose();
+        winKeyFilter.Dispose();
+        typingListener.Dispose();
+        Assert.False(typingListener.IsActive);
     }
 }

@@ -1,0 +1,645 @@
+using PredatorHelper.Core.Config;
+using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Ec;
+using PredatorHelper.Core.Hardware.Gpu;
+using PredatorHelper.Core.Hardware.System;
+using PredatorHelper.Core.Hardware.Wmi;
+using PredatorHelper.Core.Services;
+using PredatorHelper.Core.Services.Rgb;
+
+namespace PredatorHelper.Tests.Services.Rgb;
+
+public sealed class RgbAnimationEngineTests
+{
+    [Fact]
+    public void BuiltInRegistry_ContainsAllTenMilestoneThreeEffects()
+    {
+        RgbEffectRegistry registry = RgbEffectRegistry.CreateBuiltIn();
+        string[] allTen =
+        [
+            "gradient-wave",
+            "rainbow-wave",
+            "breathing",
+            "sparkle",
+            "custom-timeline",
+            "temp-reactive",
+            "battery-bar",
+            "audio-visualizer",
+            "typing-reactive",
+            "screen-ambient",
+        ];
+
+        Assert.Equal(10, registry.Effects.Count);
+        foreach (string id in allTen)
+        {
+            Assert.True(registry.TryGetEffect(id, out _), $"Missing built-in effect '{id}'.");
+        }
+    }
+
+    [Fact]
+    public void ApplyLighting_HardwareStaticAndPulsar_UseWmiAndStopSoftwareCapture()
+    {
+        var time = new FakeTimeProvider();
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient();
+        var driver = new FastKeyboardRgbDriver(ec);
+        var audio = new FakeAudioProvider();
+        var typing = new FakeTypingSource();
+        var screen = new FakeScreenSampler();
+
+        using var engine = new RgbAnimationEngine(
+            wmi,
+            driver,
+            ec,
+            audioProvider: audio,
+            typingSource: typing,
+            screenSampler: screen,
+            timeProvider: time);
+
+        // First activate software audio visualizer so audio capture starts.
+        var swConfig = CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "audio-visualizer");
+        Assert.True(engine.ApplyLighting(swConfig, isOnAcPower: true).IsOk);
+        Assert.True(audio.IsActive);
+
+        // Switching to HardwareStatic must stop audio capture and call WMI SetKeyboardZoneColors.
+        var staticConfig = CreateLightingConfig(KeyboardLightingLayer.HardwareStatic, "gradient-wave");
+        Assert.True(engine.ApplyLighting(staticConfig, isOnAcPower: true).IsOk);
+        Assert.False(audio.IsActive);
+        Assert.Equal(1, audio.StopCount);
+        Assert.Equal(1, wmi.SetZonesCount);
+        Assert.Equal(staticConfig.StaticZones, wmi.LastStaticZones);
+        Assert.Equal(KeyboardLightingLayer.HardwareStatic, engine.CurrentState.ActiveLayer);
+        Assert.False(engine.CurrentState.IsStreaming);
+        Assert.True(engine.CurrentState.HardwareLayerApplied);
+
+        // Switching to HardwarePulsar calls WMI SetKeyboardPulsarEffect cleanly.
+        var pulsarConfig = CreateLightingConfig(KeyboardLightingLayer.HardwarePulsar, "gradient-wave");
+        Assert.True(engine.ApplyLighting(pulsarConfig, isOnAcPower: true).IsOk);
+        Assert.Equal(1, wmi.SetPulsarCount);
+        Assert.Equal(pulsarConfig.Pulsar, wmi.LastPulsar);
+        Assert.Equal(KeyboardLightingLayer.HardwarePulsar, engine.CurrentState.ActiveLayer);
+    }
+
+    [Fact]
+    public async Task SoftwareEffect_ModeLedFlashYield_HoldsFramesFor600MsAndForcesRepaintEvenIfFrameUnchanged()
+    {
+        var time = new FakeTimeProvider();
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient();
+        var driver = new FastKeyboardRgbDriver(ec);
+        using var modeLed = new ModeLedDaemon(ec, time, settleDelay: TimeSpan.Zero, rgbYieldDuration: TimeSpan.FromMilliseconds(600));
+        modeLed.UpdateRules(AppConfig.CreateDefaultModeLedRules(), restoreStockOnExit: false);
+
+        using var engine = new RgbAnimationEngine(
+            wmi,
+            driver,
+            ec,
+            modeLedDaemon: modeLed,
+            timeProvider: time);
+
+        // Use custom-timeline with a steady single color so subsequent frames would otherwise match the pre-flash frame!
+        var steadyColor = new RgbColor(0, 180, 255);
+        var steadyParams = new SoftwareEffectParameters(
+            Speed: 1.0,
+            Reversed: false,
+            PrimaryColor: steadyColor,
+            SecondaryColor: steadyColor,
+            CustomKeyframes: [new RgbTimelineKeyframe(1000, steadyColor, steadyColor, steadyColor, steadyColor, SmoothTransition: false)]);
+        var config = CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "custom-timeline", parameters: steadyParams);
+
+        Assert.True(engine.ApplyLighting(config, isOnAcPower: true).IsOk);
+        int writesAfterInitial = ec.LightingSequenceCount;
+        Assert.Equal(1, writesAfterInitial);
+
+        // Trigger Mode-LED hardware flash (emits HardwareFlashTriggered(600ms)).
+        Assert.True((await modeLed.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false)).IsOk);
+        ec.LightingSequenceCount = 0;
+
+        // Ticks within 600 ms yield window must not emit software frames.
+        time.Advance(TimeSpan.FromMilliseconds(200));
+        time.Advance(TimeSpan.FromMilliseconds(350));
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        // Crossing 600 ms must force a repaint EVEN THOUGH computed KeyboardZones equals pre-flash frame!
+        time.Advance(TimeSpan.FromMilliseconds(100));
+        Assert.True(ec.LightingSequenceCount >= 1, "Expected forced repaint immediately after 600ms yield.");
+    }
+
+    [Fact]
+    public void SoftwareEffect_LazyCaptureLifecycle_StartsAndStopsOnlyMatchingProviderAcrossSwitchesAndPauses()
+    {
+        var time = new FakeTimeProvider();
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient();
+        var driver = new FastKeyboardRgbDriver(ec);
+        var session = new FakeSessionDisplayWatcher();
+        var audio = new FakeAudioProvider();
+        var typing = new FakeTypingSource();
+        var screen = new FakeScreenSampler();
+
+        using var engine = new RgbAnimationEngine(
+            wmi,
+            driver,
+            ec,
+            sessionDisplayWatcher: session,
+            audioProvider: audio,
+            typingSource: typing,
+            screenSampler: screen,
+            timeProvider: time);
+
+        // 1. Audio Visualizer -> only Audio starts.
+        Assert.True(engine.ApplyLighting(CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "audio-visualizer"), isOnAcPower: true).IsOk);
+        Assert.True(audio.IsActive);
+        Assert.False(typing.IsActive);
+        Assert.False(screen.IsActive);
+
+        // 2. Typing Reactive -> stops Audio, starts Typing.
+        Assert.True(engine.ApplyLighting(CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "typing-reactive"), isOnAcPower: true).IsOk);
+        Assert.False(audio.IsActive);
+        Assert.True(typing.IsActive);
+        Assert.False(screen.IsActive);
+
+        // 3. Screen Ambient -> stops Typing, starts Screen.
+        Assert.True(engine.ApplyLighting(CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "screen-ambient"), isOnAcPower: true).IsOk);
+        Assert.False(audio.IsActive);
+        Assert.False(typing.IsActive);
+        Assert.True(screen.IsActive);
+
+        // 4. Session lock pauses & stops Screen; unlock resumes & restarts Screen.
+        session.SetSessionLocked(true);
+        Assert.True(engine.CurrentState.IsPaused);
+        Assert.False(screen.IsActive);
+
+        session.SetSessionLocked(false);
+        Assert.False(engine.CurrentState.IsPaused);
+        Assert.True(screen.IsActive);
+
+        // 5. Display off pauses & stops Screen; display on resumes.
+        session.SetDisplayOff(true);
+        Assert.True(engine.CurrentState.IsPaused);
+        Assert.False(screen.IsActive);
+
+        session.SetDisplayOff(false);
+        Assert.False(engine.CurrentState.IsPaused);
+        Assert.True(screen.IsActive);
+
+        // 6. Battery pause stops capture; AC restores.
+        Assert.True(engine.OnPowerSourceChanged(isOnAcPower: false).IsOk);
+        Assert.True(engine.CurrentState.IsPaused);
+        Assert.False(screen.IsActive);
+
+        Assert.True(engine.OnPowerSourceChanged(isOnAcPower: true).IsOk);
+        Assert.False(engine.CurrentState.IsPaused);
+        Assert.True(screen.IsActive);
+
+        // 7. System suspend stops capture; resume restarts.
+        engine.OnSystemSuspending();
+        Assert.True(engine.CurrentState.IsPaused);
+        Assert.False(screen.IsActive);
+
+        engine.OnSystemResumed(isOnAcPower: true);
+        Assert.False(engine.CurrentState.IsPaused);
+        Assert.True(screen.IsActive);
+
+        // 8. Brightness == 0 emits zero-brightness frame once then pauses & stops capture.
+        ec.LastWrittenZones = null;
+        var zeroBright = CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "screen-ambient", softwareBrightness: 0);
+        Assert.True(engine.ApplyLighting(zeroBright, isOnAcPower: true).IsOk);
+        Assert.True(engine.CurrentState.IsPaused);
+        Assert.False(screen.IsActive);
+        Assert.NotNull(ec.LastWrittenZones);
+        Assert.Equal((byte)0, ec.LastWrittenZones!.Value.Brightness);
+
+        // 9. Restore active and verify Dispose stops capture cleanly.
+        Assert.True(engine.ApplyLighting(CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "audio-visualizer"), isOnAcPower: true).IsOk);
+        Assert.True(audio.IsActive);
+        engine.Dispose();
+        Assert.False(audio.IsActive);
+    }
+
+    [Fact]
+    public void SoftwareEffect_EcUnavailableAndBusErrors_PausesGracefullyAndHonorsExponentialBackoff()
+    {
+        var time = new FakeTimeProvider();
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient { IsAvailable = false };
+        var driver = new FastKeyboardRgbDriver(ec);
+        var audio = new FakeAudioProvider();
+
+        using var engine = new RgbAnimationEngine(
+            wmi,
+            driver,
+            ec,
+            audioProvider: audio,
+            timeProvider: time);
+
+        // EC unavailable: software pauses cleanly without erroring, audio stays stopped.
+        var swConfig = CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "audio-visualizer");
+        HardwareResult swRes = engine.ApplyLighting(swConfig, isOnAcPower: true);
+        Assert.True(swRes.IsOk);
+        Assert.True(engine.CurrentState.IsPaused);
+        Assert.False(audio.IsActive);
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        // Hardware WMI static still works when EC is unavailable.
+        var staticConfig = CreateLightingConfig(KeyboardLightingLayer.HardwareStatic, "gradient-wave");
+        Assert.True(engine.ApplyLighting(staticConfig, isOnAcPower: true).IsOk);
+        Assert.Equal(1, wmi.SetZonesCount);
+
+        // Re-enable EC and simulate 2 consecutive bus errors -> RecommendedBackoffDelay == 100 ms.
+        ec.IsAvailable = true;
+        ec.NextLightingResult = HardwareResult.Fail(HardwareStatus.BusError, "SMBus busy");
+        ec.ConsecutiveBusErrors = 2; // 100 ms backoff
+
+        var waveConfig = CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "rainbow-wave", fpsCap: 25); // 40 ms period
+        _ = engine.ApplyLighting(waveConfig, isOnAcPower: true);
+        Assert.Equal(1, ec.LightingSequenceCount);
+
+        // Advancing 40 ms and 40 ms (total 80 ms < 100 ms backoff) must skip EC retries.
+        time.Advance(TimeSpan.FromMilliseconds(40));
+        time.Advance(TimeSpan.FromMilliseconds(40));
+        Assert.Equal(1, ec.LightingSequenceCount);
+
+        // Recover bus errors and advance past 100 ms -> resumes cleanly.
+        ec.NextLightingResult = HardwareResult.Ok();
+        ec.ConsecutiveBusErrors = 0;
+        time.Advance(TimeSpan.FromMilliseconds(40)); // total 120 ms >= 100 ms
+        Assert.True(ec.LightingSequenceCount >= 2);
+    }
+
+    [Fact]
+    public async Task ScenarioEngine_WithRgbEngine_PreservesLightingOnManualModeOverride_AndSyncsOnGameSwitchAndBattery()
+    {
+        var time = new FakeTimeProvider();
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient();
+        var driver = new FastKeyboardRgbDriver(ec);
+        var audio = new FakeAudioProvider();
+        var modeLed = new ModeLedDaemon(ec, time, settleDelay: TimeSpan.Zero);
+        var power = new FakePowerPlanWatcher { IsOnAcPower = true };
+        var procs = new FakeProcessSnapshotProvider();
+        var winKey = new FakeWindowsKeyFilter();
+        var fanEngine = new FakeFanCurveEngine();
+        var display = new FakeDisplayController();
+        var nvApi = new FakeNvApiController();
+        var batteryWmi = new FakeBatteryWmi();
+
+        using var rgb = new RgbAnimationEngine(
+            wmi,
+            driver,
+            ec,
+            modeLedDaemon: modeLed,
+            audioProvider: audio,
+            timeProvider: time);
+
+        using var scenarioEngine = new ScenarioEngine(
+            wmi,
+            nvApi,
+            display,
+            fanEngine,
+            modeLed,
+            power,
+            procs,
+            winKey,
+            batteryWmi,
+            rgb);
+
+        AppConfig defaults = AppConfig.CreateDefault();
+        ScenarioProfile daily = defaults.Scenarios[0];
+        ScenarioProfile gaming = defaults.Scenarios[1] with
+        {
+            Lighting = CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "audio-visualizer"),
+            LinkedExecutables = ["cyberpunk2077.exe"],
+        };
+        AppConfig config = defaults with { Scenarios = [daily, gaming] };
+
+        Assert.True((await scenarioEngine.ApplyConfigAsync(config)).IsOk);
+        Assert.Equal(KeyboardLightingLayer.HardwareStatic, rgb.CurrentState.ActiveLayer);
+        Assert.False(audio.IsActive);
+
+        // Game launches -> switches lighting to Software audio-visualizer.
+        procs.Running.Add("cyberpunk2077.exe");
+        Assert.True((await scenarioEngine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal(KeyboardLightingLayer.SoftwareEffect, rgb.CurrentState.ActiveLayer);
+        Assert.Equal("audio-visualizer", rgb.CurrentState.ActiveEffectId);
+        Assert.True(audio.IsActive);
+
+        // Manual thermal mode override preserves active scenario lighting (audio-visualizer stays active!).
+        int zonesWritesBefore = wmi.SetZonesCount;
+        Assert.True((await scenarioEngine.ApplyManualThermalModeOverrideAsync(ThermalMode.Performance)).IsOk);
+        Assert.Equal(KeyboardLightingLayer.SoftwareEffect, rgb.CurrentState.ActiveLayer);
+        Assert.Equal("audio-visualizer", rgb.CurrentState.ActiveEffectId);
+        Assert.Equal(zonesWritesBefore, wmi.SetZonesCount);
+
+        // Battery unplug -> pauses software RGB (PauseSoftwareOnBattery == true) & stops audio capture.
+        Assert.True((await scenarioEngine.HandlePowerSourceChangedAsync(false)).IsOk);
+        Assert.True(rgb.CurrentState.IsPaused);
+        Assert.False(audio.IsActive);
+
+        // Suspend & resume forwards cleanly.
+        Assert.True(scenarioEngine.HandleSystemSuspending().IsOk);
+        Assert.True(rgb.CurrentState.IsPaused);
+        Assert.True((await scenarioEngine.HandleSystemResumedAsync()).IsOk);
+    }
+
+    private static KeyboardLightingConfig CreateLightingConfig(
+        KeyboardLightingLayer layer,
+        string effectId,
+        byte softwareBrightness = 80,
+        int fpsCap = 20,
+        bool pauseOnBattery = true,
+        SoftwareEffectParameters? parameters = null) =>
+        new(
+            ActiveLayer: layer,
+            StaticZones: new KeyboardZones(
+                new RgbColor(10, 20, 30),
+                new RgbColor(40, 50, 60),
+                new RgbColor(70, 80, 90),
+                new RgbColor(100, 110, 120),
+                90),
+            Pulsar: new PulsarEffectConfig(PulsarEffect.Wave, 5, 85, 1, new RgbColor(0, 174, 199)),
+            SoftwareEffectId: effectId,
+            SoftwareBrightness: softwareBrightness,
+            SoftwareFpsCap: fpsCap,
+            PauseSoftwareOnBattery: pauseOnBattery,
+            SoftwareParameters: parameters ?? SoftwareEffectParameters.CreateDefault());
+
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        private readonly object _lock = new();
+        private readonly List<FakeTimer> _timers = [];
+        private long _ticks = TimeSpan.TicksPerSecond;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Volatile.Read(ref _ticks);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            lock (_lock)
+            {
+                var timer = new FakeTimer(this, callback, state, dueTime, period);
+                _timers.Add(timer);
+                return timer;
+            }
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            long target = Volatile.Read(ref _ticks) + delta.Ticks;
+            while (true)
+            {
+                FakeTimer? nextDue = null;
+                long earliest = long.MaxValue;
+                lock (_lock)
+                {
+                    foreach (FakeTimer t in _timers)
+                    {
+                        if (!t.Disposed && t.NextFireTicks >= 0 && t.NextFireTicks <= target && t.NextFireTicks < earliest)
+                        {
+                            earliest = t.NextFireTicks;
+                            nextDue = t;
+                        }
+                    }
+
+                    if (nextDue is null)
+                    {
+                        Volatile.Write(ref _ticks, target);
+                        return;
+                    }
+
+                    Volatile.Write(ref _ticks, Math.Max(Volatile.Read(ref _ticks), earliest));
+                    nextDue.ScheduleNext();
+                }
+
+                nextDue.Fire();
+            }
+        }
+
+        private sealed class FakeTimer : ITimer
+        {
+            private readonly FakeTimeProvider _owner;
+            private readonly TimerCallback _callback;
+            private readonly object? _state;
+            private TimeSpan _period;
+
+            public FakeTimer(FakeTimeProvider owner, TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            {
+                _owner = owner;
+                _callback = callback;
+                _state = state;
+                _period = period;
+                NextFireTicks = dueTime == Timeout.InfiniteTimeSpan ? -1 : owner.GetTimestamp() + dueTime.Ticks;
+            }
+
+            public long NextFireTicks { get; private set; }
+            public bool Disposed { get; private set; }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (_owner._lock)
+                {
+                    if (Disposed)
+                    {
+                        return false;
+                    }
+
+                    _period = period;
+                    NextFireTicks = dueTime == Timeout.InfiniteTimeSpan ? -1 : _owner.GetTimestamp() + dueTime.Ticks;
+                    return true;
+                }
+            }
+
+            public void ScheduleNext()
+            {
+                NextFireTicks = _period == Timeout.InfiniteTimeSpan || _period <= TimeSpan.Zero
+                    ? -1
+                    : _owner.GetTimestamp() + _period.Ticks;
+            }
+
+            public void Fire() => _callback(_state);
+
+            public void Dispose() => Disposed = true;
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    private sealed class FakeEcClient : IIt5570EcClient
+    {
+        public bool IsAvailable { get; set; } = true;
+        public int ConsecutiveBusErrors { get; set; }
+        public HardwareResult NextLightingResult { get; set; } = HardwareResult.Ok();
+        public int LightingSequenceCount { get; set; }
+        public ThermalMode? CurrentEcMode { get; set; } = ThermalMode.Balanced;
+        public KeyboardZones? LastWrittenZones { get; set; }
+
+        public HardwareResult Initialize() => HardwareResult.Ok();
+        public byte ReadXram(ushort addr) => 0;
+        public ThermalMode? ReadCurrentEcMode() => CurrentEcMode;
+        public (byte FanA, byte FanB) ReadFanPwmDuty() => (50, 50);
+        public void WriteSmbusDRegister(ushort addr, byte value) { }
+
+        public HardwareResult RunLightingSequence(IReadOnlyList<SmbusStep> steps, bool waitQuietWindow = true)
+        {
+            LightingSequenceCount++;
+            foreach (SmbusStep step in steps)
+            {
+                if (step.Kind == SmbusStepKind.BlockWrite && step.BlockData is { Length: 13 } data)
+                {
+                    LastWrittenZones = new KeyboardZones(
+                        new RgbColor(data[0], data[1], data[2]),
+                        new RgbColor(data[3], data[4], data[5]),
+                        new RgbColor(data[6], data[7], data[8]),
+                        new RgbColor(data[9], data[10], data[11]),
+                        data[12]);
+                }
+            }
+
+            return NextLightingResult;
+        }
+
+        public void Dispose() { }
+    }
+
+    private sealed class FakeGamingWmi : IAcerGamingWmi
+    {
+        public int SetZonesCount { get; private set; }
+        public int SetPulsarCount { get; private set; }
+        public KeyboardZones LastStaticZones { get; private set; }
+        public PulsarEffectConfig LastPulsar { get; private set; }
+        public ThermalMode CurrentMode { get; private set; } = ThermalMode.Balanced;
+
+        public HardwareResult<ThermalMode> GetThermalMode() => HardwareResult<ThermalMode>.Ok(CurrentMode);
+        public HardwareResult SetThermalMode(ThermalMode mode) { CurrentMode = mode; return HardwareResult.Ok(); }
+        public HardwareResult<ulong> GetSupportedProfilesRaw() => HardwareResult<ulong>.Ok(0x73);
+        public HardwareResult<FanBehaviorState> GetFanBehavior(FanChannel mask = FanChannel.Both) =>
+            HardwareResult<FanBehaviorState>.Ok(new FanBehaviorState(FanMode.Auto, FanMode.Auto));
+        public HardwareResult SetFanBehavior(FanChannel mask, FanMode cpuMode, FanMode gpuMode) => HardwareResult.Ok();
+        public HardwareResult SetFanSpeed(byte fanIndex, byte percent) => HardwareResult.Ok();
+        public HardwareResult<ulong> GetSupportedSensorsMask() => HardwareResult<ulong>.Ok(0);
+        public HardwareResult<ushort> ReadSensorRaw(byte sensorId) => HardwareResult<ushort>.Ok(0);
+        public HardwareResult<ThermalSnapshot> ReadThermalSnapshot() =>
+            HardwareResult<ThermalSnapshot>.Ok(new ThermalSnapshot(50, 45, 40, 2000, 1800));
+        public HardwareResult SetKeyboardZoneColors(KeyboardZones zones) { SetZonesCount++; LastStaticZones = zones; return HardwareResult.Ok(); }
+        public HardwareResult<RgbColor> GetKeyboardZoneColor(byte zoneMask) => HardwareResult<RgbColor>.Ok(default);
+        public HardwareResult SetKeyboardPulsarEffect(PulsarEffectConfig config) { SetPulsarCount++; LastPulsar = config; return HardwareResult.Ok(); }
+        public HardwareResult<byte[]> GetKeyboardPulsarEffectRaw() => HardwareResult<byte[]>.Ok([]);
+        public HardwareResult<byte> GetMiscSettingRaw(byte settingId) => HardwareResult<byte>.Ok(0);
+        public HardwareResult SetMiscSettingRaw(byte settingId, byte value) => HardwareResult.Ok();
+    }
+
+    private sealed class FakeSessionDisplayWatcher : ISessionDisplayWatcher
+    {
+        public bool IsSessionLocked { get; private set; }
+        public bool IsDisplayOff { get; private set; }
+        public event Action<bool>? SessionLockChanged;
+        public event Action<bool>? DisplayPowerChanged;
+
+        public void SetSessionLocked(bool locked) { IsSessionLocked = locked; SessionLockChanged?.Invoke(locked); }
+        public void SetDisplayOff(bool off) { IsDisplayOff = off; DisplayPowerChanged?.Invoke(off); }
+        public void Dispose() { }
+    }
+
+    private sealed class FakeAudioProvider : IAudioSpectrumProvider
+    {
+        public bool IsActive { get; private set; }
+        public int StopCount { get; private set; }
+        public HardwareResult Start() { IsActive = true; return HardwareResult.Ok(); }
+        public void Stop() { IsActive = false; StopCount++; }
+        public AudioBands GetLatestBands() => new(0.8, 0.5, 0.3, 0.1, 0.8);
+        public void Dispose() => Stop();
+    }
+
+    private sealed class FakeTypingSource : ITypingActivitySource
+    {
+        public bool IsActive { get; private set; }
+        public HardwareResult Start() { IsActive = true; return HardwareResult.Ok(); }
+        public void Stop() { IsActive = false; }
+        public TypingPulseSnapshot GetSnapshot() => default;
+        public void Dispose() => Stop();
+    }
+
+    private sealed class FakeScreenSampler : IScreenAmbientSampler
+    {
+        public bool IsActive { get; private set; }
+        public HardwareResult Start() { IsActive = true; return HardwareResult.Ok(); }
+        public void Stop() { IsActive = false; }
+        public ScreenColumnColors GetLatestColors() => new(
+            new RgbColor(200, 20, 20),
+            new RgbColor(20, 200, 20),
+            new RgbColor(20, 20, 200),
+            new RgbColor(200, 200, 20));
+        public void Dispose() => Stop();
+    }
+
+    private sealed class FakePowerPlanWatcher : IPowerPlanWatcher
+    {
+        public bool IsOnAcPower { get; set; }
+        public event Action<bool>? PowerSourceChanged;
+        public event Action? SystemSuspending;
+        public event Action? SystemResumed;
+        public void Dispose() { }
+        public void Unused() { PowerSourceChanged?.Invoke(IsOnAcPower); SystemSuspending?.Invoke(); SystemResumed?.Invoke(); }
+    }
+
+    private sealed class FakeProcessSnapshotProvider : IProcessSnapshotProvider
+    {
+        public HashSet<string> Running { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public IReadOnlySet<string> GetRunningProcessNames() => Running;
+    }
+
+    private sealed class FakeWindowsKeyFilter : IWindowsKeyFilter
+    {
+        public bool IsLocked { get; private set; }
+        public HardwareResult SetLocked(bool locked) { IsLocked = locked; return HardwareResult.Ok(); }
+        public void Dispose() { }
+    }
+
+    private sealed class FakeFanCurveEngine : IFanCurveEngine
+    {
+        public FanControlState CurrentState { get; private set; } = new(FanMode.Auto, null, null, false);
+        public HardwareResult SetAuto() { CurrentState = new(FanMode.Auto, null, null, false); return HardwareResult.Ok(); }
+        public HardwareResult SetMax() { CurrentState = new(FanMode.Max, null, null, false); return HardwareResult.Ok(); }
+        public HardwareResult SetManual(int cpuPercent, int gpuPercent) { CurrentState = new(FanMode.Custom, cpuPercent, gpuPercent, false); return HardwareResult.Ok(); }
+        public HardwareResult SetCustomCurve(FanCurveConfig curve) { CurrentState = new(FanMode.Custom, 40, 40, false); return HardwareResult.Ok(); }
+        public HardwareResult TickOnce() => HardwareResult.Ok();
+        public HardwareResult OnSystemSuspending() { CurrentState = new(FanMode.Auto, null, null, false); return HardwareResult.Ok(); }
+        public HardwareResult OnSystemResumed() => HardwareResult.Ok();
+        public HardwareResult EmergencyRestoreAuto() => HardwareResult.Ok();
+        public void Dispose() { }
+    }
+
+    private sealed class FakeDisplayController : IDisplayController
+    {
+        public IReadOnlyList<int> GetSupportedRefreshRates() => [60, 165];
+        public int? GetCurrentRefreshRate() => 165;
+        public HardwareResult SetRefreshRate(int refreshRateHz) => HardwareResult.Ok();
+        public HardwareResult SetBlueLightLevel(BlueLightLevel level) => HardwareResult.Ok();
+        public HardwareResult RestoreGammaRamp() => HardwareResult.Ok();
+        public void Dispose() { }
+    }
+
+    private sealed class FakeNvApiController : INvApiController
+    {
+        public bool IsAvailable => true;
+        public HardwareResult<GpuTelemetry> ReadTelemetry() => HardwareResult<GpuTelemetry>.Fail(HardwareStatus.Unavailable);
+        public HardwareResult<GpuClockOffset> GetClockOffsets() => HardwareResult<GpuClockOffset>.Ok(GpuClockOffset.Stock);
+        public HardwareResult SetClockOffsets(GpuClockOffset offset) => HardwareResult.Ok();
+        public HardwareResult ResetClockOffsets() => HardwareResult.Ok();
+        public void Dispose() { }
+    }
+
+    private sealed class FakeBatteryWmi : IAcerBatteryWmi
+    {
+        public HardwareResult<BatteryHealthState> GetBatteryHealthStatus(byte batteryNo = 1) =>
+            HardwareResult<BatteryHealthState>.Ok(new BatteryHealthState(true, false, true, false, 0x03, [0x01]));
+        public HardwareResult SetChargeLimit(bool enabled, byte batteryNo = 1) => HardwareResult.Ok();
+        public HardwareResult SetCalibrationMode(bool enabled, byte batteryNo = 1) => HardwareResult.Ok();
+        public HardwareResult<WmiMethodOutput> GetBatteryFunctionDataRaw(byte functionMask) =>
+            HardwareResult<WmiMethodOutput>.Fail(HardwareStatus.Unavailable);
+    }
+}
