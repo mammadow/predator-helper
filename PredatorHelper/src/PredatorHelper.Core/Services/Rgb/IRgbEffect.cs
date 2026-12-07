@@ -135,6 +135,7 @@ public sealed class RgbEffectRegistry
             new BatteryBarEffect(),
             new AudioVisualizerEffect(),
             new TypingReactiveEffect(),
+            new ScreenAmbientEffect(),
         ]);
 }
 
