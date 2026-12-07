@@ -53,22 +53,10 @@ public sealed class AcerBatteryWmi : IAcerBatteryWmi
 
         IReadOnlyDictionary<string, object?> props = call.Value!.Properties;
 
-        if (props.TryGetValue("uReturn", out object? returnObj) && returnObj is not null)
+        HardwareResult returnCheck = ValidateReturnCode(props, "uReturn", "GetBatteryHealthControlStatus");
+        if (!returnCheck.IsOk)
         {
-            if (!TryParseReturnCode(returnObj, out uint returnCode))
-            {
-                return HardwareResult<BatteryHealthState>.Fail(
-                    HardwareStatus.TransportError,
-                    "GetBatteryHealthControlStatus returned an invalid 'uReturn' value.");
-            }
-
-            if (returnCode != 0)
-            {
-                return HardwareResult<BatteryHealthState>.Fail(
-                    HardwareStatus.RejectedByFirmware,
-                    $"GetBatteryHealthControlStatus rejected by firmware with return code 0x{returnCode:X4}.",
-                    returnCode);
-            }
+            return HardwareResult<BatteryHealthState>.Fail(returnCheck.Status, returnCheck.Message, returnCheck.FirmwareCode);
         }
 
         if (!props.TryGetValue("uFunctionList", out object? listObj) ||
@@ -119,23 +107,13 @@ public sealed class AcerBatteryWmi : IAcerBatteryWmi
             return call;
         }
 
-        IReadOnlyDictionary<string, object?> props = call.Value!.Properties;
-        if (props.TryGetValue("uReturnCode", out object? returnObj) && returnObj is not null)
+        HardwareResult returnCheck = ValidateReturnCode(
+            call.Value!.Properties,
+            "uReturnCode",
+            $"GetBatteryFunctionData(0x{functionMask:X2})");
+        if (!returnCheck.IsOk)
         {
-            if (!TryParseReturnCode(returnObj, out uint returnCode))
-            {
-                return HardwareResult<WmiMethodOutput>.Fail(
-                    HardwareStatus.TransportError,
-                    "GetBatteryFunctionData returned an invalid 'uReturnCode' value.");
-            }
-
-            if (returnCode != 0)
-            {
-                return HardwareResult<WmiMethodOutput>.Fail(
-                    HardwareStatus.RejectedByFirmware,
-                    $"GetBatteryFunctionData(0x{functionMask:X2}) rejected by firmware with return code 0x{returnCode:X4}.",
-                    returnCode);
-            }
+            return HardwareResult<WmiMethodOutput>.Fail(returnCheck.Status, returnCheck.Message, returnCheck.FirmwareCode);
         }
 
         return HardwareResult<WmiMethodOutput>.Ok(call.Value!);
@@ -159,18 +137,29 @@ public sealed class AcerBatteryWmi : IAcerBatteryWmi
             return HardwareResult.Fail(call.Status, call.Message, call.FirmwareCode);
         }
 
-        if (!call.Value!.Properties.TryGetValue("uReturn", out object? returnObj) ||
+        return ValidateReturnCode(
+            call.Value!.Properties,
+            "uReturn",
+            $"SetBatteryHealthControl(mask=0x{functionMask:X2})");
+    }
+
+    private static HardwareResult ValidateReturnCode(
+        IReadOnlyDictionary<string, object?> properties,
+        string propertyName,
+        string operation)
+    {
+        if (!properties.TryGetValue(propertyName, out object? returnObj) ||
             !TryParseReturnCode(returnObj, out uint returnCode))
         {
             return HardwareResult.Fail(
                 HardwareStatus.TransportError,
-                "SetBatteryHealthControl did not return a valid 'uReturn' value.");
+                $"{operation} did not return a valid '{propertyName}' value.");
         }
 
         return returnCode != 0
             ? HardwareResult.Fail(
                 HardwareStatus.RejectedByFirmware,
-                $"SetBatteryHealthControl(mask=0x{functionMask:X2}) rejected by firmware with return code 0x{returnCode:X4}.",
+                $"{operation} rejected by firmware with return code 0x{returnCode:X4}.",
                 returnCode)
             : HardwareResult.Ok();
     }

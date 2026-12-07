@@ -243,6 +243,38 @@ public class AcerBatteryAndHotkeyTests
     }
 
     [Fact]
+    public void BatteryMethods_ReturnTransportError_WhenReturnPropertyIsMissingNullOrUnparseable()
+    {
+        var transport = new FakeWmiTransport();
+        // GetBatteryHealthStatus: missing uReturn, null uReturn, unparseable uReturn
+        transport.EnqueueOutput(("uFunctionList", (byte)0x03), ("uFunctionStatus", new byte[5]));
+        transport.EnqueueOutput(("uFunctionList", (byte)0x03), ("uFunctionStatus", new byte[5]), ("uReturn", null));
+        transport.EnqueueOutput(("uFunctionList", (byte)0x03), ("uFunctionStatus", new byte[5]), ("uReturn", "bad-code"));
+
+        // GetBatteryFunctionDataRaw: missing uReturnCode (e.g. wrong property name), null uReturnCode, empty array
+        transport.EnqueueOutput(("uReturn", new byte[] { 0x00, 0x00 }));
+        transport.EnqueueOutput(("uReturnCode", null));
+        transport.EnqueueOutput(("uReturnCode", Array.Empty<byte>()));
+
+        // SetChargeLimit: missing uReturn, null uReturn
+        transport.EnqueueOutput(("uReservedOut", (ushort)0));
+        transport.EnqueueOutput(("uReservedOut", (ushort)0), ("uReturn", null));
+
+        var battery = new AcerBatteryWmi(transport);
+
+        Assert.Equal(HardwareStatus.TransportError, battery.GetBatteryHealthStatus().Status);
+        Assert.Equal(HardwareStatus.TransportError, battery.GetBatteryHealthStatus().Status);
+        Assert.Equal(HardwareStatus.TransportError, battery.GetBatteryHealthStatus().Status);
+
+        Assert.Equal(HardwareStatus.TransportError, battery.GetBatteryFunctionDataRaw(0x02).Status);
+        Assert.Equal(HardwareStatus.TransportError, battery.GetBatteryFunctionDataRaw(0x02).Status);
+        Assert.Equal(HardwareStatus.TransportError, battery.GetBatteryFunctionDataRaw(0x02).Status);
+
+        Assert.Equal(HardwareStatus.TransportError, battery.SetChargeLimit(true).Status);
+        Assert.Equal(HardwareStatus.TransportError, battery.SetChargeLimit(false).Status);
+    }
+
+    [Fact]
     public void AcerHotkeyWatcher_SubscribesToBothEventClasses_AndForwardsPayloads()
     {
         var transport = new FakeWmiTransport();
