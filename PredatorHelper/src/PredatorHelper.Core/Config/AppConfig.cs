@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.Gpu;
 using PredatorHelper.Core.Hardware.System;
@@ -62,7 +63,30 @@ public sealed record GlobalHardwareConfig(
     bool RestoreStockModeLedOnExit,
     ushort PredatorKeyMakeCode,
     ushort PredatorKeyFlags,
-    Dictionary<ThermalMode, ModeLedRule> ModeLedRules);
+    Dictionary<ThermalMode, ModeLedRule> ModeLedRules)
+{
+    /// <summary>
+    /// Parameterless JSON deserialization constructor so omitted scalar fields in partial JSON
+    /// retain PHN16-71 defaults instead of falling back to CLR zero/false defaults.
+    /// </summary>
+    [JsonConstructor]
+    public GlobalHardwareConfig()
+        : this(
+            BatteryChargeLimit80: false,
+            UsbPowerOffCharging: false,
+            BootAnimationSound: true,
+            KeyboardTimeout30s: true,
+            LcdOverdrive: true,
+            BlueLight: BlueLightLevel.Off,
+            Auto60HzOnBattery: true,
+            ShowModeOsd: true,
+            RestoreStockModeLedOnExit: true,
+            PredatorKeyMakeCode: 0x75,
+            PredatorKeyFlags: RawInputParser.RiKeyE0,
+            ModeLedRules: [])
+    {
+    }
+}
 
 public sealed record AppConfig(
     int SchemaVersion,
@@ -72,6 +96,24 @@ public sealed record AppConfig(
     List<ScenarioProfile> Scenarios)
 {
     public const int CurrentSchemaVersion = 1;
+
+    public static Dictionary<ThermalMode, ModeLedRule> CreateDefaultModeLedRules() => new()
+    {
+        [ThermalMode.Eco] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Eco), ModeLedEffect.Static, 0),
+        [ThermalMode.Quiet] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Quiet), ModeLedEffect.Static, 0),
+        [ThermalMode.Balanced] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Balanced), ModeLedEffect.Static, 0),
+        [ThermalMode.Performance] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Performance), ModeLedEffect.Static, 0),
+        [ThermalMode.Turbo] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Turbo), ModeLedEffect.Static, 0),
+    };
+
+    public static Dictionary<ThermalMode, GpuClockOffset> CreateDefaultModeGpuOcDefaults() => new()
+    {
+        [ThermalMode.Eco] = GpuClockOffset.Stock,
+        [ThermalMode.Quiet] = GpuClockOffset.Stock,
+        [ThermalMode.Balanced] = GpuClockOffset.Stock,
+        [ThermalMode.Performance] = GpuClockOffset.Stock,
+        [ThermalMode.Turbo] = GpuClockOffset.PredatorTurbo,
+    };
 
     public static FanCurveConfig CreateDefaultFanCurve() => new(
         CpuPoints:
@@ -103,36 +145,9 @@ public sealed record AppConfig(
         var gamingRed = new RgbColor(0xFF, 0x20, 0x20);
         var quietBlue = new RgbColor(0x30, 0x60, 0xFF);
 
-        var modeLedRules = new Dictionary<ThermalMode, ModeLedRule>
+        var global = new GlobalHardwareConfig() with
         {
-            [ThermalMode.Eco] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Eco), ModeLedEffect.Static, 0),
-            [ThermalMode.Quiet] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Quiet), ModeLedEffect.Static, 0),
-            [ThermalMode.Balanced] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Balanced), ModeLedEffect.Static, 0),
-            [ThermalMode.Performance] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Performance), ModeLedEffect.Static, 0),
-            [ThermalMode.Turbo] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Turbo), ModeLedEffect.Static, 0),
-        };
-
-        var global = new GlobalHardwareConfig(
-            BatteryChargeLimit80: false,
-            UsbPowerOffCharging: false,
-            BootAnimationSound: true,
-            KeyboardTimeout30s: true,
-            LcdOverdrive: true,
-            BlueLight: BlueLightLevel.Off,
-            Auto60HzOnBattery: true,
-            ShowModeOsd: true,
-            RestoreStockModeLedOnExit: true,
-            PredatorKeyMakeCode: 0x75,
-            PredatorKeyFlags: RawInputParser.RiKeyE0,
-            ModeLedRules: modeLedRules);
-
-        var modeGpuOcDefaults = new Dictionary<ThermalMode, GpuClockOffset>
-        {
-            [ThermalMode.Eco] = GpuClockOffset.Stock,
-            [ThermalMode.Quiet] = GpuClockOffset.Stock,
-            [ThermalMode.Balanced] = GpuClockOffset.Stock,
-            [ThermalMode.Performance] = GpuClockOffset.Stock,
-            [ThermalMode.Turbo] = GpuClockOffset.PredatorTurbo,
+            ModeLedRules = CreateDefaultModeLedRules(),
         };
 
         var dailyUse = new ScenarioProfile(
@@ -205,7 +220,7 @@ public sealed record AppConfig(
             SchemaVersion: CurrentSchemaVersion,
             ActiveBaseScenarioId: dailyUse.Id,
             Global: global,
-            ModeGpuOcDefaults: modeGpuOcDefaults,
+            ModeGpuOcDefaults: CreateDefaultModeGpuOcDefaults(),
             Scenarios: [dailyUse, gaming, quiet]);
     }
 }

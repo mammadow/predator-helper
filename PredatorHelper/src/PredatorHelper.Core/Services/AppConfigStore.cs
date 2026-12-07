@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Gpu;
 
 namespace PredatorHelper.Core.Services;
 
@@ -64,7 +65,11 @@ public sealed class AppConfigStore
             AppConfig? loaded;
             try
             {
-                using var stream = new FileStream(_configPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var stream = new FileStream(
+                    _configPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
                 loaded = JsonSerializer.Deserialize<AppConfig>(stream, JsonOptions);
             }
             catch (JsonException)
@@ -79,13 +84,13 @@ public sealed class AppConfigStore
                     CorruptBackupPath: null);
             }
 
-            if (!IsStructurallyValid(loaded))
+            if (!TryValidateStructure(loaded, out _))
             {
                 return RecoverCorruptFile();
             }
 
             return new ConfigLoadResult(
-                loaded!,
+                Normalize(loaded!),
                 RecoveredFromCorruption: false,
                 CorruptBackupPath: null);
         }
@@ -93,15 +98,18 @@ public sealed class AppConfigStore
 
     public HardwareResult Save(AppConfig config)
     {
-        if (config is null)
+        if (!TryValidateStructure(config, out string validationError))
         {
-            return HardwareResult.Fail(HardwareStatus.InvalidArgument, "Configuration cannot be null.");
+            return HardwareResult.Fail(HardwareStatus.InvalidArgument, validationError);
         }
+
+        AppConfig normalized = Normalize(config);
 
         lock (_sync)
         {
             string? directory = Path.GetDirectoryName(_configPath);
             string tempPath = _configPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            bool committed = false;
 
             try
             {
@@ -112,26 +120,32 @@ public sealed class AppConfigStore
 
                 using (var stream = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
                 {
-                    JsonSerializer.Serialize(stream, config, JsonOptions);
+                    JsonSerializer.Serialize(stream, normalized, JsonOptions);
                     stream.Flush(flushToDisk: true);
                 }
 
                 File.Move(tempPath, _configPath, overwrite: true);
+                committed = true;
                 return HardwareResult.Ok();
             }
             catch (UnauthorizedAccessException ex)
             {
-                TryDeleteFile(tempPath);
                 return HardwareResult.Fail(
                     HardwareStatus.AccessDenied,
                     $"Access denied saving configuration '{_configPath}': {ex.Message}");
             }
-            catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException)
+            catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or JsonException)
             {
-                TryDeleteFile(tempPath);
                 return HardwareResult.Fail(
                     HardwareStatus.TransportError,
                     $"Failed to save configuration '{_configPath}': {ex.Message}");
+            }
+            finally
+            {
+                if (!committed)
+                {
+                    TryDeleteFile(tempPath);
+                }
             }
         }
     }
@@ -148,10 +162,7 @@ public sealed class AppConfigStore
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            if (File.Exists(corruptPath))
-            {
-                actualBackupPath = corruptPath;
-            }
+            actualBackupPath = null;
         }
 
         return new ConfigLoadResult(
@@ -160,36 +171,305 @@ public sealed class AppConfigStore
             CorruptBackupPath: actualBackupPath);
     }
 
-    private static bool IsStructurallyValid(AppConfig? config)
+    private static bool TryValidateStructure(AppConfig? config, out string validationError)
     {
-        if (config is null ||
-            config.SchemaVersion < 1 ||
-            string.IsNullOrWhiteSpace(config.ActiveBaseScenarioId) ||
-            config.Global is null ||
-            config.Global.ModeLedRules is null ||
-            config.ModeGpuOcDefaults is null ||
-            config.Scenarios is null)
+        if (config is null)
         {
+            validationError = "Configuration cannot be null.";
             return false;
         }
 
-        foreach (ScenarioProfile? scenario in config.Scenarios)
+        if (config.SchemaVersion <= 0 || config.SchemaVersion > AppConfig.CurrentSchemaVersion)
         {
-            if (scenario is null ||
-                string.IsNullOrWhiteSpace(scenario.Id) ||
-                string.IsNullOrWhiteSpace(scenario.Name) ||
-                scenario.Lighting is null ||
-                scenario.Lighting.SoftwareEffectId is null ||
-                scenario.LinkedExecutables is null ||
-                (scenario.CustomFanCurve is not null &&
-                 (scenario.CustomFanCurve.CpuPoints is null || scenario.CustomFanCurve.GpuPoints is null)))
+            validationError = $"Unsupported SchemaVersion {config.SchemaVersion}; expected 1..{AppConfig.CurrentSchemaVersion}.";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(config.ActiveBaseScenarioId))
+        {
+            validationError = "ActiveBaseScenarioId cannot be empty.";
+            return false;
+        }
+
+        if (config.Global is null)
+        {
+            validationError = "Global hardware configuration cannot be null.";
+            return false;
+        }
+
+        if (!Enum.IsDefined(config.Global.BlueLight))
+        {
+            validationError = $"Undefined BlueLightLevel value '{config.Global.BlueLight}'.";
+            return false;
+        }
+
+        if (config.Global.ModeLedRules is null)
+        {
+            validationError = "Global.ModeLedRules cannot be null.";
+            return false;
+        }
+
+        foreach ((ThermalMode mode, ModeLedRule? rule) in config.Global.ModeLedRules)
+        {
+            if (!Enum.IsDefined(mode))
             {
+                validationError = $"Undefined ThermalMode key '{mode}' in Global.ModeLedRules.";
+                return false;
+            }
+
+            if (rule is null)
+            {
+                validationError = $"ModeLedRule for '{mode}' cannot be null.";
+                return false;
+            }
+
+            if (!Enum.IsDefined(rule.Effect))
+            {
+                validationError = $"Undefined ModeLedEffect '{rule.Effect}' for '{mode}'.";
                 return false;
             }
         }
 
+        if (config.ModeGpuOcDefaults is null)
+        {
+            validationError = "ModeGpuOcDefaults cannot be null.";
+            return false;
+        }
+
+        foreach (ThermalMode mode in config.ModeGpuOcDefaults.Keys)
+        {
+            if (!Enum.IsDefined(mode))
+            {
+                validationError = $"Undefined ThermalMode key '{mode}' in ModeGpuOcDefaults.";
+                return false;
+            }
+        }
+
+        if (config.Scenarios is null || config.Scenarios.Count == 0)
+        {
+            validationError = "Scenarios must contain at least one scenario profile.";
+            return false;
+        }
+
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        bool activeScenarioFound = false;
+
+        foreach (ScenarioProfile? scenario in config.Scenarios)
+        {
+            if (!TryValidateScenario(scenario, seenIds, out validationError))
+            {
+                return false;
+            }
+
+            if (string.Equals(scenario!.Id, config.ActiveBaseScenarioId, StringComparison.Ordinal))
+            {
+                activeScenarioFound = true;
+            }
+        }
+
+        if (!activeScenarioFound)
+        {
+            validationError = $"ActiveBaseScenarioId '{config.ActiveBaseScenarioId}' does not match any scenario.";
+            return false;
+        }
+
+        validationError = string.Empty;
         return true;
     }
+
+    private static bool TryValidateScenario(
+        ScenarioProfile? scenario,
+        HashSet<string> seenIds,
+        out string validationError)
+    {
+        if (scenario is null)
+        {
+            validationError = "Scenarios cannot contain null entries.";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(scenario.Id))
+        {
+            validationError = "Scenario Id cannot be empty.";
+            return false;
+        }
+
+        if (!seenIds.Add(scenario.Id))
+        {
+            validationError = $"Duplicate scenario Id '{scenario.Id}'.";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(scenario.Name))
+        {
+            validationError = $"Scenario '{scenario.Id}' Name cannot be empty.";
+            return false;
+        }
+
+        if (!Enum.IsDefined(scenario.AcMode))
+        {
+            validationError = $"Scenario '{scenario.Id}' has undefined AcMode '{scenario.AcMode}'.";
+            return false;
+        }
+
+        if (!Enum.IsDefined(scenario.DcMode))
+        {
+            validationError = $"Scenario '{scenario.Id}' has undefined DcMode '{scenario.DcMode}'.";
+            return false;
+        }
+
+        if (!Enum.IsDefined(scenario.FanMode))
+        {
+            validationError = $"Scenario '{scenario.Id}' has undefined FanMode '{scenario.FanMode}'.";
+            return false;
+        }
+
+        if (scenario.Lighting is null)
+        {
+            validationError = $"Scenario '{scenario.Id}' Lighting cannot be null.";
+            return false;
+        }
+
+        if (!Enum.IsDefined(scenario.Lighting.ActiveLayer))
+        {
+            validationError = $"Scenario '{scenario.Id}' has undefined Lighting.ActiveLayer '{scenario.Lighting.ActiveLayer}'.";
+            return false;
+        }
+
+        if (!Enum.IsDefined(scenario.Lighting.Pulsar.Effect))
+        {
+            validationError = $"Scenario '{scenario.Id}' has undefined Pulsar.Effect '{scenario.Lighting.Pulsar.Effect}'.";
+            return false;
+        }
+
+        if (scenario.Lighting.SoftwareEffectId is null)
+        {
+            validationError = $"Scenario '{scenario.Id}' Lighting.SoftwareEffectId cannot be null.";
+            return false;
+        }
+
+        if (scenario.LinkedExecutables is null || scenario.LinkedExecutables.Any(exe => exe is null))
+        {
+            validationError = $"Scenario '{scenario.Id}' LinkedExecutables cannot be null or contain null entries.";
+            return false;
+        }
+
+        if (scenario.CustomFanCurve is not null &&
+            (!HasValidCurvePoints(scenario.CustomFanCurve.CpuPoints) ||
+             !HasValidCurvePoints(scenario.CustomFanCurve.GpuPoints)))
+        {
+            validationError = $"Scenario '{scenario.Id}' CustomFanCurve points cannot be null, empty, or contain null entries.";
+            return false;
+        }
+
+        validationError = string.Empty;
+        return true;
+    }
+
+    private static bool HasValidCurvePoints(List<FanCurvePoint>? points) =>
+        points is not null && points.Count > 0 && points.All(p => p is not null);
+
+    private static AppConfig Normalize(AppConfig config)
+    {
+        Dictionary<ThermalMode, ModeLedRule> defaultModeLedRules = AppConfig.CreateDefaultModeLedRules();
+        var normalizedModeLedRules = new Dictionary<ThermalMode, ModeLedRule>();
+        foreach ((ThermalMode mode, ModeLedRule rule) in config.Global.ModeLedRules)
+        {
+            normalizedModeLedRules[mode] = new ModeLedRule(
+                PresetCode: ClampByte(rule.PresetCode, 0, 127),
+                Effect: rule.Effect,
+                EffectSpeed: ClampByte(rule.EffectSpeed, 0, 9));
+        }
+
+        foreach ((ThermalMode mode, ModeLedRule fallbackRule) in defaultModeLedRules)
+        {
+            normalizedModeLedRules.TryAdd(mode, fallbackRule);
+        }
+
+        GlobalHardwareConfig normalizedGlobal = config.Global with
+        {
+            ModeLedRules = normalizedModeLedRules,
+        };
+
+        Dictionary<ThermalMode, GpuClockOffset> defaultGpuOc = AppConfig.CreateDefaultModeGpuOcDefaults();
+        var normalizedGpuOcDefaults = new Dictionary<ThermalMode, GpuClockOffset>();
+        foreach ((ThermalMode mode, GpuClockOffset offset) in config.ModeGpuOcDefaults)
+        {
+            normalizedGpuOcDefaults[mode] = ClampGpuOffset(offset);
+        }
+
+        foreach ((ThermalMode mode, GpuClockOffset fallbackOffset) in defaultGpuOc)
+        {
+            normalizedGpuOcDefaults.TryAdd(mode, fallbackOffset);
+        }
+
+        var normalizedScenarios = new List<ScenarioProfile>(config.Scenarios.Count);
+        foreach (ScenarioProfile scenario in config.Scenarios)
+        {
+            FanCurveConfig? normalizedCurve = scenario.CustomFanCurve is null
+                ? null
+                : new FanCurveConfig(
+                    CpuPoints: scenario.CustomFanCurve.CpuPoints.Select(ClampFanCurvePoint).ToList(),
+                    GpuPoints: scenario.CustomFanCurve.GpuPoints.Select(ClampFanCurvePoint).ToList(),
+                    HysteresisC: Math.Clamp(scenario.CustomFanCurve.HysteresisC, 0, 20),
+                    MinStepPercent: Math.Clamp(scenario.CustomFanCurve.MinStepPercent, 0, 50),
+                    CpuEmergencyTempC: Math.Clamp(scenario.CustomFanCurve.CpuEmergencyTempC, 60, 105),
+                    GpuEmergencyTempC: Math.Clamp(scenario.CustomFanCurve.GpuEmergencyTempC, 60, 105));
+
+            GpuClockOffset? normalizedOverride = scenario.GpuOcOverride.HasValue
+                ? ClampGpuOffset(scenario.GpuOcOverride.Value)
+                : null;
+
+            KeyboardZones staticZones = scenario.Lighting.StaticZones with
+            {
+                Brightness = ClampByte(scenario.Lighting.StaticZones.Brightness, 0, 100),
+            };
+
+            PulsarEffectConfig pulsar = scenario.Lighting.Pulsar with
+            {
+                Speed = ClampByte(scenario.Lighting.Pulsar.Speed, 1, 9),
+                Brightness = ClampByte(scenario.Lighting.Pulsar.Brightness, 0, 100),
+            };
+
+            KeyboardLightingConfig normalizedLighting = scenario.Lighting with
+            {
+                StaticZones = staticZones,
+                Pulsar = pulsar,
+                SoftwareBrightness = ClampByte(scenario.Lighting.SoftwareBrightness, 0, 100),
+                SoftwareFpsCap = Math.Clamp(scenario.Lighting.SoftwareFpsCap, 1, 60),
+            };
+
+            normalizedScenarios.Add(scenario with
+            {
+                ManualCpuFanPercent = Math.Clamp(scenario.ManualCpuFanPercent, 0, 100),
+                ManualGpuFanPercent = Math.Clamp(scenario.ManualGpuFanPercent, 0, 100),
+                CustomFanCurve = normalizedCurve,
+                GpuOcOverride = normalizedOverride,
+                Lighting = normalizedLighting,
+                LinkedExecutables = [.. scenario.LinkedExecutables],
+            });
+        }
+
+        return config with
+        {
+            Global = normalizedGlobal,
+            ModeGpuOcDefaults = normalizedGpuOcDefaults,
+            Scenarios = normalizedScenarios,
+        };
+    }
+
+    private static byte ClampByte(byte value, int min, int max) =>
+        (byte)Math.Clamp((int)value, min, max);
+
+    private static FanCurvePoint ClampFanCurvePoint(FanCurvePoint point) =>
+        new(
+            TempC: Math.Clamp(point.TempC, 0, 115),
+            SpeedPercent: Math.Clamp(point.SpeedPercent, 0, 100));
+
+    private static GpuClockOffset ClampGpuOffset(GpuClockOffset offset) =>
+        new(
+            CoreMhz: Math.Clamp(offset.CoreMhz, INvApiController.MinCoreOffsetMhz, INvApiController.MaxCoreOffsetMhz),
+            MemoryMhz: Math.Clamp(offset.MemoryMhz, INvApiController.MinMemOffsetMhz, INvApiController.MaxMemOffsetMhz));
 
     private static void TryDeleteFile(string path)
     {

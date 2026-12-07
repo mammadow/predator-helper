@@ -1,4 +1,7 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.Gpu;
@@ -9,6 +12,12 @@ namespace PredatorHelper.Tests.Services;
 
 public sealed class AppConfigStoreTests : IDisposable
 {
+    private static readonly JsonSerializerOptions TestJsonOptions = new()
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
     private readonly string _tempDir;
 
     public AppConfigStoreTests()
@@ -49,10 +58,25 @@ public sealed class AppConfigStoreTests : IDisposable
         AppConfig cfg = result.Config;
         Assert.Equal(1, cfg.SchemaVersion);
         Assert.Equal(3, cfg.Scenarios.Count);
-        Assert.Contains(cfg.Scenarios, s => s.Name == "Daily Use");
-        Assert.Contains(cfg.Scenarios, s => s.Name == "Gaming");
-        Assert.Contains(cfg.Scenarios, s => s.Name == "Quiet");
-        Assert.Contains(cfg.Scenarios, s => s.Id == cfg.ActiveBaseScenarioId);
+
+        ScenarioProfile dailyUse = Assert.Single(cfg.Scenarios, s => s.Name == "Daily Use");
+        ScenarioProfile gaming = Assert.Single(cfg.Scenarios, s => s.Name == "Gaming");
+        ScenarioProfile quiet = Assert.Single(cfg.Scenarios, s => s.Name == "Quiet");
+
+        Assert.Equal(dailyUse.Id, cfg.ActiveBaseScenarioId);
+        Assert.Equal(ThermalMode.Balanced, dailyUse.AcMode);
+        Assert.Equal(ThermalMode.Balanced, dailyUse.DcMode);
+        Assert.Equal(ThermalMode.Turbo, gaming.AcMode);
+        Assert.Equal(ThermalMode.Performance, gaming.DcMode);
+        Assert.Equal(ThermalMode.Quiet, quiet.AcMode);
+        Assert.Equal(ThermalMode.Eco, quiet.DcMode);
+
+        Assert.NotSame(dailyUse.CustomFanCurve, gaming.CustomFanCurve);
+        Assert.NotSame(gaming.CustomFanCurve, quiet.CustomFanCurve);
+        Assert.NotSame(dailyUse.CustomFanCurve, quiet.CustomFanCurve);
+        Assert.NotSame(dailyUse.CustomFanCurve!.CpuPoints, gaming.CustomFanCurve!.CpuPoints);
+        Assert.NotSame(dailyUse.CustomFanCurve.GpuPoints, gaming.CustomFanCurve.GpuPoints);
+        Assert.NotSame(dailyUse.LinkedExecutables, gaming.LinkedExecutables);
 
         Assert.Equal(new GpuClockOffset(100, 200), cfg.ModeGpuOcDefaults[ThermalMode.Turbo]);
         Assert.Equal(new GpuClockOffset(0, 0), cfg.ModeGpuOcDefaults[ThermalMode.Eco]);
@@ -216,13 +240,36 @@ public sealed class AppConfigStoreTests : IDisposable
         AssertConfigEquivalent(expected, loadedResult.Config);
     }
 
-    [Theory]
-    [InlineData("{ invalid json")]
-    [InlineData("null")]
-    [InlineData("{}")]
-    [InlineData("")]
-    public void Load_WhenJsonCorrupt_BacksUpToCorruptFileAndReturnsDefaults(string corruptPayload)
+    [Fact]
+    public void Save_WhenOverwritingExistingFile_ReplacesContentAndLeavesNoTempFiles()
     {
+        string configDir = Path.Combine(_tempDir, "overwrite");
+        string configPath = Path.Combine(configDir, "config.json");
+        var store = new AppConfigStore(configPath);
+
+        AppConfig initial = AppConfig.CreateDefault();
+        Assert.True(store.Save(initial).IsOk);
+
+        AppConfig updated = initial with
+        {
+            ActiveBaseScenarioId = "gaming",
+            Global = initial.Global with { BatteryChargeLimit80 = true },
+        };
+
+        HardwareResult overwriteResult = store.Save(updated);
+        Assert.True(overwriteResult.IsOk, overwriteResult.Message);
+        Assert.Empty(Directory.GetFiles(configDir, "*.tmp"));
+
+        ConfigLoadResult reloaded = new AppConfigStore(configPath).Load();
+        Assert.False(reloaded.RecoveredFromCorruption);
+        AssertConfigEquivalent(updated, reloaded.Config);
+    }
+
+    [Theory]
+    [MemberData(nameof(GetCorruptJsonPayloads))]
+    public void Load_WhenJsonCorrupt_BacksUpToCorruptFileAndReturnsDefaults(string caseName, string corruptPayload)
+    {
+        _ = caseName;
         string configPath = Path.Combine(_tempDir, "config.json");
         byte[] originalBytes = Encoding.UTF8.GetBytes(corruptPayload);
         File.WriteAllBytes(configPath, originalBytes);
@@ -237,6 +284,35 @@ public sealed class AppConfigStoreTests : IDisposable
         Assert.Equal(originalBytes, File.ReadAllBytes(result.CorruptBackupPath!));
 
         AssertConfigEquivalent(AppConfig.CreateDefault(), result.Config);
+    }
+
+    public static IEnumerable<object[]> GetCorruptJsonPayloads()
+    {
+        yield return ["malformed-syntax", "{ invalid json"];
+        yield return ["json-null-literal", "null"];
+        yield return ["empty-object", "{}"];
+        yield return ["empty-file", ""];
+        yield return ["schema-version-zero", MutateDefaultJson(root => root["SchemaVersion"] = 0)];
+        yield return ["schema-version-future", MutateDefaultJson(root => root["SchemaVersion"] = 2)];
+        yield return ["global-null", MutateDefaultJson(root => root["Global"] = null)];
+        yield return ["mode-led-rule-null", MutateDefaultJson(root => root["Global"]!["ModeLedRules"]!["Turbo"] = null)];
+        yield return ["mode-gpu-oc-null", MutateDefaultJson(root => root["ModeGpuOcDefaults"]!["Turbo"] = null)];
+        yield return ["cpu-points-null-item", MutateDefaultJson(root => root["Scenarios"]![0]!["CustomFanCurve"]!["CpuPoints"] = new JsonArray { null })];
+        yield return ["gpu-points-null-item", MutateDefaultJson(root => root["Scenarios"]![0]!["CustomFanCurve"]!["GpuPoints"] = new JsonArray { null })];
+        yield return ["linked-executables-null-item", MutateDefaultJson(root => root["Scenarios"]![0]!["LinkedExecutables"] = new JsonArray { null })];
+        yield return ["empty-scenarios", MutateDefaultJson(root => root["Scenarios"] = new JsonArray())];
+        yield return ["empty-cpu-points", MutateDefaultJson(root => root["Scenarios"]![0]!["CustomFanCurve"]!["CpuPoints"] = new JsonArray())];
+        yield return ["empty-gpu-points", MutateDefaultJson(root => root["Scenarios"]![0]!["CustomFanCurve"]!["GpuPoints"] = new JsonArray())];
+        yield return ["dangling-active-scenario", MutateDefaultJson(root => root["ActiveBaseScenarioId"] = "non-existent")];
+        yield return ["duplicate-scenario-ids", MutateDefaultJson(root => root["Scenarios"]![1]!["Id"] = "daily-use")];
+        yield return ["undefined-ac-mode-numeric", MutateDefaultJson(root => root["Scenarios"]![0]!["AcMode"] = 99)];
+        yield return ["undefined-fan-mode-numeric", MutateDefaultJson(root => root["Scenarios"]![0]!["FanMode"] = 99)];
+        yield return ["undefined-blue-light-numeric", MutateDefaultJson(root => root["Global"]!["BlueLight"] = 99)];
+        yield return ["undefined-lighting-layer-numeric", MutateDefaultJson(root => root["Scenarios"]![0]!["Lighting"]!["ActiveLayer"] = 99)];
+        yield return ["undefined-mode-led-effect-numeric", MutateDefaultJson(root => root["Global"]!["ModeLedRules"]!["Turbo"]!["Effect"] = 99)];
+        yield return ["undefined-pulsar-effect-numeric", MutateDefaultJson(root => root["Scenarios"]![0]!["Lighting"]!["Pulsar"]!["Effect"] = 99)];
+        yield return ["undefined-mode-led-rule-key", MutateDefaultJson(root => ((JsonObject)root["Global"]!["ModeLedRules"]!)["99"] = new JsonObject { ["PresetCode"] = 1 })];
+        yield return ["undefined-gpu-oc-key", MutateDefaultJson(root => ((JsonObject)root["ModeGpuOcDefaults"]!)["99"] = new JsonObject { ["CoreMhz"] = 0, ["MemoryMhz"] = 0 })];
     }
 
     [Fact]
@@ -258,15 +334,211 @@ public sealed class AppConfigStoreTests : IDisposable
     }
 
     [Fact]
-    public void Save_NullConfig_ReturnsInvalidArgumentWithoutCreatingFiles()
+    public void Load_WhenCorruptBackupMoveFails_DoesNotReportStaleBackupPath()
     {
-        string configPath = Path.Combine(_tempDir, "null-save", "config.json");
+        string configPath = Path.Combine(_tempDir, "locked", "config.json");
+        string corruptPath = configPath + ".corrupt";
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+
+        File.WriteAllText(corruptPath, "stale-corrupt");
+        File.WriteAllText(configPath, "{ invalid json");
+
+        // Hold an exclusive lock on the existing .corrupt file so File.Move fails.
+        using var lockStream = new FileStream(corruptPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+
         var store = new AppConfigStore(configPath);
+        ConfigLoadResult result = store.Load();
 
-        HardwareResult result = store.Save(null!);
+        Assert.True(result.RecoveredFromCorruption);
+        Assert.Null(result.CorruptBackupPath);
+        AssertConfigEquivalent(AppConfig.CreateDefault(), result.Config);
+    }
 
-        Assert.Equal(HardwareStatus.InvalidArgument, result.Status);
-        Assert.False(File.Exists(configPath));
+    [Fact]
+    public void Load_WhenPartialJsonOmitsGlobalFieldsAndModeEntries_RetainsDefaultsAndBackfillsMissingKeys()
+    {
+        string configPath = Path.Combine(_tempDir, "partial", "config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+
+        AppConfig defaults = AppConfig.CreateDefault();
+        JsonNode? root = JsonNode.Parse(JsonSerializer.Serialize(defaults, TestJsonOptions));
+        Assert.NotNull(root);
+
+        // Replace Global with partial object omitting scalar defaults and most ModeLedRules.
+        root!["Global"] = new JsonObject
+        {
+            ["BatteryChargeLimit80"] = true,
+            ["ModeLedRules"] = new JsonObject
+            {
+                ["Turbo"] = new JsonObject
+                {
+                    ["PresetCode"] = 7,
+                    ["Effect"] = "Breathing",
+                    ["EffectSpeed"] = 4,
+                },
+            },
+        };
+
+        // Leave only Turbo in ModeGpuOcDefaults.
+        root["ModeGpuOcDefaults"] = new JsonObject
+        {
+            ["Turbo"] = new JsonObject
+            {
+                ["CoreMhz"] = 110,
+                ["MemoryMhz"] = 220,
+            },
+        };
+
+        File.WriteAllText(configPath, root.ToJsonString(TestJsonOptions));
+
+        ConfigLoadResult result = new AppConfigStore(configPath).Load();
+        Assert.False(result.RecoveredFromCorruption);
+
+        AppConfig cfg = result.Config;
+        Assert.True(cfg.Global.BatteryChargeLimit80);
+        Assert.Equal(defaults.Global.BootAnimationSound, cfg.Global.BootAnimationSound);
+        Assert.Equal(defaults.Global.KeyboardTimeout30s, cfg.Global.KeyboardTimeout30s);
+        Assert.Equal(defaults.Global.LcdOverdrive, cfg.Global.LcdOverdrive);
+        Assert.Equal(defaults.Global.Auto60HzOnBattery, cfg.Global.Auto60HzOnBattery);
+        Assert.Equal(defaults.Global.ShowModeOsd, cfg.Global.ShowModeOsd);
+        Assert.Equal(defaults.Global.RestoreStockModeLedOnExit, cfg.Global.RestoreStockModeLedOnExit);
+        Assert.Equal((ushort)0x75, cfg.Global.PredatorKeyMakeCode);
+        Assert.Equal((ushort)0x02, cfg.Global.PredatorKeyFlags);
+
+        Assert.Equal(new ModeLedRule(7, ModeLedEffect.Breathing, 4), cfg.Global.ModeLedRules[ThermalMode.Turbo]);
+        foreach (ThermalMode mode in Enum.GetValues<ThermalMode>())
+        {
+            Assert.True(cfg.Global.ModeLedRules.ContainsKey(mode));
+            Assert.True(cfg.ModeGpuOcDefaults.ContainsKey(mode));
+        }
+
+        Assert.Equal(defaults.Global.ModeLedRules[ThermalMode.Eco], cfg.Global.ModeLedRules[ThermalMode.Eco]);
+        Assert.Equal(new GpuClockOffset(110, 220), cfg.ModeGpuOcDefaults[ThermalMode.Turbo]);
+        Assert.Equal(GpuClockOffset.Stock, cfg.ModeGpuOcDefaults[ThermalMode.Balanced]);
+    }
+
+    [Fact]
+    public void Load_AndSave_ClampOutOfRangeNumericValuesSafely()
+    {
+        string configPath = Path.Combine(_tempDir, "clamped", "config.json");
+        AppConfig defaults = AppConfig.CreateDefault();
+
+        var outOfRange = new AppConfig(
+            SchemaVersion: 1,
+            ActiveBaseScenarioId: defaults.ActiveBaseScenarioId,
+            Global: defaults.Global with
+            {
+                ModeLedRules = new Dictionary<ThermalMode, ModeLedRule>
+                {
+                    [ThermalMode.Turbo] = new(200, ModeLedEffect.Cycle, 42),
+                },
+            },
+            ModeGpuOcDefaults: new Dictionary<ThermalMode, GpuClockOffset>
+            {
+                [ThermalMode.Quiet] = new(-999, -999),
+                [ThermalMode.Turbo] = new(999, 999),
+            },
+            Scenarios:
+            [
+                defaults.Scenarios[0] with
+                {
+                    ManualCpuFanPercent = -20,
+                    ManualGpuFanPercent = 150,
+                    CustomFanCurve = new FanCurveConfig(
+                        CpuPoints: [new FanCurvePoint(-15, -5), new FanCurvePoint(150, 140)],
+                        GpuPoints: [new FanCurvePoint(-1, 105)],
+                        HysteresisC: -4,
+                        MinStepPercent: 80,
+                        CpuEmergencyTempC: 40,
+                        GpuEmergencyTempC: 125),
+                    GpuOcOverride = new GpuClockOffset(400, -700),
+                    Lighting = defaults.Scenarios[0].Lighting with
+                    {
+                        StaticZones = new KeyboardZones(
+                            new RgbColor(1, 2, 3),
+                            new RgbColor(1, 2, 3),
+                            new RgbColor(1, 2, 3),
+                            new RgbColor(1, 2, 3),
+                            Brightness: 250),
+                        Pulsar = new PulsarEffectConfig(
+                            PulsarEffect.Wave,
+                            Speed: 0,
+                            Brightness: 200,
+                            Direction: 1,
+                            Color: new RgbColor(4, 5, 6)),
+                        SoftwareBrightness = 180,
+                        SoftwareFpsCap = 0,
+                    },
+                },
+                defaults.Scenarios[1] with
+                {
+                    Lighting = defaults.Scenarios[1].Lighting with
+                    {
+                        Pulsar = defaults.Scenarios[1].Lighting.Pulsar with { Speed = 25 },
+                        SoftwareFpsCap = 240,
+                    },
+                },
+                defaults.Scenarios[2],
+            ]);
+
+        var store = new AppConfigStore(configPath);
+        HardwareResult saveResult = store.Save(outOfRange);
+        Assert.True(saveResult.IsOk, saveResult.Message);
+
+        ConfigLoadResult loaded = store.Load();
+        Assert.False(loaded.RecoveredFromCorruption);
+
+        AppConfig cfg = loaded.Config;
+        Assert.Equal((byte)127, cfg.Global.ModeLedRules[ThermalMode.Turbo].PresetCode);
+        Assert.Equal((byte)9, cfg.Global.ModeLedRules[ThermalMode.Turbo].EffectSpeed);
+        Assert.Equal(5, cfg.Global.ModeLedRules.Count);
+        Assert.Equal(5, cfg.ModeGpuOcDefaults.Count);
+        Assert.Equal(new GpuClockOffset(-200, -500), cfg.ModeGpuOcDefaults[ThermalMode.Quiet]);
+        Assert.Equal(new GpuClockOffset(250, 500), cfg.ModeGpuOcDefaults[ThermalMode.Turbo]);
+
+        ScenarioProfile s0 = cfg.Scenarios[0];
+        Assert.Equal(0, s0.ManualCpuFanPercent);
+        Assert.Equal(100, s0.ManualGpuFanPercent);
+        Assert.Equal(new GpuClockOffset(250, -500), s0.GpuOcOverride);
+        Assert.Equal((byte)100, s0.Lighting.StaticZones.Brightness);
+        Assert.Equal((byte)1, s0.Lighting.Pulsar.Speed);
+        Assert.Equal((byte)100, s0.Lighting.Pulsar.Brightness);
+        Assert.Equal((byte)100, s0.Lighting.SoftwareBrightness);
+        Assert.Equal(1, s0.Lighting.SoftwareFpsCap);
+        Assert.NotNull(s0.CustomFanCurve);
+        Assert.Equal(0, s0.CustomFanCurve!.HysteresisC);
+        Assert.Equal(50, s0.CustomFanCurve.MinStepPercent);
+        Assert.Equal(60, s0.CustomFanCurve.CpuEmergencyTempC);
+        Assert.Equal(105, s0.CustomFanCurve.GpuEmergencyTempC);
+        Assert.Equal([new FanCurvePoint(0, 0), new FanCurvePoint(115, 100)], s0.CustomFanCurve.CpuPoints);
+        Assert.Equal([new FanCurvePoint(0, 100)], s0.CustomFanCurve.GpuPoints);
+
+        ScenarioProfile s1 = cfg.Scenarios[1];
+        Assert.Equal((byte)9, s1.Lighting.Pulsar.Speed);
+        Assert.Equal(60, s1.Lighting.SoftwareFpsCap);
+    }
+
+    [Fact]
+    public void Save_NullOrStructurallyInvalidConfig_ReturnsInvalidArgumentWithoutOverwritingExistingFile()
+    {
+        string configPath = Path.Combine(_tempDir, "invalid-save", "config.json");
+        var store = new AppConfigStore(configPath);
+        AppConfig baseline = AppConfig.CreateDefault();
+        Assert.True(store.Save(baseline).IsOk);
+        byte[] baselineBytes = File.ReadAllBytes(configPath);
+
+        Assert.Equal(HardwareStatus.InvalidArgument, store.Save(null!).Status);
+        Assert.Equal(HardwareStatus.InvalidArgument, store.Save(baseline with { SchemaVersion = 0 }).Status);
+        Assert.Equal(HardwareStatus.InvalidArgument, store.Save(baseline with { Scenarios = [] }).Status);
+        Assert.Equal(HardwareStatus.InvalidArgument, store.Save(baseline with { ActiveBaseScenarioId = "missing" }).Status);
+        Assert.Equal(
+            HardwareStatus.InvalidArgument,
+            store.Save(baseline with { Scenarios = [baseline.Scenarios[0] with { AcMode = (ThermalMode)99 }] }).Status);
+        Assert.Equal(
+            HardwareStatus.InvalidArgument,
+            store.Save(baseline with { Scenarios = [baseline.Scenarios[0], baseline.Scenarios[1] with { Id = baseline.Scenarios[0].Id }] }).Status);
+
+        Assert.Equal(baselineBytes, File.ReadAllBytes(configPath));
     }
 
     [Fact]
@@ -315,6 +587,14 @@ public sealed class AppConfigStoreTests : IDisposable
                 Path.Combine(localAppData, "PredatorHelper", "config.json"),
                 AppConfigStore.DefaultConfigPath);
         }
+    }
+
+    private static string MutateDefaultJson(Action<JsonObject> mutate)
+    {
+        string baseline = JsonSerializer.Serialize(AppConfig.CreateDefault(), TestJsonOptions);
+        JsonObject root = JsonNode.Parse(baseline)!.AsObject();
+        mutate(root);
+        return root.ToJsonString(TestJsonOptions);
     }
 
     private static void AssertConfigEquivalent(AppConfig expected, AppConfig actual)
