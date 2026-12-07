@@ -1,0 +1,876 @@
+using PredatorHelper.Core.Config;
+using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Gpu;
+using PredatorHelper.Core.Hardware.System;
+using PredatorHelper.Core.Hardware.Wmi;
+using PredatorHelper.Core.Services;
+
+namespace PredatorHelper.Tests.Services;
+
+public sealed class ScenarioEngineTests
+{
+    private sealed class FakeAcerGamingWmi : IAcerGamingWmi
+    {
+        public List<ThermalMode> SetThermalModeCalls { get; } = [];
+        public HardwareResult NextSetThermalModeResult { get; set; } = HardwareResult.Ok();
+
+        public HardwareResult<ThermalMode> GetThermalMode() =>
+            HardwareResult<ThermalMode>.Ok(SetThermalModeCalls.Count > 0 ? SetThermalModeCalls[^1] : ThermalMode.Balanced);
+
+        public HardwareResult SetThermalMode(ThermalMode mode)
+        {
+            SetThermalModeCalls.Add(mode);
+            return NextSetThermalModeResult;
+        }
+
+        public HardwareResult<ulong> GetSupportedProfilesRaw() => throw new NotSupportedException();
+        public HardwareResult<FanBehaviorState> GetFanBehavior(FanChannel mask = FanChannel.Both) => throw new NotSupportedException();
+        public HardwareResult SetFanBehavior(FanChannel mask, FanMode cpuMode, FanMode gpuMode) => throw new NotSupportedException();
+        public HardwareResult SetFanSpeed(byte fanIndex, byte percent) => throw new NotSupportedException();
+        public HardwareResult<ulong> GetSupportedSensorsMask() => throw new NotSupportedException();
+        public HardwareResult<ushort> ReadSensorRaw(byte sensorId) => throw new NotSupportedException();
+        public HardwareResult<ThermalSnapshot> ReadThermalSnapshot() => throw new NotSupportedException();
+        public HardwareResult SetKeyboardZoneColors(KeyboardZones zones) => throw new NotSupportedException();
+        public HardwareResult<RgbColor> GetKeyboardZoneColor(byte zoneMask) => throw new NotSupportedException();
+        public HardwareResult SetKeyboardPulsarEffect(PulsarEffectConfig config) => throw new NotSupportedException();
+        public HardwareResult<byte[]> GetKeyboardPulsarEffectRaw() => throw new NotSupportedException();
+        public HardwareResult<byte> GetMiscSettingRaw(byte settingId) => throw new NotSupportedException();
+        public HardwareResult SetMiscSettingRaw(byte settingId, byte value) => throw new NotSupportedException();
+    }
+
+    private sealed class FakeAcerBatteryWmi : IAcerBatteryWmi
+    {
+        public List<bool> ChargeLimitCalls { get; } = [];
+        public HardwareResult NextChargeLimitResult { get; set; } = HardwareResult.Ok();
+
+        public HardwareResult<BatteryHealthState> GetBatteryHealthStatus(byte batteryNo = 1) =>
+            throw new NotSupportedException();
+
+        public HardwareResult SetChargeLimit(bool enabled, byte batteryNo = 1)
+        {
+            ChargeLimitCalls.Add(enabled);
+            return NextChargeLimitResult;
+        }
+
+        public HardwareResult SetCalibrationMode(bool enabled, byte batteryNo = 1) =>
+            throw new NotSupportedException();
+
+        public HardwareResult<WmiMethodOutput> GetBatteryFunctionDataRaw(byte functionMask) =>
+            throw new NotSupportedException();
+    }
+
+    private sealed class FakeNvApiController : INvApiController
+    {
+        public bool IsAvailable { get; set; } = true;
+        public List<GpuClockOffset> SetClockOffsetCalls { get; } = [];
+        public int ResetClockOffsetsCount { get; private set; }
+        public GpuClockOffset CurrentOffset { get; private set; } = GpuClockOffset.Stock;
+        public HardwareResult NextSetResult { get; set; } = HardwareResult.Ok();
+
+        public HardwareResult<GpuTelemetry> ReadTelemetry() => throw new NotSupportedException();
+
+        public HardwareResult<GpuClockOffset> GetClockOffsets() =>
+            IsAvailable
+                ? HardwareResult<GpuClockOffset>.Ok(CurrentOffset)
+                : HardwareResult<GpuClockOffset>.Fail(HardwareStatus.Unavailable, "Unavailable");
+
+        public HardwareResult SetClockOffsets(GpuClockOffset offset)
+        {
+            if (!IsAvailable)
+            {
+                return HardwareResult.Fail(HardwareStatus.Unavailable, "NVAPI unavailable.");
+            }
+
+            SetClockOffsetCalls.Add(offset);
+            if (!NextSetResult.IsOk)
+            {
+                return NextSetResult;
+            }
+
+            CurrentOffset = offset;
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult ResetClockOffsets()
+        {
+            if (!IsAvailable)
+            {
+                return HardwareResult.Fail(HardwareStatus.Unavailable, "NVAPI unavailable.");
+            }
+
+            ResetClockOffsetsCount++;
+            return SetClockOffsets(GpuClockOffset.Stock);
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class FakeDisplayController : IDisplayController
+    {
+        public int? CurrentRefreshRate { get; set; } = 165;
+        public IReadOnlyList<int> SupportedRates { get; set; } = [60, 165];
+        public List<int> SetRefreshRateCalls { get; } = [];
+        public List<BlueLightLevel> SetBlueLightCalls { get; } = [];
+        public int RestoreGammaRampCount { get; private set; }
+        public HardwareResult NextSetRefreshRateResult { get; set; } = HardwareResult.Ok();
+        public HardwareResult NextSetBlueLightResult { get; set; } = HardwareResult.Ok();
+
+        public IReadOnlyList<int> GetSupportedRefreshRates() => SupportedRates;
+
+        public int? GetCurrentRefreshRate() => CurrentRefreshRate;
+
+        public HardwareResult SetRefreshRate(int hz)
+        {
+            SetRefreshRateCalls.Add(hz);
+            if (!NextSetRefreshRateResult.IsOk)
+            {
+                return NextSetRefreshRateResult;
+            }
+
+            CurrentRefreshRate = hz;
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult SetBlueLightLevel(BlueLightLevel level)
+        {
+            SetBlueLightCalls.Add(level);
+            return NextSetBlueLightResult;
+        }
+
+        public HardwareResult RestoreGammaRamp()
+        {
+            RestoreGammaRampCount++;
+            return HardwareResult.Ok();
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class FakeFanCurveEngine : IFanCurveEngine
+    {
+        public List<string> Calls { get; } = [];
+        public FanCurveConfig? LastCustomCurve { get; private set; }
+        public (int Cpu, int Gpu)? LastManualSpeeds { get; private set; }
+        public int OnSystemSuspendingCount { get; private set; }
+        public int OnSystemResumedCount { get; private set; }
+        public FanControlState CurrentState { get; private set; } = new(FanMode.Auto, null, null, false);
+
+        public HardwareResult SetAuto()
+        {
+            Calls.Add("Auto");
+            CurrentState = new(FanMode.Auto, null, null, false);
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult SetMax()
+        {
+            Calls.Add("Max");
+            CurrentState = new(FanMode.Max, null, null, false);
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult SetManual(int cpuPercent, int gpuPercent)
+        {
+            Calls.Add($"Manual({cpuPercent},{gpuPercent})");
+            LastManualSpeeds = (cpuPercent, gpuPercent);
+            CurrentState = new(FanMode.Custom, cpuPercent, gpuPercent, false);
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult SetCustomCurve(FanCurveConfig curve)
+        {
+            Calls.Add("CustomCurve");
+            LastCustomCurve = curve;
+            CurrentState = new(FanMode.Custom, null, null, false);
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult TickOnce() => HardwareResult.Ok();
+
+        public HardwareResult OnSystemSuspending()
+        {
+            Calls.Add("Suspend");
+            OnSystemSuspendingCount++;
+            CurrentState = new(FanMode.Auto, null, null, false);
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult OnSystemResumed()
+        {
+            Calls.Add("Resume");
+            OnSystemResumedCount++;
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult EmergencyRestoreAuto() => SetAuto();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class FakeModeLedDaemon : IModeLedDaemon
+    {
+        public bool IsEnabled { get; set; } = true;
+        public Dictionary<ThermalMode, ModeLedRule> LastRules { get; private set; } = [];
+        public bool LastRestoreStockOnExit { get; private set; }
+        public int UpdateRulesCount { get; private set; }
+        public List<(ThermalMode Mode, bool WaitSettleDelay)> AppliedModes { get; } = [];
+        public HardwareResult NextApplyResult { get; set; } = HardwareResult.Ok();
+
+        public event Action<TimeSpan>? HardwareFlashTriggered;
+
+        public void UpdateRules(IReadOnlyDictionary<ThermalMode, ModeLedRule> rules, bool restoreStockOnExit)
+        {
+            UpdateRulesCount++;
+            LastRules = new Dictionary<ThermalMode, ModeLedRule>(rules);
+            LastRestoreStockOnExit = restoreStockOnExit;
+        }
+
+        public Task<HardwareResult> ApplyForModeAsync(ThermalMode mode, bool waitSettleDelay, CancellationToken ct = default)
+        {
+            if (!IsEnabled)
+            {
+                return Task.FromResult(HardwareResult.Fail(HardwareStatus.Unavailable, "EC unavailable."));
+            }
+
+            AppliedModes.Add((mode, waitSettleDelay));
+            if (NextApplyResult.IsOk)
+            {
+                HardwareFlashTriggered?.Invoke(IModeLedDaemon.DefaultRgbYieldDuration);
+            }
+
+            return Task.FromResult(NextApplyResult);
+        }
+
+        public Task<HardwareResult> PollOnceAsync(CancellationToken ct = default) =>
+            Task.FromResult(HardwareResult.Ok());
+
+        public HardwareResult RestoreStock() => HardwareResult.Ok();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class FakePowerPlanWatcher : IPowerPlanWatcher
+    {
+        public bool IsOnAcPower { get; set; } = true;
+        public event Action<bool>? PowerSourceChanged;
+        public event Action? SystemSuspending;
+        public event Action? SystemResumed;
+
+        public void RaisePowerSourceChanged(bool isOnAcPower)
+        {
+            IsOnAcPower = isOnAcPower;
+            PowerSourceChanged?.Invoke(isOnAcPower);
+        }
+
+        public void RaiseSystemSuspending() => SystemSuspending?.Invoke();
+
+        public void RaiseSystemResumed() => SystemResumed?.Invoke();
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class FakeProcessSnapshotProvider : IProcessSnapshotProvider
+    {
+        public HashSet<string> RunningProcesses { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public IReadOnlySet<string> GetRunningProcessNames() =>
+            new HashSet<string>(RunningProcesses, StringComparer.OrdinalIgnoreCase);
+    }
+
+    private sealed class FakeWindowsKeyFilter : IWindowsKeyFilter
+    {
+        public bool IsLocked { get; private set; }
+        public List<bool> SetLockedCalls { get; } = [];
+
+        public HardwareResult SetLocked(bool locked)
+        {
+            SetLockedCalls.Add(locked);
+            IsLocked = locked;
+            return HardwareResult.Ok();
+        }
+
+        public void Dispose()
+        {
+            IsLocked = false;
+        }
+    }
+
+    private sealed class EngineHarness : IDisposable
+    {
+        public FakeAcerGamingWmi GamingWmi { get; } = new();
+        public FakeAcerBatteryWmi BatteryWmi { get; } = new();
+        public FakeNvApiController NvApi { get; } = new();
+        public FakeDisplayController Display { get; } = new();
+        public FakeFanCurveEngine FanCurve { get; } = new();
+        public FakeModeLedDaemon ModeLed { get; } = new();
+        public FakePowerPlanWatcher PowerWatcher { get; } = new();
+        public FakeProcessSnapshotProvider Processes { get; } = new();
+        public FakeWindowsKeyFilter WinKey { get; } = new();
+        public ScenarioEngine Engine { get; }
+
+        public EngineHarness(bool onAcPower = true, bool includeBatteryWmi = true)
+        {
+            PowerWatcher.IsOnAcPower = onAcPower;
+            Engine = new ScenarioEngine(
+                GamingWmi,
+                NvApi,
+                Display,
+                FanCurve,
+                ModeLed,
+                PowerWatcher,
+                Processes,
+                WinKey,
+                includeBatteryWmi ? BatteryWmi : null);
+        }
+
+        public void Dispose() => Engine.Dispose();
+    }
+
+    private static KeyboardLightingConfig DefaultLighting() =>
+        AppConfig.CreateDefault().Scenarios[0].Lighting;
+
+    [Fact]
+    public async Task EvaluateRunningProcesses_PriorityOrderedMatchWins_AndRestoresBaseScenarioOnExit()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var gameCurve = AppConfig.CreateDefaultFanCurve();
+
+        var scenarioA = new ScenarioProfile(
+            Id: "scenario-a",
+            Name: "Scenario A",
+            AcMode: ThermalMode.Turbo,
+            DcMode: ThermalMode.Performance,
+            FanMode: FanMode.Custom,
+            ManualCpuFanPercent: 80,
+            ManualGpuFanPercent: 80,
+            CustomFanCurve: gameCurve,
+            GpuOcOverride: null,
+            Lighting: DefaultLighting(),
+            RefreshRateOverrideHz: 165,
+            LockWindowsKey: true,
+            LinkedExecutables: ["game.exe"]);
+
+        var scenarioB = new ScenarioProfile(
+            Id: "scenario-b",
+            Name: "Scenario B",
+            AcMode: ThermalMode.Performance,
+            DcMode: ThermalMode.Balanced,
+            FanMode: FanMode.Max,
+            ManualCpuFanPercent: 50,
+            ManualGpuFanPercent: 50,
+            CustomFanCurve: null,
+            GpuOcOverride: null,
+            Lighting: DefaultLighting(),
+            RefreshRateOverrideHz: 60,
+            LockWindowsKey: false,
+            LinkedExecutables: ["browser.exe"]);
+
+        var baseDaily = AppConfig.CreateDefault().Scenarios[0] with
+        {
+            Id = "daily-use",
+            Name = "Daily Use",
+            AcMode = ThermalMode.Balanced,
+            DcMode = ThermalMode.Balanced,
+            FanMode = FanMode.Auto,
+            RefreshRateOverrideHz = null,
+            LockWindowsKey = false,
+            LinkedExecutables = [],
+        };
+
+        var baseQuiet = AppConfig.CreateDefault().Scenarios[2] with
+        {
+            Id = "quiet",
+            Name = "Quiet",
+            AcMode = ThermalMode.Quiet,
+            DcMode = ThermalMode.Eco,
+            FanMode = FanMode.Auto,
+            RefreshRateOverrideHz = null,
+            LockWindowsKey = false,
+            LinkedExecutables = [],
+        };
+
+        var config = AppConfig.CreateDefault() with
+        {
+            ActiveBaseScenarioId = baseDaily.Id,
+            Scenarios = [scenarioA, scenarioB, baseDaily, baseQuiet],
+        };
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+        Assert.Equal("daily-use", harness.Engine.State.ActiveScenarioId);
+        Assert.False(harness.Engine.State.IsAutoMatchedScenario);
+
+        // User chooses Quiet as their base Scenario before launching games.
+        Assert.True((await harness.Engine.SelectBaseScenarioAsync("quiet")).IsOk);
+        Assert.Equal("quiet", harness.Engine.State.ActiveScenarioId);
+        Assert.Equal(ThermalMode.Quiet, harness.Engine.State.ActiveMode);
+
+        // Both game and browser run -> priority-0 Scenario A wins.
+        harness.Processes.RunningProcesses.Add("GAME");
+        harness.Processes.RunningProcesses.Add("browser");
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+
+        Assert.Equal("scenario-a", harness.Engine.State.ActiveScenarioId);
+        Assert.True(harness.Engine.State.IsAutoMatchedScenario);
+        Assert.Equal(ThermalMode.Turbo, harness.Engine.State.ActiveMode);
+        Assert.Equal(GpuClockOffset.PredatorTurbo, harness.Engine.State.AppliedGpuOc);
+        Assert.Equal(GpuClockOffset.PredatorTurbo, harness.NvApi.CurrentOffset);
+        Assert.Equal("CustomCurve", harness.FanCurve.Calls[^1]);
+        Assert.Equal(165, harness.Display.CurrentRefreshRate);
+        Assert.True(harness.WinKey.IsLocked);
+        Assert.Equal(ThermalMode.Turbo, harness.ModeLed.AppliedModes[^1].Mode);
+        Assert.False(harness.ModeLed.AppliedModes[^1].WaitSettleDelay);
+
+        // Poll again while unchanged -> must not re-apply WMI or NVAPI unnecessarily.
+        int wmiCallsBeforeNoopPoll = harness.GamingWmi.SetThermalModeCalls.Count;
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal(wmiCallsBeforeNoopPoll, harness.GamingWmi.SetThermalModeCalls.Count);
+
+        // game.exe exits while browser.exe keeps running -> switches to Scenario B.
+        harness.Processes.RunningProcesses.Remove("GAME");
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+
+        Assert.Equal("scenario-b", harness.Engine.State.ActiveScenarioId);
+        Assert.True(harness.Engine.State.IsAutoMatchedScenario);
+        Assert.Equal(ThermalMode.Performance, harness.Engine.State.ActiveMode);
+        Assert.Equal(GpuClockOffset.Stock, harness.Engine.State.AppliedGpuOc);
+        Assert.Equal(GpuClockOffset.Stock, harness.NvApi.CurrentOffset);
+        Assert.Equal("Max", harness.FanCurve.Calls[^1]);
+        Assert.Equal(60, harness.Display.CurrentRefreshRate);
+        Assert.False(harness.WinKey.IsLocked);
+
+        // browser.exe exits -> restores the last manually selected base Scenario ("quiet").
+        harness.Processes.RunningProcesses.Remove("browser");
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+
+        Assert.Equal("quiet", harness.Engine.State.ActiveScenarioId);
+        Assert.False(harness.Engine.State.IsAutoMatchedScenario);
+        Assert.Equal(ThermalMode.Quiet, harness.Engine.State.ActiveMode);
+        Assert.Equal(GpuClockOffset.Stock, harness.Engine.State.AppliedGpuOc);
+        Assert.Equal("Auto", harness.FanCurve.Calls[^1]);
+        Assert.Equal(165, harness.Display.CurrentRefreshRate);
+        Assert.False(harness.WinKey.IsLocked);
+    }
+
+    [Fact]
+    public async Task HandlePowerSourceChanged_ToBattery_BlocksTurbo_ResetsGpuOc_AndAppliesAuto60Hz()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        harness.Display.CurrentRefreshRate = 165;
+
+        var gaming = AppConfig.CreateDefault().Scenarios[1] with
+        {
+            AcMode = ThermalMode.Turbo,
+            DcMode = ThermalMode.Performance,
+            RefreshRateOverrideHz = 165,
+            LockWindowsKey = true,
+        };
+
+        var config = AppConfig.CreateDefault() with
+        {
+            ActiveBaseScenarioId = gaming.Id,
+            Global = AppConfig.CreateDefault().Global with { Auto60HzOnBattery = true },
+            Scenarios = [gaming],
+        };
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+        Assert.Equal(ThermalMode.Turbo, harness.Engine.State.ActiveMode);
+        Assert.Equal(GpuClockOffset.PredatorTurbo, harness.Engine.State.AppliedGpuOc);
+        Assert.Equal(165, harness.Display.CurrentRefreshRate);
+
+        var stateEvents = new List<ActiveRuntimeState>();
+        var notifications = new List<(ThermalMode Mode, string Scenario)>();
+        harness.Engine.StateChanged += s => stateEvents.Add(s);
+        harness.Engine.ModeNotificationRequested += (m, s) => notifications.Add((m, s));
+
+        // Switch to battery (DC).
+        Assert.True((await harness.Engine.HandlePowerSourceChangedAsync(false)).IsOk);
+
+        Assert.False(harness.Engine.State.IsOnAcPower);
+        Assert.Equal(ThermalMode.Performance, harness.Engine.State.ActiveMode);
+        Assert.NotEqual(ThermalMode.Turbo, harness.GamingWmi.SetThermalModeCalls[^1]);
+        Assert.Equal(ThermalMode.Performance, harness.GamingWmi.SetThermalModeCalls[^1]);
+        Assert.Equal(GpuClockOffset.Stock, harness.Engine.State.AppliedGpuOc);
+        Assert.Equal(GpuClockOffset.Stock, harness.NvApi.CurrentOffset);
+        Assert.True(harness.NvApi.ResetClockOffsetsCount >= 1);
+        Assert.Equal(60, harness.Display.CurrentRefreshRate);
+        Assert.Equal(ThermalMode.Performance, harness.ModeLed.AppliedModes[^1].Mode);
+        Assert.Single(stateEvents);
+        Assert.Single(notifications);
+        Assert.Equal((ThermalMode.Performance, gaming.Name), notifications[0]);
+
+        // Switching back to AC restores AC Turbo, +100/+200 OC, and 165 Hz.
+        Assert.True((await harness.Engine.HandlePowerSourceChangedAsync(true)).IsOk);
+        Assert.True(harness.Engine.State.IsOnAcPower);
+        Assert.Equal(ThermalMode.Turbo, harness.Engine.State.ActiveMode);
+        Assert.Equal(GpuClockOffset.PredatorTurbo, harness.Engine.State.AppliedGpuOc);
+        Assert.Equal(165, harness.Display.CurrentRefreshRate);
+    }
+
+    [Fact]
+    public async Task HandlePowerSourceChanged_ToBattery_ClampsMisconfiguredDcTurboAndOcOverrideToStock()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+
+        var misconfigured = AppConfig.CreateDefault().Scenarios[1] with
+        {
+            AcMode = ThermalMode.Turbo,
+            DcMode = ThermalMode.Turbo,
+            GpuOcOverride = new GpuClockOffset(125, 250),
+            RefreshRateOverrideHz = 165,
+        };
+
+        var config = AppConfig.CreateDefault() with
+        {
+            ActiveBaseScenarioId = misconfigured.Id,
+            Global = AppConfig.CreateDefault().Global with { Auto60HzOnBattery = false },
+            Scenarios = [misconfigured],
+        };
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+        Assert.Equal(new GpuClockOffset(125, 250), harness.Engine.State.AppliedGpuOc);
+
+        int refreshCallsBeforeDc = harness.Display.SetRefreshRateCalls.Count;
+        Assert.True((await harness.Engine.HandlePowerSourceChangedAsync(false)).IsOk);
+
+        // Never applies Turbo on battery even if DcMode was edited to Turbo; OC is always clamped to 0/0.
+        Assert.NotEqual(ThermalMode.Turbo, harness.Engine.State.ActiveMode);
+        Assert.Equal(ThermalMode.Performance, harness.Engine.State.ActiveMode);
+        Assert.Equal(GpuClockOffset.Stock, harness.Engine.State.AppliedGpuOc);
+        Assert.Equal(GpuClockOffset.Stock, harness.NvApi.CurrentOffset);
+        // Auto60HzOnBattery is false, so 60 Hz was not forced; scenario's 165 Hz stays respected.
+        Assert.DoesNotContain(60, harness.Display.SetRefreshRateCalls.Skip(refreshCallsBeforeDc));
+    }
+
+    [Fact]
+    public async Task ApplyManualThermalModeOverride_RejectsTurboOnBattery_AndPreservesScenarioWinLockAndRefresh()
+    {
+        // 1. On battery -> Turbo must be rejected without mutating hardware or state.
+        using (var batteryHarness = new EngineHarness(onAcPower: false))
+        {
+            AppConfig config = AppConfig.CreateDefault();
+            Assert.True((await batteryHarness.Engine.ApplyConfigAsync(config)).IsOk);
+
+            int wmiCallsBefore = batteryHarness.GamingWmi.SetThermalModeCalls.Count;
+            int nvapiCallsBefore = batteryHarness.NvApi.SetClockOffsetCalls.Count;
+            int modeLedCallsBefore = batteryHarness.ModeLed.AppliedModes.Count;
+
+            HardwareResult turboAttempt = await batteryHarness.Engine.ApplyManualThermalModeOverrideAsync(ThermalMode.Turbo);
+            Assert.Equal(HardwareStatus.RejectedByFirmware, turboAttempt.Status);
+            Assert.Null(batteryHarness.Engine.State.ManualModeOverride);
+            Assert.Equal(ThermalMode.Balanced, batteryHarness.Engine.State.ActiveMode);
+            Assert.Equal(wmiCallsBefore, batteryHarness.GamingWmi.SetThermalModeCalls.Count);
+            Assert.Equal(nvapiCallsBefore, batteryHarness.NvApi.SetClockOffsetCalls.Count);
+            Assert.Equal(modeLedCallsBefore, batteryHarness.ModeLed.AppliedModes.Count);
+        }
+
+        // 2. On AC -> Balanced -> Performance updates mode, GPU OC, ModeLedDaemon while keeping WinLock & Refresh untouched.
+        using (var acHarness = new EngineHarness(onAcPower: true))
+        {
+            var scenario = AppConfig.CreateDefault().Scenarios[0] with
+            {
+                AcMode = ThermalMode.Balanced,
+                RefreshRateOverrideHz = 165,
+                LockWindowsKey = true,
+            };
+
+            var defaults = AppConfig.CreateDefaultModeGpuOcDefaults();
+            defaults[ThermalMode.Performance] = new GpuClockOffset(75, 150);
+
+            var config = AppConfig.CreateDefault() with
+            {
+                ActiveBaseScenarioId = scenario.Id,
+                ModeGpuOcDefaults = defaults,
+                Scenarios = [scenario],
+            };
+
+            Assert.True((await acHarness.Engine.ApplyConfigAsync(config)).IsOk);
+            Assert.True(acHarness.WinKey.IsLocked);
+            Assert.Equal(165, acHarness.Display.CurrentRefreshRate);
+
+            int winLockCallsBefore = acHarness.WinKey.SetLockedCalls.Count;
+            int refreshCallsBefore = acHarness.Display.SetRefreshRateCalls.Count;
+            int fanCallsBefore = acHarness.FanCurve.Calls.Count;
+
+            var notifications = new List<(ThermalMode Mode, string ScenarioName)>();
+            acHarness.Engine.ModeNotificationRequested += (m, s) => notifications.Add((m, s));
+
+            Assert.True((await acHarness.Engine.ApplyManualThermalModeOverrideAsync(ThermalMode.Performance)).IsOk);
+
+            Assert.Equal(ThermalMode.Performance, acHarness.Engine.State.ActiveMode);
+            Assert.Equal(ThermalMode.Performance, acHarness.Engine.State.ManualModeOverride);
+            Assert.Equal(ThermalMode.Performance, acHarness.GamingWmi.SetThermalModeCalls[^1]);
+            Assert.Equal(new GpuClockOffset(75, 150), acHarness.Engine.State.AppliedGpuOc);
+            Assert.Equal(new GpuClockOffset(75, 150), acHarness.NvApi.CurrentOffset);
+            Assert.Equal(ThermalMode.Performance, acHarness.ModeLed.AppliedModes[^1].Mode);
+
+            // WinLock, refresh rate, and fans must remain intact and untouched.
+            Assert.True(acHarness.WinKey.IsLocked);
+            Assert.Equal(165, acHarness.Display.CurrentRefreshRate);
+            Assert.Equal(winLockCallsBefore, acHarness.WinKey.SetLockedCalls.Count);
+            Assert.Equal(refreshCallsBefore, acHarness.Display.SetRefreshRateCalls.Count);
+            Assert.Equal(fanCallsBefore, acHarness.FanCurve.Calls.Count);
+            Assert.Single(notifications, (ThermalMode.Performance, scenario.Name));
+
+            // ClearManualModeOverrideAsync restores Balanced and Stock GPU OC.
+            Assert.True((await acHarness.Engine.ClearManualModeOverrideAsync()).IsOk);
+            Assert.Null(acHarness.Engine.State.ManualModeOverride);
+            Assert.Equal(ThermalMode.Balanced, acHarness.Engine.State.ActiveMode);
+            Assert.Equal(GpuClockOffset.Stock, acHarness.Engine.State.AppliedGpuOc);
+        }
+    }
+
+    [Fact]
+    public async Task HandleSystemSuspending_DelegatesToFanCurveEngineAutoRestore()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var config = AppConfig.CreateDefault() with
+        {
+            Global = AppConfig.CreateDefault().Global with { BlueLight = BlueLightLevel.Medium },
+        };
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+
+        HardwareResult suspendResult = harness.Engine.HandleSystemSuspending();
+        Assert.True(suspendResult.IsOk);
+        Assert.Equal(1, harness.FanCurve.OnSystemSuspendingCount);
+        Assert.Equal(1, harness.Display.RestoreGammaRampCount);
+
+        // Simulate AC unplugged while asleep, then resume.
+        harness.PowerWatcher.IsOnAcPower = false;
+        HardwareResult resumeResult = await harness.Engine.HandleSystemResumedAsync();
+        Assert.True(resumeResult.IsOk);
+        Assert.False(harness.Engine.State.IsOnAcPower);
+        Assert.Equal(60, harness.Display.CurrentRefreshRate);
+        Assert.Equal(BlueLightLevel.Medium, harness.Display.SetBlueLightCalls[^1]);
+    }
+
+    [Fact]
+    public async Task ApplyConfigAndGracefulFallback_AppliesGlobalToggles_AndIgnoresUnavailableOptionalBackends()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        harness.NvApi.IsAvailable = false;
+        harness.ModeLed.IsEnabled = false;
+
+        var config = AppConfig.CreateDefault() with
+        {
+            Global = AppConfig.CreateDefault().Global with
+            {
+                BatteryChargeLimit80 = true,
+                BlueLight = BlueLightLevel.High,
+                RestoreStockModeLedOnExit = false,
+                ShowModeOsd = false,
+            },
+        };
+
+        HardwareResult result = await harness.Engine.ApplyConfigAsync(config);
+        Assert.True(result.IsOk);
+        Assert.Equal([true], harness.BatteryWmi.ChargeLimitCalls);
+        Assert.Equal([BlueLightLevel.High], harness.Display.SetBlueLightCalls);
+        Assert.Equal(1, harness.ModeLed.UpdateRulesCount);
+        Assert.False(harness.ModeLed.LastRestoreStockOnExit);
+        Assert.Equal(GpuClockOffset.Stock, harness.Engine.State.AppliedGpuOc);
+
+        var notifications = new List<(ThermalMode, string)>();
+        harness.Engine.ModeNotificationRequested += (m, s) => notifications.Add((m, s));
+
+        // ShowModeOsd = false suppresses OSD notifications on mode overrides.
+        Assert.True((await harness.Engine.ApplyManualThermalModeOverrideAsync(ThermalMode.Turbo)).IsOk);
+        Assert.Empty(notifications);
+        Assert.Equal(GpuClockOffset.Stock, harness.Engine.State.AppliedGpuOc);
+    }
+
+    [Fact]
+    public async Task PowerPlanWatcherEvents_DriveScenarioEngine_AndUnsubscribeOnDispose()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var gaming = AppConfig.CreateDefault().Scenarios[1];
+        var config = AppConfig.CreateDefault() with
+        {
+            ActiveBaseScenarioId = gaming.Id,
+            Scenarios = [gaming],
+        };
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+        Assert.Equal(ThermalMode.Turbo, harness.Engine.State.ActiveMode);
+
+        harness.PowerWatcher.RaisePowerSourceChanged(false);
+        Assert.False(harness.Engine.State.IsOnAcPower);
+        Assert.Equal(ThermalMode.Performance, harness.Engine.State.ActiveMode);
+
+        harness.PowerWatcher.RaiseSystemSuspending();
+        Assert.Equal(1, harness.FanCurve.OnSystemSuspendingCount);
+
+        harness.PowerWatcher.IsOnAcPower = true;
+        harness.PowerWatcher.RaiseSystemResumed();
+        Assert.True(harness.Engine.State.IsOnAcPower);
+        Assert.Equal(ThermalMode.Turbo, harness.Engine.State.ActiveMode);
+
+        harness.Engine.Dispose();
+
+        // After Dispose(), watcher events must no longer invoke ScenarioEngine.
+        int fanSuspendsBefore = harness.FanCurve.OnSystemSuspendingCount;
+        harness.PowerWatcher.RaiseSystemSuspending();
+        Assert.Equal(fanSuspendsBefore, harness.FanCurve.OnSystemSuspendingCount);
+    }
+
+    [Fact]
+    public void WindowsProcessSnapshotProvider_NormalizesExecutableNames_AndIncludesCurrentProcess()
+    {
+        Assert.Equal("cyberpunk2077", WindowsProcessSnapshotProvider.NormalizeExecutableName("cyberpunk2077.exe"));
+        Assert.Equal("Cyberpunk2077", WindowsProcessSnapshotProvider.NormalizeExecutableName("  \"C:\\Games\\CP2077\\Cyberpunk2077.EXE\"  "));
+        Assert.Equal("my.app", WindowsProcessSnapshotProvider.NormalizeExecutableName("my.app.exe"));
+        Assert.Equal("my.app", WindowsProcessSnapshotProvider.NormalizeExecutableName("my.app"));
+        Assert.Equal(string.Empty, WindowsProcessSnapshotProvider.NormalizeExecutableName("   "));
+
+        var provider = new WindowsProcessSnapshotProvider();
+        IReadOnlySet<string> running = provider.GetRunningProcessNames();
+        string currentProcess = Environment.ProcessPath is string path
+            ? Path.GetFileNameWithoutExtension(path)
+            : System.Diagnostics.Process.GetCurrentProcess().ProcessName;
+
+        Assert.NotEmpty(running);
+        Assert.Contains(currentProcess, running);
+        Assert.Contains(currentProcess.ToUpperInvariant(), running);
+        Assert.DoesNotContain(running, static name => name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void WindowsPowerPlanWatcher_HandlesPowerBroadcastMessages_AndLifecycleSafely()
+    {
+        bool? simulatedAc = true;
+        using var watcher = new WindowsPowerPlanWatcher(() => simulatedAc);
+        Assert.True(watcher.IsOnAcPower);
+
+        var powerEvents = new List<bool>();
+        int suspendCount = 0;
+        int resumeCount = 0;
+        bool? acSeenDuringResume = null;
+
+        watcher.PowerSourceChanged += ac => powerEvents.Add(ac);
+        watcher.SystemSuspending += () => suspendCount++;
+        watcher.SystemResumed += () =>
+        {
+            resumeCount++;
+            acSeenDuringResume = watcher.IsOnAcPower;
+        };
+
+        // Unchanged AC status must not emit PowerSourceChanged.
+        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmPowerStatusChange));
+        Assert.Empty(powerEvents);
+
+        // AC -> DC transition emits PowerSourceChanged(false).
+        simulatedAc = false;
+        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmPowerStatusChange));
+        Assert.False(watcher.IsOnAcPower);
+        Assert.Equal([false], powerEvents);
+
+        // Suspend emits SystemSuspending.
+        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmSuspend));
+        Assert.Equal(1, suspendCount);
+
+        // Resume updates IsOnAcPower BEFORE firing SystemResumed and notifies power change if changed while asleep.
+        simulatedAc = true;
+        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmResumeAutomatic));
+        Assert.Equal(1, resumeCount);
+        Assert.True(acSeenDuringResume);
+        Assert.Equal([false, true], powerEvents);
+
+        // Unknown wParam is ignored.
+        Assert.False(watcher.ProcessPowerBroadcastMessage(0x9999));
+
+        // Start/Dispose lifecycle on real HWND_MESSAGE window must succeed cleanly without hanging.
+        HardwareResult startRes = watcher.Start();
+        Assert.True(
+            startRes.IsOk || startRes.Status is HardwareStatus.Unavailable or HardwareStatus.AccessDenied,
+            $"Unexpected start result: {startRes.Status} - {startRes.Message}");
+        if (startRes.IsOk)
+        {
+            Assert.True(watcher.Start().IsOk);
+        }
+
+        watcher.Dispose();
+        watcher.Dispose();
+        Assert.Throws<ObjectDisposedException>(() => _ = watcher.Start());
+    }
+
+    [Fact]
+    public async Task SelectBaseScenario_WhileAutoMatched_DefersSwitchUntilGameExits_AndRejectsInvalidIds()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var defaults = AppConfig.CreateDefault();
+        var gaming = defaults.Scenarios[1] with { LinkedExecutables = ["game.exe"] };
+        var config = defaults with { Scenarios = [defaults.Scenarios[0], gaming, defaults.Scenarios[2]] };
+
+        Assert.Equal(HardwareStatus.Unavailable, (await harness.Engine.SelectBaseScenarioAsync("quiet")).Status);
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+
+        Assert.Equal(HardwareStatus.InvalidArgument, (await harness.Engine.SelectBaseScenarioAsync("")).Status);
+        Assert.Equal(HardwareStatus.InvalidArgument, (await harness.Engine.SelectBaseScenarioAsync("missing")).Status);
+
+        harness.Processes.RunningProcesses.Add("game.exe");
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal("gaming", harness.Engine.State.ActiveScenarioId);
+        Assert.True(harness.Engine.State.IsAutoMatchedScenario);
+
+        // Apply temporary manual mode override while game is running.
+        Assert.True((await harness.Engine.ApplyManualThermalModeOverrideAsync(ThermalMode.Performance)).IsOk);
+        Assert.Equal(ThermalMode.Performance, harness.Engine.State.ManualModeOverride);
+
+        // Unchanged process poll while alt-tabbed preserves both auto-matched scenario and manual override.
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal("gaming", harness.Engine.State.ActiveScenarioId);
+        Assert.Equal(ThermalMode.Performance, harness.Engine.State.ManualModeOverride);
+
+        // Selecting base scenario while auto-matched records choice without interrupting game.
+        Assert.True((await harness.Engine.SelectBaseScenarioAsync("quiet")).IsOk);
+        Assert.Equal("gaming", harness.Engine.State.ActiveScenarioId);
+        Assert.True(harness.Engine.State.IsAutoMatchedScenario);
+
+        // Game exits -> switches to newly chosen base scenario ("quiet") and clears manual override.
+        harness.Processes.RunningProcesses.Remove("game.exe");
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal("quiet", harness.Engine.State.ActiveScenarioId);
+        Assert.False(harness.Engine.State.IsAutoMatchedScenario);
+        Assert.Null(harness.Engine.State.ManualModeOverride);
+        Assert.Equal(ThermalMode.Quiet, harness.Engine.State.ActiveMode);
+    }
+
+    [Fact]
+    public async Task Scenario_WithManualFanSpeeds_AndWmiOverrideFailure_HandlesBothCleanly()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var manualFanScenario = AppConfig.CreateDefault().Scenarios[0] with
+        {
+            FanMode = FanMode.Custom,
+            CustomFanCurve = null,
+            ManualCpuFanPercent = 65,
+            ManualGpuFanPercent = 70,
+        };
+
+        var config = AppConfig.CreateDefault() with
+        {
+            ActiveBaseScenarioId = manualFanScenario.Id,
+            Scenarios = [manualFanScenario],
+        };
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+        Assert.Equal((65, 70), harness.FanCurve.LastManualSpeeds);
+        Assert.Equal("Manual(65,70)", harness.FanCurve.Calls[^1]);
+
+        harness.GamingWmi.NextSetThermalModeResult = HardwareResult.Fail(HardwareStatus.RejectedByFirmware, "Firmware busy");
+        HardwareResult failOverride = await harness.Engine.ApplyManualThermalModeOverrideAsync(ThermalMode.Performance);
+        Assert.Equal(HardwareStatus.RejectedByFirmware, failOverride.Status);
+        Assert.Null(harness.Engine.State.ManualModeOverride);
+        Assert.Equal(ThermalMode.Balanced, harness.Engine.State.ActiveMode);
+    }
+}
