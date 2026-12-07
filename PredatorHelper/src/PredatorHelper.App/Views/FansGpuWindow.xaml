@@ -1,0 +1,164 @@
+<Window x:Class="PredatorHelper.App.Views.FansGpuWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:infra="clr-namespace:PredatorHelper.App.Infrastructure"
+        Title="PredatorHelper — Fans &amp; GPU Overclock"
+        Width="860"
+        Height="660"
+        MinWidth="760"
+        MinHeight="560"
+        Background="{StaticResource BgBaseBrush}"
+        WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <infra:BoolToVisibilityConverter x:Key="BoolToVis" />
+    </Window.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="16">
+        <StackPanel>
+            <!-- Safety Banner -->
+            <Border Background="#26F59E0B"
+                    BorderBrush="{StaticResource AccentAmberBrush}"
+                    BorderThickness="1"
+                    CornerRadius="8"
+                    Padding="10,8"
+                    Margin="0,0,0,12">
+                <TextBlock Text="{Binding SafetyBannerText}" Foreground="{StaticResource AccentAmberBrush}" FontWeight="SemiBold" TextWrapping="Wrap" />
+            </Border>
+
+            <!-- Fan Behavior & Manual Sliders -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="Reset Default Curves" Command="{Binding ResetCurvesDefaultCommand}" Margin="0,0,8,0" />
+                            <Button Content="Save &amp; Apply Fans" Command="{Binding SaveFansCommand}" Style="{StaticResource AccentButtonStyle}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <ToggleButton Content="Auto" Style="{StaticResource SegmentedToggleStyle}" IsChecked="{Binding IsAutoMode}" Margin="0,0,6,0" />
+                            <ToggleButton Content="Max" Style="{StaticResource SegmentedToggleStyle}" IsChecked="{Binding IsMaxMode}" Margin="0,0,6,0" />
+                            <ToggleButton Content="Custom Curve" Style="{StaticResource SegmentedToggleStyle}" IsChecked="{Binding IsCustomMode}" />
+                        </StackPanel>
+                    </DockPanel>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="16" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="16" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding ManualCpuPercent, StringFormat={}{0}%}" FontWeight="SemiBold" />
+                                <TextBlock Text="Manual CPU Duty" Foreground="{StaticResource TextMutedBrush}" />
+                            </DockPanel>
+                            <Slider Minimum="0" Maximum="100" Value="{Binding ManualCpuPercent}" TickFrequency="5" IsSnapToTickEnabled="True" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding ManualGpuPercent, StringFormat={}{0}%}" FontWeight="SemiBold" />
+                                <TextBlock Text="Manual GPU Duty" Foreground="{StaticResource TextMutedBrush}" />
+                            </DockPanel>
+                            <Slider Minimum="0" Maximum="100" Value="{Binding ManualGpuPercent}" TickFrequency="5" IsSnapToTickEnabled="True" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="4">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding HysteresisC, StringFormat={}{0} °C}" FontWeight="SemiBold" />
+                                <TextBlock Text="Curve Hysteresis" Foreground="{StaticResource TextMutedBrush}" />
+                            </DockPanel>
+                            <Slider Minimum="0" Maximum="10" Value="{Binding HysteresisC}" TickFrequency="1" IsSnapToTickEnabled="True" />
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Draggable CPU / GPU Fan Curve Canvases -->
+            <Grid Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="12" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Content="+ Pt" Command="{Binding AddCpuPointCommand}" IsEnabled="{Binding CanAddCpuPoint}" Padding="8,2" Margin="0,0,4,0" />
+                                <Button Content="- Pt" Command="{Binding RemoveCpuPointCommand}" IsEnabled="{Binding CanRemoveCpuPoint}" Padding="8,2" />
+                            </StackPanel>
+                            <TextBlock Text="CPU Fan Curve (Drag Points)" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <Border Background="{StaticResource BgBaseBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8">
+                            <Canvas x:Name="CpuCurveCanvas" Height="210" Background="Transparent" SizeChanged="OnCanvasSizeChanged" />
+                        </Border>
+                        <TextBlock Text="{Binding LiveCpuTempC, StringFormat=Live CPU Temp: {0} °C}" Foreground="{StaticResource AccentCyanBrush}" FontSize="11" Margin="0,6,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,6">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Content="+ Pt" Command="{Binding AddGpuPointCommand}" IsEnabled="{Binding CanAddGpuPoint}" Padding="8,2" Margin="0,0,4,0" />
+                                <Button Content="- Pt" Command="{Binding RemoveGpuPointCommand}" IsEnabled="{Binding CanRemoveGpuPoint}" Padding="8,2" />
+                            </StackPanel>
+                            <TextBlock Text="GPU Fan Curve (Drag Points)" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <Border Background="{StaticResource BgBaseBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8">
+                            <Canvas x:Name="GpuCurveCanvas" Height="210" Background="Transparent" SizeChanged="OnCanvasSizeChanged" />
+                        </Border>
+                        <TextBlock Text="{Binding LiveGpuTempC, StringFormat=Live GPU Temp: {0} °C}" Foreground="{StaticResource AccentCyanBrush}" FontSize="11" Margin="0,6,0,0" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Per-Mode GPU Overclocking -->
+            <Border Style="{StaticResource CardBorderStyle}">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,10">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Content="Predator Turbo (+100 / +200)" Command="{Binding ApplyPredatorTurboPresetCommand}" Margin="0,0,8,0" />
+                            <Button Content="Reset Stock (0 / 0)" Command="{Binding ResetOcStockCommand}" Margin="0,0,8,0" />
+                            <Button Content="Apply &amp; Save OC" Command="{Binding SaveGpuOcCommand}" Style="{StaticResource AccentButtonStyle}" IsEnabled="{Binding NvApiAvailable}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="GPU OC Target Mode:" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <ComboBox ItemsSource="{Binding OcEditableModes}" SelectedItem="{Binding SelectedOcMode}" Width="140" Height="26" />
+                        </StackPanel>
+                    </DockPanel>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="20" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding OcCoreOffsetMhz, StringFormat={}{0:+#;-#;0} MHz}" FontWeight="SemiBold" />
+                                <TextBlock Text="Core Clock Offset (-200..+250 MHz)" Foreground="{StaticResource TextMutedBrush}" />
+                            </DockPanel>
+                            <Slider Minimum="-200" Maximum="250" Value="{Binding OcCoreOffsetMhz}" TickFrequency="10" IsSnapToTickEnabled="True" IsEnabled="{Binding NvApiAvailable}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding OcMemoryOffsetMhz, StringFormat={}{0:+#;-#;0} MHz}" FontWeight="SemiBold" />
+                                <TextBlock Text="Memory Clock Offset (-500..+500 MHz)" Foreground="{StaticResource TextMutedBrush}" />
+                            </DockPanel>
+                            <Slider Minimum="-500" Maximum="500" Value="{Binding OcMemoryOffsetMhz}" TickFrequency="25" IsSnapToTickEnabled="True" IsEnabled="{Binding NvApiAvailable}" />
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <TextBlock Text="{Binding StatusMessage}" Foreground="{StaticResource TextMutedBrush}" FontSize="11" />
+        </StackPanel>
+    </ScrollViewer>
+</Window>
