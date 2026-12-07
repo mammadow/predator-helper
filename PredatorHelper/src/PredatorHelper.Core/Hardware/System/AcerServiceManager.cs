@@ -312,6 +312,13 @@ public sealed class AcerServiceManager
         foreach (string serviceName in AcerBloatwareServices)
         {
             ServiceEntryStatus status = _backend.QueryService(serviceName, ServiceGroup.AcerBloatware);
+            if (string.Equals(status.State, "AccessDenied", StringComparison.OrdinalIgnoreCase))
+            {
+                return HardwareResult.Fail(
+                    HardwareStatus.AccessDenied,
+                    $"Access denied querying service '{serviceName}' before creating backup.");
+            }
+
             if (status.Exists && IsConfigurableStartType(status.StartType))
             {
                 serviceStartTypes[serviceName] = status.StartType.Trim().ToLowerInvariant();

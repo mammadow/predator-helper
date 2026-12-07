@@ -95,7 +95,7 @@ public sealed class SystemManagementWmiTransport : IWmiTransport
             var scope = new ManagementScope(_scopePath);
             scope.Connect();
 
-            var query = new WqlEventQuery(className);
+            var query = new WqlEventQuery { EventClassName = className };
             watcher = new ManagementEventWatcher(scope, query);
             watcher.EventArrived += (_, args) =>
             {
@@ -127,19 +127,27 @@ public sealed class SystemManagementWmiTransport : IWmiTransport
     {
         using ManagementObjectCollection instances = managementClass.GetInstances();
         ManagementObject? first = null;
-        foreach (ManagementBaseObject item in instances)
+        try
         {
-            if (first is null && item is ManagementObject mo)
+            foreach (ManagementBaseObject item in instances)
             {
-                first = mo;
+                if (first is null && item is ManagementObject mo)
+                {
+                    first = mo;
+                }
+                else
+                {
+                    item.Dispose();
+                }
             }
-            else
-            {
-                item.Dispose();
-            }
-        }
 
-        return first;
+            return first;
+        }
+        catch
+        {
+            first?.Dispose();
+            throw;
+        }
     }
 
     private static bool TryAssignInputs(
@@ -183,22 +191,38 @@ public sealed class SystemManagementWmiTransport : IWmiTransport
                 continue;
             }
 
-            if (prop.Value is byte[] bytes)
-            {
-                detail = bytes;
-                return true;
-            }
+            return TryConvertEventDetailValue(prop.Value, out detail);
+        }
 
-            if (prop.Value is Array array)
+        return false;
+    }
+
+    internal static bool TryConvertEventDetailValue(object? rawValue, out byte[] detail)
+    {
+        detail = [];
+        if (rawValue is byte[] bytes)
+        {
+            detail = bytes;
+            return true;
+        }
+
+        if (rawValue is Array array && array.Rank == 1)
+        {
+            try
             {
+                int lower = array.GetLowerBound(0);
                 var buffer = new byte[array.Length];
                 for (int i = 0; i < array.Length; i++)
                 {
-                    buffer[i] = Convert.ToByte(array.GetValue(i), CultureInfo.InvariantCulture);
+                    buffer[i] = Convert.ToByte(array.GetValue(lower + i), CultureInfo.InvariantCulture);
                 }
 
                 detail = buffer;
                 return true;
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidCastException or OverflowException or ArgumentException)
+            {
+                return false;
             }
         }
 

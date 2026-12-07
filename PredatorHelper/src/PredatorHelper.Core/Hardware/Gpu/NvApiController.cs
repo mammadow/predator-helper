@@ -40,7 +40,7 @@ public sealed unsafe class NvApiController : INvApiController
     private const uint FnEnumPhysicalGpus = 0xE5AC921Fu;
     private const uint FnGpuGetFullName = 0xCEEE8E9Fu;
     private const uint FnGpuGetThermalSettings = 0xE3640A56u;
-    private const uint FnGpuGetDynamicPstatesInfoEx = 0x189A1FDFu;
+    internal const uint FnGpuGetDynamicPstatesInfoEx = 0x60DED2EDu;
     private const uint FnGpuGetAllClockFrequencies = 0xDCB616C3u;
     private const uint FnGpuGetPstates20 = 0x6FF81213u;
     private const uint FnGpuSetPstates20 = 0x0F4DAE6Bu;
@@ -390,14 +390,14 @@ public sealed unsafe class NvApiController : INvApiController
         }
 
         NvGpuDynamicPstatesInfoEx pstates = default;
-        pstates.Version = BuildVersion(1u, sizeof(NvGpuDynamicPstatesInfoEx));
+        pstates.Version = DynamicPstatesInfoExVersion;
 
         if (_fnGpuGetDynamicPstatesInfoEx(_gpuHandle, &pstates) != NvApiOk)
         {
             return null;
         }
 
-        return (pstates.Domain0.Present & 1u) != 0 ? (int)pstates.Domain0.Percentage : null;
+        return ExtractUtilizationPercent(in pstates);
     }
 
     private (int? CoreMhz, int? MemoryMhz) TryReadClocksMhz()
@@ -460,6 +460,13 @@ public sealed unsafe class NvApiController : INvApiController
         }
     }
 
+    internal static uint DynamicPstatesInfoExVersion => BuildVersion(1u, sizeof(NvGpuDynamicPstatesInfoEx));
+
+    internal static int? ExtractUtilizationPercent(in NvGpuDynamicPstatesInfoEx pstates) =>
+        (pstates.Domain0.Present & 1u) != 0
+            ? (int)Math.Clamp(pstates.Domain0.Percentage, 0u, 100u)
+            : null;
+
     private static uint BuildVersion(uint structVersion, int sizeBytes) =>
         (structVersion << 16) | (uint)sizeBytes;
 
@@ -497,16 +504,14 @@ public sealed unsafe class NvApiController : INvApiController
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
-    private struct NvGpuUtilizationDomain
+    internal struct NvGpuUtilizationDomain
     {
         public uint Present;
         public uint Percentage;
-        public uint Reserved0;
-        public uint Reserved1;
     }
 
     [StructLayout(LayoutKind.Sequential, Pack = 8)]
-    private struct NvGpuDynamicPstatesInfoEx
+    internal struct NvGpuDynamicPstatesInfoEx
     {
         public uint Version;
         public uint Flags;

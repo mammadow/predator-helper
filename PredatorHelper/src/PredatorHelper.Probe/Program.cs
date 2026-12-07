@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.Ec;
 using PredatorHelper.Core.Hardware.Gpu;
@@ -16,11 +17,12 @@ internal static class Program
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() },
     };
 
     private static int Main(string[] args)
     {
-        if (args.Length > 0 && args.Any(a => a is "-h" or "--help" or "help"))
+        if (ProbeArgs.IsHelpRequested(args))
         {
             PrintUsage();
             return 0;
@@ -289,7 +291,9 @@ internal static class Program
         if (batteryTelemetry.IsOk)
         {
             BatteryTelemetry bt = batteryTelemetry.Value;
-            string wearStr = bt.WearPercent.HasValue ? $"{bt.WearPercent.Value:F2}%" : "N/A";
+            string wearStr = bt.WearPercent.HasValue
+                ? string.Create(CultureInfo.InvariantCulture, $"{bt.WearPercent.Value:F2}%")
+                : "N/A";
             Console.WriteLine($"Battery:         {FormatOpt(bt.Percent, "%")}, AC={FormatOpt(bt.OnAcPower)}, Design={FormatOpt(bt.DesignCapacityMwh, " mWh")}, Full={FormatOpt(bt.FullChargeCapacityMwh, " mWh")}, Wear={wearStr}, Cycles={FormatOpt(bt.CycleCount)}");
             Console.WriteLine($"Battery rates:   Charge={FormatOpt(bt.ChargeRateMw, " mW")}, Discharge={FormatOpt(bt.DischargeRateMw, " mW")}");
         }
@@ -326,7 +330,9 @@ internal static class Program
         {
             cpuTelemetry = cpuReader.Read();
         }
-        string cpuUsageStr = cpuTelemetry.UsagePercent.HasValue ? $"{cpuTelemetry.UsagePercent.Value:F1}%" : "N/A";
+        string cpuUsageStr = cpuTelemetry.UsagePercent.HasValue
+            ? string.Create(CultureInfo.InvariantCulture, $"{cpuTelemetry.UsagePercent.Value:F1}%")
+            : "N/A";
         Console.WriteLine($"CPU usage:           {cpuUsageStr}");
         Console.WriteLine($"CPU effective clock: {FormatOpt(cpuTelemetry.EffectiveClockMhz, " MHz")}");
         Console.WriteLine();
@@ -559,8 +565,8 @@ internal static class Program
             Thread.Sleep(2000);
 
             HardwareResult customBehaviorRes = gamingWmi.SetFanBehavior(FanChannel.Both, FanMode.Custom, FanMode.Custom);
-            HardwareResult cpuSpeedRes = gamingWmi.SetFanSpeed((byte)FanChannel.Cpu, 50);
-            HardwareResult gpuSpeedRes = gamingWmi.SetFanSpeed((byte)FanChannel.Gpu, 50);
+            HardwareResult cpuSpeedRes = gamingWmi.SetFanSpeed(FanIndex.Cpu, 50);
+            HardwareResult gpuSpeedRes = gamingWmi.SetFanSpeed(FanIndex.Gpu, 50);
             Console.WriteLine($"Set Custom 50% (2 s): behavior={FormatResult(customBehaviorRes)}, cpu50={FormatResult(cpuSpeedRes)}, gpu50={FormatResult(gpuSpeedRes)}");
             if (!customBehaviorRes.IsOk || !cpuSpeedRes.IsOk || !gpuSpeedRes.IsOk)
             {
@@ -713,7 +719,9 @@ internal static class Program
                 if (!res.IsOk)
                 {
                     errorCount++;
-                    Console.WriteLine($"Frame {i + 1:D2}/{frameCount}: FAILED ({elapsedMs:F2} ms) - {FormatFailure(res)}");
+                    Console.WriteLine(string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"Frame {i + 1:D2}/{frameCount}: FAILED ({elapsedMs:F2} ms) - {FormatFailure(res)}"));
                     TimeSpan backoff = driver.RecommendedBackoffDelay;
                     if (backoff > TimeSpan.Zero)
                     {
@@ -723,13 +731,16 @@ internal static class Program
             }
 
             double avgMs = totalMs / frameCount;
-            Console.WriteLine($"Streamed {frameCount} frames: avg={avgMs:F2} ms, max={maxMs:F2} ms, errors={errorCount}");
+            Console.WriteLine(string.Create(
+                CultureInfo.InvariantCulture,
+                $"Streamed {frameCount} frames: avg={avgMs:F2} ms, max={maxMs:F2} ms, errors={errorCount}"));
             return errorCount == 0 ? 0 : 1;
         }
         finally
         {
-            var cyanZones = new KeyboardZones(cyan, cyan, cyan, cyan, brightness);
-            HardwareResult restoreRes = driver.ApplyZones(cyanZones, waitQuietWindow: false);
+            var stockCyan = new RgbColor(0x00, 0xAE, 0xC7);
+            var cyanZones = new KeyboardZones(stockCyan, stockCyan, stockCyan, stockCyan, brightness);
+            HardwareResult restoreRes = driver.ApplyZones(cyanZones, waitQuietWindow: true);
             Console.WriteLine($"[finally] Restore cyan: {FormatResult(restoreRes)}");
         }
     }
@@ -791,7 +802,7 @@ internal static class Program
     }
 
     private static string FormatOpt<T>(T? value, string suffix = "") where T : struct =>
-        value.HasValue ? $"{value.Value}{suffix}" : "N/A";
+        value.HasValue ? string.Create(CultureInfo.InvariantCulture, $"{value.Value}{suffix}") : "N/A";
 
     private static string FormatHexBytes(byte[] bytes) =>
         bytes.Length == 0 ? string.Empty : string.Join(" ", bytes.Select(b => $"{b:X2}"));

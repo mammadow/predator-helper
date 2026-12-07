@@ -10,6 +10,7 @@ public interface IAcerGamingWmi
     HardwareResult<FanBehaviorState> GetFanBehavior(FanChannel mask = FanChannel.Both);
     HardwareResult SetFanBehavior(FanChannel mask, FanMode cpuMode, FanMode gpuMode);
     HardwareResult SetFanSpeed(byte fanIndex, byte percent);
+    HardwareResult SetFanSpeed(FanIndex fan, byte percent) => SetFanSpeed((byte)fan, percent);
     HardwareResult<ulong> GetSupportedSensorsMask();
     HardwareResult<ushort> ReadSensorRaw(byte sensorId);
     HardwareResult<ThermalSnapshot> ReadThermalSnapshot();
@@ -131,6 +132,16 @@ public sealed class AcerGamingWmi : IAcerGamingWmi
     {
         ulong input = AcerGamingPayload.PackFanSpeed(fanIndex, percent);
         return InvokeStatusCommand("SetGamingFanSpeed", input);
+    }
+
+    public HardwareResult SetFanSpeed(FanIndex fan, byte percent)
+    {
+        if (!Enum.IsDefined(fan))
+        {
+            return HardwareResult.Fail(HardwareStatus.InvalidArgument, $"Unknown fan index '{fan}'.");
+        }
+
+        return SetFanSpeed((byte)fan, percent);
     }
 
     public HardwareResult<ulong> GetSupportedSensorsMask()
@@ -276,15 +287,22 @@ public sealed class AcerGamingWmi : IAcerGamingWmi
         }
 
         IReadOnlyDictionary<string, object?> props = call.Value!.Properties;
-        if (props.TryGetValue("gmReturn", out object? returnObj) &&
-            returnObj is not null &&
-            TryConvertToUInt64(returnObj, out ulong statusRaw) &&
-            statusRaw != 0)
+        if (props.TryGetValue("gmReturn", out object? returnObj) && returnObj is not null)
         {
-            return HardwareResult<byte[]>.Fail(
-                HardwareStatus.RejectedByFirmware,
-                $"GetGamingKBBacklight rejected by firmware with status 0x{statusRaw:X2}.",
-                (uint)statusRaw);
+            if (!TryConvertToUInt64(returnObj, out ulong statusRaw))
+            {
+                return HardwareResult<byte[]>.Fail(
+                    HardwareStatus.TransportError,
+                    "GetGamingKBBacklight returned a non-convertible 'gmReturn' value.");
+            }
+
+            if (statusRaw != 0)
+            {
+                return HardwareResult<byte[]>.Fail(
+                    HardwareStatus.RejectedByFirmware,
+                    $"GetGamingKBBacklight rejected by firmware with status 0x{statusRaw:X2}.",
+                    (uint)statusRaw);
+            }
         }
 
         if (!props.TryGetValue("gmOutput", out object? outputObj) ||

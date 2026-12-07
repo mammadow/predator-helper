@@ -86,4 +86,41 @@ public class ProbeArgsTests
         Assert.Equal(HardwareStatus.InvalidArgument, ProbeArgs.Parse(["test-fan", "--yes", "extra"]).Status);
         Assert.Equal(HardwareStatus.InvalidArgument, ProbeArgs.Parse(["readonly", "--bogus"]).Status);
     }
+
+    [Fact]
+    public void Parse_NullArgs_ReturnsInvalidArgument()
+    {
+        HardwareResult<ProbeOptions> res = ProbeArgs.Parse(null!);
+        Assert.False(res.IsOk);
+        Assert.Equal(HardwareStatus.InvalidArgument, res.Status);
+    }
+
+    [Theory]
+    [InlineData("hotkeys")]
+    [InlineData("test-fan", "--yes")]
+    [InlineData("test-battery", "--yes")]
+    [InlineData("test-nvapi-oc", "--yes")]
+    [InlineData("test-ec-rgb", "--yes")]
+    [InlineData("test-misc", "0x0B", "0x01", "--yes")]
+    public void Parse_JsonOptionRejectedOnNonReadOnlyCommands(params string[] baseArgs)
+    {
+        string[] fullArgs = [.. baseArgs, "--json", "out.json"];
+        HardwareResult<ProbeOptions> res = ProbeArgs.Parse(fullArgs);
+        Assert.False(res.IsOk);
+        Assert.Equal(HardwareStatus.InvalidArgument, res.Status);
+    }
+
+    [Fact]
+    public void IsHelpRequested_DoesNotInterceptJsonFilenameHelp_AndMatchesHelpFlags()
+    {
+        Assert.False(ProbeArgs.IsHelpRequested(["readonly", "--json", "help"]));
+        Assert.False(ProbeArgs.IsHelpRequested([]));
+        Assert.False(ProbeArgs.IsHelpRequested(null));
+
+        Assert.True(ProbeArgs.IsHelpRequested(["help"]));
+        Assert.True(ProbeArgs.IsHelpRequested(["HELP"]));
+        Assert.True(ProbeArgs.IsHelpRequested(["-h"]));
+        Assert.True(ProbeArgs.IsHelpRequested(["--help"]));
+        Assert.True(ProbeArgs.IsHelpRequested(["readonly", "--help"]));
+    }
 }

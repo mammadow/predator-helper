@@ -199,7 +199,27 @@ public sealed class It5570EcClient : IIt5570EcClient
             switch (step.Kind)
             {
                 case SmbusStepKind.WriteByte:
+                    if (step.WordOrByte > 0xFF)
+                    {
+                        return HardwareResult.Fail(
+                            HardwareStatus.InvalidArgument,
+                            $"SMBus-D byte write at step {i} value 0x{step.WordOrByte:X4} exceeds 0xFF.");
+                    }
+
+                    if (step.BlockData is not null)
+                    {
+                        return HardwareResult.Fail(
+                            HardwareStatus.InvalidArgument,
+                            $"SMBus-D byte write at step {i} must not supply BlockData.");
+                    }
+                    break;
                 case SmbusStepKind.WriteWord:
+                    if (step.BlockData is not null)
+                    {
+                        return HardwareResult.Fail(
+                            HardwareStatus.InvalidArgument,
+                            $"SMBus-D word write at step {i} must not supply BlockData.");
+                    }
                     break;
                 case SmbusStepKind.BlockWrite:
                     if (step.BlockData is null || step.BlockData.Length < 1 || step.BlockData.Length > 32)
@@ -253,7 +273,7 @@ public sealed class It5570EcClient : IIt5570EcClient
                         SmbusStepKind.WriteByte => ExecuteSmbusTransactionCore(
                             SmcdByteData,
                             step.Command,
-                            (byte)(step.WordOrByte & 0xFF),
+                            (byte)step.WordOrByte,
                             0,
                             blockData: null,
                             ScalarTransferTimeout),

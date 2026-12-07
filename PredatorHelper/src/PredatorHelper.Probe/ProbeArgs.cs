@@ -26,6 +26,11 @@ public static class ProbeArgs
 {
     public const int DefaultHotkeysDurationSeconds = 15;
 
+    public static bool IsHelpRequested(string[]? args) =>
+        args is { Length: > 0 } &&
+        (string.Equals(args[0], "help", StringComparison.OrdinalIgnoreCase) ||
+         args.Any(a => a is "-h" or "--help"));
+
     public static HardwareResult<ProbeOptions> Parse(string[] args)
     {
         if (args is null)

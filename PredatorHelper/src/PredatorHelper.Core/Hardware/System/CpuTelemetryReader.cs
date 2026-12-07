@@ -38,6 +38,8 @@ public sealed class CpuTelemetryReader : IDisposable
                 return;
             }
 
+            _queryHandle = queryHandle;
+
             IntPtr usageCounter = TryAddCounter(queryHandle, CounterUsageUtility);
             if (usageCounter == IntPtr.Zero)
             {
@@ -49,17 +51,16 @@ public sealed class CpuTelemetryReader : IDisposable
 
             if (usageCounter == IntPtr.Zero && perfCounter == IntPtr.Zero && freqCounter == IntPtr.Zero)
             {
-                _ = NativeMethods.PdhCloseQuery(queryHandle);
+                CloseQueryCore();
                 return;
             }
 
-            _ = NativeMethods.PdhCollectQueryData(queryHandle);
-            _lastCollectTimestamp = Stopwatch.GetTimestamp();
-
-            _queryHandle = queryHandle;
             _usageCounter = usageCounter;
             _performanceCounter = perfCounter;
             _frequencyCounter = freqCounter;
+
+            _ = NativeMethods.PdhCollectQueryData(queryHandle);
+            _lastCollectTimestamp = Stopwatch.GetTimestamp();
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
         {

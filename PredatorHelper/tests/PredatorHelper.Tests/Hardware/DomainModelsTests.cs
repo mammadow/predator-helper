@@ -135,6 +135,9 @@ public class DomainModelsTests
         Assert.Equal((byte)2, (byte)FanMode.Max);
         Assert.Equal((byte)3, (byte)FanMode.Custom);
 
+        Assert.Equal((byte)1, (byte)FanIndex.Cpu);
+        Assert.Equal((byte)4, (byte)FanIndex.Gpu);
+
         Assert.Equal((ushort)0x1, (ushort)FanChannel.Cpu);
         Assert.Equal((ushort)0x8, (ushort)FanChannel.Gpu);
         Assert.Equal((ushort)0x9, (ushort)FanChannel.Both);

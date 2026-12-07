@@ -407,4 +407,77 @@ public class AcerGamingWmiTests
             missing.Status is HardwareStatus.Unavailable or HardwareStatus.AccessDenied,
             $"Unexpected status for missing WMI class: {missing.Status} ({missing.Message})");
     }
+
+    [Fact]
+    public void SetFanSpeed_WithFanIndexEnum_SendsExpectedHardwareIndexAndRejectsInvalidEnum()
+    {
+        var transport = new FakeWmiTransport();
+        transport.EnqueueOutput(("gmOutput", 0u));
+        transport.EnqueueOutput(("gmOutput", 0u));
+        var wmi = new AcerGamingWmi(transport);
+
+        Assert.True(wmi.SetFanSpeed(FanIndex.Gpu, 50).IsOk);
+        Assert.Equal(0x3204UL, Assert.IsType<ulong>(transport.Calls[0].Inputs["gmInput"]));
+
+        Assert.True(wmi.SetFanSpeed(FanIndex.Cpu, 50).IsOk);
+        Assert.Equal(0x3201UL, Assert.IsType<ulong>(transport.Calls[1].Inputs["gmInput"]));
+
+        HardwareResult invalid = wmi.SetFanSpeed((FanIndex)99, 50);
+        Assert.Equal(HardwareStatus.InvalidArgument, invalid.Status);
+        Assert.Equal(2, transport.Calls.Count);
+    }
+
+    [Fact]
+    public void GetKeyboardPulsarEffectRaw_ReturnsTransportError_WhenGmReturnIsNegativeOrUnparseable()
+    {
+        var transport = new FakeWmiTransport();
+        transport.EnqueueOutput(
+            ("gmOutput", new byte[16]),
+            ("gmReturn", -1));
+        transport.EnqueueOutput(
+            ("gmOutput", new byte[16]),
+            ("gmReturn", "not-a-number"));
+
+        var wmi = new AcerGamingWmi(transport);
+
+        HardwareResult<byte[]> negativeReturn = wmi.GetKeyboardPulsarEffectRaw();
+        Assert.False(negativeReturn.IsOk);
+        Assert.Equal(HardwareStatus.TransportError, negativeReturn.Status);
+
+        HardwareResult<byte[]> unparseableReturn = wmi.GetKeyboardPulsarEffectRaw();
+        Assert.False(unparseableReturn.IsOk);
+        Assert.Equal(HardwareStatus.TransportError, unparseableReturn.Status);
+    }
+
+    [Fact]
+    public void SystemManagementWmiTransport_SubscribeEvent_HandlesMissingClassAndMalformedEventDetail()
+    {
+        var transport = new SystemManagementWmiTransport();
+        HardwareResult<IDisposable> missingClass = transport.SubscribeEvent(
+            "__PredatorHelper_NonExistent_WmiClass__",
+            _ => { });
+        Assert.False(missingClass.IsOk);
+        Assert.True(
+            missingClass.Status is HardwareStatus.Unavailable or HardwareStatus.AccessDenied,
+            $"Unexpected status for missing WMI event class: {missingClass.Status} ({missingClass.Message})");
+
+        var badNamespace = new SystemManagementWmiTransport(@"root\__PredatorHelper_NonExistent_Namespace__");
+        HardwareResult<IDisposable> missingNs = badNamespace.SubscribeEvent("SomeEvent", _ => { });
+        Assert.False(missingNs.IsOk);
+        Assert.True(
+            missingNs.Status is HardwareStatus.Unavailable or HardwareStatus.AccessDenied,
+            $"Unexpected status for missing WMI namespace: {missingNs.Status} ({missingNs.Message})");
+
+        Assert.True(SystemManagementWmiTransport.TryConvertEventDetailValue(new byte[] { 1, 2, 3 }, out byte[] direct));
+        Assert.Equal(new byte[] { 1, 2, 3 }, direct);
+
+        Assert.True(SystemManagementWmiTransport.TryConvertEventDetailValue(new int[] { 4, 5, 255 }, out byte[] converted));
+        Assert.Equal(new byte[] { 4, 5, 255 }, converted);
+
+        Assert.False(SystemManagementWmiTransport.TryConvertEventDetailValue(new byte[2, 2], out _));
+        Assert.False(SystemManagementWmiTransport.TryConvertEventDetailValue(new int[] { 256 }, out _));
+        Assert.False(SystemManagementWmiTransport.TryConvertEventDetailValue(new int[] { -1 }, out _));
+        Assert.False(SystemManagementWmiTransport.TryConvertEventDetailValue(new object[] { "bad" }, out _));
+        Assert.False(SystemManagementWmiTransport.TryConvertEventDetailValue(null, out _));
+    }
 }

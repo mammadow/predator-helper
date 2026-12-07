@@ -603,4 +603,76 @@ public class It5570EcClientTests
         Assert.Contains(fake.I2ecDataWrites, w => w == ((ushort)0x1C36, (byte)0x02));
         Assert.Equal(((ushort)0x1C35, (byte)0xFE), fake.I2ecDataWrites[^1]);
     }
+
+    [Fact]
+    public void Dispose_RespectsOwnsPortIoFlag_AndThrowsObjectDisposedOnSubsequentCalls()
+    {
+        var ownedPortIo = new FakeIt5570PortIo();
+        var ownedClient = new It5570EcClient(ownedPortIo, ownsPortIo: true);
+        Assert.True(ownedClient.Initialize().IsOk);
+        Assert.True(ownedPortIo.IsAvailable);
+
+        ownedClient.Dispose();
+        ownedClient.Dispose();
+
+        Assert.False(ownedPortIo.IsAvailable);
+        Assert.False(ownedClient.IsAvailable);
+        Assert.Throws<ObjectDisposedException>(() => ownedClient.Initialize());
+        Assert.Throws<ObjectDisposedException>(() => ownedClient.ReadXram(0x0554));
+        Assert.Throws<ObjectDisposedException>(() => ownedClient.ReadCurrentEcMode());
+        Assert.Throws<ObjectDisposedException>(() => ownedClient.ReadFanPwmDuty());
+        Assert.Throws<ObjectDisposedException>(() => ownedClient.WriteSmbusDRegister(0x1C35, 0xFE));
+        Assert.Throws<ObjectDisposedException>(() => ownedClient.RunLightingSequence([], waitQuietWindow: false));
+
+        var sharedPortIo = new FakeIt5570PortIo();
+        var nonOwningClient = new It5570EcClient(sharedPortIo, ownsPortIo: false);
+        Assert.True(nonOwningClient.Initialize().IsOk);
+
+        nonOwningClient.Dispose();
+
+        Assert.True(sharedPortIo.IsAvailable);
+        Assert.False(nonOwningClient.IsAvailable);
+        Assert.Throws<ObjectDisposedException>(() => nonOwningClient.ReadXram(0x0554));
+    }
+
+    [Fact]
+    public void RunLightingSequence_RejectsWriteByteAbove0xFF_AndScalarBlockData()
+    {
+        var fake = new FakeIt5570PortIo();
+        using var client = new It5570EcClient(fake);
+        Assert.True(client.Initialize().IsOk);
+        fake.ClearRecordedTraffic();
+
+        Assert.Equal(
+            HardwareStatus.InvalidArgument,
+            client.RunLightingSequence([new SmbusStep(SmbusStepKind.WriteByte, 0x01, 0x0100)], waitQuietWindow: false).Status);
+        Assert.Equal(
+            HardwareStatus.InvalidArgument,
+            client.RunLightingSequence([new SmbusStep(SmbusStepKind.WriteByte, 0x01, 0xABCD)], waitQuietWindow: false).Status);
+        Assert.Equal(
+            HardwareStatus.InvalidArgument,
+            client.RunLightingSequence([new SmbusStep(SmbusStepKind.WriteByte, 0x01, 0xCD, [0x01])], waitQuietWindow: false).Status);
+        Assert.Equal(
+            HardwareStatus.InvalidArgument,
+            client.RunLightingSequence([new SmbusStep(SmbusStepKind.WriteWord, 0x00, 0xFC81, [0x01])], waitQuietWindow: false).Status);
+
+        Assert.Equal(0, client.ConsecutiveBusErrors);
+        Assert.Empty(fake.PortWrites);
+        Assert.Empty(fake.PortReads);
+    }
+
+    [Fact]
+    public void InpoutPortIo_AcquireBusLock_RejectsNegativeTimeout_AndThrowsAfterDispose()
+    {
+        var io = new InpoutPortIo();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => io.AcquireBusLock(TimeSpan.FromMilliseconds(-2)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => io.AcquireBusLock(TimeSpan.FromSeconds(-1)));
+
+        io.Dispose();
+        io.Dispose();
+
+        Assert.Throws<ObjectDisposedException>(() => io.Open());
+        Assert.Throws<ObjectDisposedException>(() => io.AcquireBusLock(TimeSpan.Zero));
+    }
 }

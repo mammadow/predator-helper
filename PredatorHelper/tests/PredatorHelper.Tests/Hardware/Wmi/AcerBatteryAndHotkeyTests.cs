@@ -48,6 +48,11 @@ public class AcerBatteryAndHotkeyTests
             _eventHandlers[className] = _ => HardwareResult<IDisposable>.Fail(status, message);
         }
 
+        public void ConfigureEventHandler(string className, Func<Action<byte[]>, HardwareResult<IDisposable>> handler)
+        {
+            _eventHandlers[className] = handler;
+        }
+
         public HardwareResult<WmiMethodOutput> InvokeInstanceMethod(
             string className,
             string methodName,
@@ -327,5 +332,45 @@ public class AcerBatteryAndHotkeyTests
         Assert.Equal(HardwareStatus.AccessDenied, result.Status);
         Assert.Single(transport.CreatedSubscriptions);
         Assert.True(transport.CreatedSubscriptions[0].IsDisposed);
+    }
+
+    [Fact]
+    public void AcerHotkeyWatcher_Start_IsIdempotent_AndThrowsObjectDisposedAfterDispose()
+    {
+        var transport = new FakeWmiTransport();
+        var watcher = new AcerHotkeyWatcher(transport);
+
+        Assert.True(watcher.Start().IsOk);
+        Assert.True(watcher.Start().IsOk);
+
+        Assert.Equal(2, transport.SubscribedClasses.Count);
+        Assert.Equal(2, transport.CreatedSubscriptions.Count);
+
+        watcher.Dispose();
+        watcher.Dispose();
+
+        Assert.All(transport.CreatedSubscriptions, sub => Assert.True(sub.IsDisposed));
+        Assert.Throws<ObjectDisposedException>(() => watcher.Start());
+    }
+
+    [Fact]
+    public void AcerHotkeyWatcher_Start_DisposesSubscriptionsAndThrows_IfDisposedMidStart()
+    {
+        var transport = new FakeWmiTransport();
+        var watcher = new AcerHotkeyWatcher(transport);
+        FakeSubscription? secondSub = null;
+
+        transport.ConfigureEventHandler("APGeEvent", _ =>
+        {
+            watcher.Dispose();
+            secondSub = new FakeSubscription("APGeEvent");
+            transport.CreatedSubscriptions.Add(secondSub);
+            return HardwareResult<IDisposable>.Ok(secondSub);
+        });
+
+        Assert.Throws<ObjectDisposedException>(() => watcher.Start());
+        Assert.NotNull(secondSub);
+        Assert.Equal(2, transport.CreatedSubscriptions.Count);
+        Assert.All(transport.CreatedSubscriptions, sub => Assert.True(sub.IsDisposed));
     }
 }

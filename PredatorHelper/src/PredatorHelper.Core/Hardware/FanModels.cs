@@ -7,6 +7,12 @@ public enum FanMode : byte
     Custom = 3,
 }
 
+public enum FanIndex : byte
+{
+    Cpu = 1,
+    Gpu = 4,
+}
+
 [Flags]
 public enum FanChannel : ushort
 {

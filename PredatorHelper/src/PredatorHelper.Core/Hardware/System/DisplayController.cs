@@ -322,16 +322,25 @@ public sealed class DisplayController : IDisplayController
         return NativeMethods.EnumDisplaySettingsW(null, EnumCurrentSettings, ref mode);
     }
 
-    private static bool TryFindModeForRefreshRate(in DevModeW current, int hz, out DevModeW matchingMode)
+    internal delegate bool TryEnumDisplayMode(int modeIndex, ref DevModeW mode);
+
+    private static bool TryFindModeForRefreshRate(in DevModeW current, int hz, out DevModeW matchingMode) =>
+        TryFindModeForRefreshRate(current, hz, EnumPrimaryDisplayMode, out matchingMode);
+
+    internal static bool TryFindModeForRefreshRate(
+        in DevModeW current,
+        int hz,
+        TryEnumDisplayMode enumerateMode,
+        out DevModeW matchingMode)
     {
+        DevModeW? fallback = null;
         int modeIndex = 0;
         while (true)
         {
             DevModeW candidate = CreateDevMode();
-            if (!NativeMethods.EnumDisplaySettingsW(null, modeIndex, ref candidate))
+            if (!enumerateMode(modeIndex, ref candidate))
             {
-                matchingMode = default;
-                return false;
+                break;
             }
 
             modeIndex++;
@@ -342,13 +351,30 @@ public sealed class DisplayController : IDisplayController
                 candidate.dmDisplayOrientation == current.dmDisplayOrientation &&
                 candidate.dmDisplayFrequency == (uint)hz)
             {
-                matchingMode = candidate;
-                return true;
+                if (candidate.dmDisplayFixedOutput == current.dmDisplayFixedOutput)
+                {
+                    matchingMode = candidate;
+                    return true;
+                }
+
+                fallback ??= candidate;
             }
         }
+
+        if (fallback.HasValue)
+        {
+            matchingMode = fallback.Value;
+            return true;
+        }
+
+        matchingMode = default;
+        return false;
     }
 
-    private static DevModeW CreateDevMode() => new()
+    private static bool EnumPrimaryDisplayMode(int modeIndex, ref DevModeW mode) =>
+        NativeMethods.EnumDisplaySettingsW(null, modeIndex, ref mode);
+
+    internal static DevModeW CreateDevMode() => new()
     {
         dmDeviceName = string.Empty,
         dmFormName = string.Empty,
@@ -356,7 +382,7 @@ public sealed class DisplayController : IDisplayController
     };
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct DevModeW
+    internal struct DevModeW
     {
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
         public string dmDeviceName;

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.Gpu;
 using PredatorHelper.Core.Hardware.System;
@@ -70,6 +71,39 @@ public class GpuAndSystemTests
         Assert.Throws<ObjectDisposedException>(() => controller.GetClockOffsets());
         Assert.Throws<ObjectDisposedException>(() => controller.SetClockOffsets(GpuClockOffset.Stock));
         Assert.Throws<ObjectDisposedException>(() => controller.ResetClockOffsets());
+    }
+
+    [Fact]
+    public void NvApiController_DynamicPstatesStruct_MatchesNvidiaV1LayoutAndClampsUtilization()
+    {
+        Assert.Equal(0x60DED2EDu, NvApiController.FnGpuGetDynamicPstatesInfoEx);
+        Assert.Equal(8, Marshal.SizeOf<NvApiController.NvGpuUtilizationDomain>());
+        Assert.Equal(72, Marshal.SizeOf<NvApiController.NvGpuDynamicPstatesInfoEx>());
+        Assert.Equal(0x00010048u, NvApiController.DynamicPstatesInfoExVersion);
+
+        var absent = new NvApiController.NvGpuDynamicPstatesInfoEx
+        {
+            Domain0 = new NvApiController.NvGpuUtilizationDomain { Present = 0u, Percentage = 50u },
+        };
+        Assert.Null(NvApiController.ExtractUtilizationPercent(in absent));
+
+        var normal = new NvApiController.NvGpuDynamicPstatesInfoEx
+        {
+            Domain0 = new NvApiController.NvGpuUtilizationDomain { Present = 1u, Percentage = 73u },
+        };
+        Assert.Equal(73, NvApiController.ExtractUtilizationPercent(in normal));
+
+        var clampedHigh = new NvApiController.NvGpuDynamicPstatesInfoEx
+        {
+            Domain0 = new NvApiController.NvGpuUtilizationDomain { Present = 1u, Percentage = 150u },
+        };
+        Assert.Equal(100, NvApiController.ExtractUtilizationPercent(in clampedHigh));
+
+        var clampedMaxUint = new NvApiController.NvGpuDynamicPstatesInfoEx
+        {
+            Domain0 = new NvApiController.NvGpuUtilizationDomain { Present = 0x80000001u, Percentage = uint.MaxValue },
+        };
+        Assert.Equal(100, NvApiController.ExtractUtilizationPercent(in clampedMaxUint));
     }
 
     [Fact]
@@ -160,6 +194,86 @@ public class GpuAndSystemTests
         Assert.Throws<ObjectDisposedException>(() => display.SetRefreshRate(60));
         Assert.Throws<ObjectDisposedException>(() => display.SetBlueLightLevel(BlueLightLevel.Off));
         Assert.Throws<ObjectDisposedException>(() => display.RestoreGammaRamp());
+    }
+
+    [Fact]
+    public void DisplayController_TryFindModeForRefreshRate_PrefersMatchingFixedOutput_AndFallsBackWhenAbsent()
+    {
+        DisplayController.DevModeW current = DisplayController.CreateDevMode();
+        current.dmPelsWidth = 2560;
+        current.dmPelsHeight = 1600;
+        current.dmBitsPerPel = 32;
+        current.dmDisplayOrientation = 0;
+        current.dmDisplayFixedOutput = 2;
+        current.dmDisplayFrequency = 165;
+
+        DisplayController.DevModeW otherScaling = current;
+        otherScaling.dmDisplayFrequency = 60;
+        otherScaling.dmDisplayFixedOutput = 0;
+
+        DisplayController.DevModeW sameScaling = current;
+        sameScaling.dmDisplayFrequency = 60;
+        sameScaling.dmDisplayFixedOutput = 2;
+
+        DisplayController.DevModeW[] preferredList = [otherScaling, sameScaling];
+        bool foundPreferred = DisplayController.TryFindModeForRefreshRate(
+            in current,
+            60,
+            (int index, ref DisplayController.DevModeW mode) =>
+            {
+                if (index >= preferredList.Length)
+                {
+                    return false;
+                }
+
+                mode = preferredList[index];
+                return true;
+            },
+            out DisplayController.DevModeW matchedPreferred);
+
+        Assert.True(foundPreferred);
+        Assert.Equal(2u, matchedPreferred.dmDisplayFixedOutput);
+        Assert.Equal(60u, matchedPreferred.dmDisplayFrequency);
+
+        DisplayController.DevModeW secondFallback = current;
+        secondFallback.dmDisplayFrequency = 60;
+        secondFallback.dmDisplayFixedOutput = 1;
+
+        DisplayController.DevModeW[] fallbackList = [otherScaling, secondFallback];
+        bool foundFallback = DisplayController.TryFindModeForRefreshRate(
+            in current,
+            60,
+            (int index, ref DisplayController.DevModeW mode) =>
+            {
+                if (index >= fallbackList.Length)
+                {
+                    return false;
+                }
+
+                mode = fallbackList[index];
+                return true;
+            },
+            out DisplayController.DevModeW matchedFallback);
+
+        Assert.True(foundFallback);
+        Assert.Equal(0u, matchedFallback.dmDisplayFixedOutput);
+
+        bool foundMissingRate = DisplayController.TryFindModeForRefreshRate(
+            in current,
+            120,
+            (int index, ref DisplayController.DevModeW mode) =>
+            {
+                if (index >= fallbackList.Length)
+                {
+                    return false;
+                }
+
+                mode = fallbackList[index];
+                return true;
+            },
+            out _);
+
+        Assert.False(foundMissingRate);
     }
 
     [Theory]

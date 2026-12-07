@@ -259,6 +259,106 @@ public sealed class AcerServiceManagerTests : IDisposable
         Assert.Equal(HardwareStatus.AccessDenied, deniedResult.Status);
     }
 
+    [Fact]
+    public void DisableAcerBloatware_WhenQueryServiceHitsAccessDenied_FailsWithoutCreatingBackupFile()
+    {
+        var backend = FakeServiceControlBackend.CreateWithAllServicesAutoRunning();
+        backend.SetService("AASSvc", ServiceGroup.AcerBloatware, exists: true, state: "AccessDenied", startType: "unknown");
+        var manager = new AcerServiceManager(backend);
+        string backupPath = Path.Combine(_tempDir, "non-elevated-backup.json");
+
+        HardwareResult result = manager.DisableAcerBloatware(backupPath);
+
+        Assert.Equal(HardwareStatus.AccessDenied, result.Status);
+        Assert.False(File.Exists(backupPath));
+        Assert.Empty(backend.StoppedServices);
+        Assert.Empty(backend.StartTypeChanges);
+    }
+
+    [Fact]
+    public void RestoreAcerBloatware_DemandAndDisabledServices_SetStartTypeWithoutStarting()
+    {
+        var backend = new FakeServiceControlBackend();
+        backend.SetService("AASSvc", ServiceGroup.AcerBloatware, exists: true, state: "Stopped", startType: "disabled");
+        backend.SetService("ASMSvc", ServiceGroup.AcerBloatware, exists: true, state: "Stopped", startType: "disabled");
+        backend.SetService("AcerLightingService", ServiceGroup.AcerBloatware, exists: true, state: "Stopped", startType: "disabled");
+
+        var backupRecord = new ServiceBackupRecord(
+            DateTimeOffset.UtcNow,
+            new Dictionary<string, string>
+            {
+                ["AASSvc"] = "auto",
+                ["ASMSvc"] = "demand",
+                ["AcerLightingService"] = "disabled",
+            },
+            new Dictionary<string, bool>());
+
+        string backupPath = Path.Combine(_tempDir, "restore-mixed.json");
+        File.WriteAllText(backupPath, JsonSerializer.Serialize(backupRecord));
+
+        var manager = new AcerServiceManager(backend);
+        HardwareResult result = manager.RestoreAcerBloatware(backupPath);
+
+        Assert.True(result.IsOk, result.Message);
+        Assert.Equal("auto", backend.GetService("AASSvc").StartType);
+        Assert.Equal("demand", backend.GetService("ASMSvc").StartType);
+        Assert.Equal("disabled", backend.GetService("AcerLightingService").StartType);
+
+        Assert.Single(backend.StartedServices);
+        Assert.Contains("AASSvc", backend.StartedServices);
+        Assert.DoesNotContain("ASMSvc", backend.StartedServices);
+        Assert.DoesNotContain("AcerLightingService", backend.StartedServices);
+    }
+
+    [Theory]
+    [InlineData("{not-valid-json")]
+    [InlineData("null")]
+    public void RestoreAcerBloatware_CorruptOrNullJson_ReturnsInvalidArgument(string rawJson)
+    {
+        var backend = FakeServiceControlBackend.CreateWithAllServicesAutoRunning();
+        var manager = new AcerServiceManager(backend);
+        string backupPath = Path.Combine(_tempDir, "corrupt-backup.json");
+        File.WriteAllText(backupPath, rawJson);
+
+        HardwareResult result = manager.RestoreAcerBloatware(backupPath);
+
+        Assert.Equal(HardwareStatus.InvalidArgument, result.Status);
+        Assert.Empty(backend.StartTypeChanges);
+        Assert.Empty(backend.StartedServices);
+    }
+
+    [Fact]
+    public void SetOptionalServiceEnabled_WhenAllowListedServiceNotInstalled_ReturnsUnavailable()
+    {
+        var backend = new FakeServiceControlBackend();
+        var manager = new AcerServiceManager(backend);
+
+        HardwareResult enableResult = manager.SetOptionalServiceEnabled("KillerNetworkService", enabled: true);
+        HardwareResult disableResult = manager.SetOptionalServiceEnabled("KillerNetworkService", enabled: false);
+
+        Assert.Equal(HardwareStatus.Unavailable, enableResult.Status);
+        Assert.Equal(HardwareStatus.Unavailable, disableResult.Status);
+        Assert.Empty(backend.StartTypeChanges);
+        Assert.Empty(backend.StartedServices);
+        Assert.Empty(backend.StoppedServices);
+    }
+
+    [Fact]
+    public void WindowsServiceControlBackend_HandlesInvalidCopyPathAndMissingScheduledTaskCleanly()
+    {
+        var realBackend = new WindowsServiceControlBackend();
+        string sourceFile = Path.Combine(_tempDir, "source.bin");
+        File.WriteAllText(sourceFile, "test");
+
+        HardwareResult invalidCopy = realBackend.CopyFile(sourceFile, Path.Combine(_tempDir, "bad\0dest.bin"));
+        Assert.Equal(HardwareStatus.InvalidArgument, invalidCopy.Status);
+
+        const string missingTask = @"\__PredatorHelper_NonExistent_Task__";
+        Assert.False(realBackend.IsScheduledTaskEnabled(missingTask));
+        HardwareResult missingTaskResult = realBackend.SetScheduledTaskEnabled(missingTask, enabled: false);
+        Assert.Equal(HardwareStatus.Unavailable, missingTaskResult.Status);
+    }
+
     private sealed class FakeServiceControlBackend : IServiceControlBackend
     {
         private readonly Dictionary<string, ServiceEntryStatus> _services = new(StringComparer.OrdinalIgnoreCase);

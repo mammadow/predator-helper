@@ -84,13 +84,22 @@ public sealed class InpoutPortIo : IPortIo
                 mutexHandle = NativeMethods.OpenMutexW(MutexSynchronize, false, IsaMutexName);
                 if (mutexHandle.IsInvalid)
                 {
+                    int openErr = Marshal.GetLastWin32Error();
                     mutexHandle.Dispose();
                     mutexHandle = null;
+
+                    if (openErr == ErrorAccessDenied)
+                    {
+                        deviceHandle.Dispose();
+                        return HardwareResult.Fail(
+                            HardwareStatus.AccessDenied,
+                            $"Access denied opening Super I/O mutex '{IsaMutexName}' (Win32 error {openErr}). Run as Administrator.");
+                    }
                 }
             }
 
-            _deviceHandle = deviceHandle;
-            _isaMutexHandle = mutexHandle;
+            Volatile.Write(ref _isaMutexHandle, mutexHandle);
+            Volatile.Write(ref _deviceHandle, deviceHandle);
             return HardwareResult.Ok();
         }
     }
@@ -165,6 +174,7 @@ public sealed class InpoutPortIo : IPortIo
         _ = GetOpenDeviceHandle();
 
         SafeWaitHandle? mutexHandle = Volatile.Read(ref _isaMutexHandle);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (mutexHandle is null || mutexHandle.IsInvalid || mutexHandle.IsClosed)
         {
             return NoopDisposable.Instance;
@@ -219,11 +229,13 @@ public sealed class InpoutPortIo : IPortIo
 
         lock (_gate)
         {
-            _isaMutexHandle?.Dispose();
-            _isaMutexHandle = null;
+            SafeFileHandle? deviceHandle = Volatile.Read(ref _deviceHandle);
+            Volatile.Write(ref _deviceHandle, null);
+            deviceHandle?.Dispose();
 
-            _deviceHandle?.Dispose();
-            _deviceHandle = null;
+            SafeWaitHandle? mutexHandle = Volatile.Read(ref _isaMutexHandle);
+            Volatile.Write(ref _isaMutexHandle, null);
+            mutexHandle?.Dispose();
         }
     }
 

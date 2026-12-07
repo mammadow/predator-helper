@@ -37,6 +37,12 @@ public sealed class AcerHotkeyWatcher : IDisposable
 
             foreach (string eventClass in EventClasses)
             {
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    DisposeSubscriptionsLocked();
+                    ObjectDisposedException.ThrowIf(true, this);
+                }
+
                 HardwareResult<IDisposable> subscription = _transport.SubscribeEvent(
                     eventClass,
                     detail => OnEventArrived(eventClass, detail));
@@ -45,6 +51,13 @@ public sealed class AcerHotkeyWatcher : IDisposable
                 {
                     DisposeSubscriptionsLocked();
                     return HardwareResult.Fail(subscription.Status, subscription.Message, subscription.FirmwareCode);
+                }
+
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    subscription.Value!.Dispose();
+                    DisposeSubscriptionsLocked();
+                    ObjectDisposedException.ThrowIf(true, this);
                 }
 
                 _subscriptions.Add(subscription.Value!);
@@ -80,11 +93,16 @@ public sealed class AcerHotkeyWatcher : IDisposable
 
     private void DisposeSubscriptionsLocked()
     {
-        foreach (IDisposable subscription in _subscriptions)
+        try
         {
-            subscription.Dispose();
+            foreach (IDisposable subscription in _subscriptions)
+            {
+                subscription.Dispose();
+            }
         }
-
-        _subscriptions.Clear();
+        finally
+        {
+            _subscriptions.Clear();
+        }
     }
 }

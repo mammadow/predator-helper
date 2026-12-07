@@ -1,8 +1,9 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using System.Text;
-using System.Xml.Linq;
 
 namespace PredatorHelper.Core.Hardware.System;
 
@@ -146,30 +147,9 @@ public sealed class WindowsServiceControlBackend : IServiceControlBackend
             return false;
         }
 
-        ProcessRunResult result = RunCommand("schtasks.exe", ["/Query", "/TN", taskName, "/XML"]);
-        if (result.ExitCode != 0 || string.IsNullOrWhiteSpace(result.StdOut))
-        {
-            return false;
-        }
-
         try
         {
-            XDocument doc = XDocument.Parse(result.StdOut);
-            XElement? settingsElement = doc.Root?
-                .Elements()
-                .FirstOrDefault(e => string.Equals(e.Name.LocalName, "Settings", StringComparison.OrdinalIgnoreCase));
-            XElement? enabledElement = settingsElement?
-                .Elements()
-                .FirstOrDefault(e => string.Equals(e.Name.LocalName, "Enabled", StringComparison.OrdinalIgnoreCase));
-
-            if (enabledElement is not null &&
-                bool.TryParse(enabledElement.Value.Trim(), out bool parsed))
-            {
-                return parsed;
-            }
-
-            // Task Scheduler XML defaults <Enabled> to true when omitted.
-            return true;
+            return WithScheduledTask(taskName, static task => (bool)task.Enabled);
         }
         catch
         {
@@ -184,28 +164,19 @@ public sealed class WindowsServiceControlBackend : IServiceControlBackend
             return HardwareResult.Fail(HardwareStatus.InvalidArgument, "Task name cannot be empty.");
         }
 
-        string flag = enabled ? "/ENABLE" : "/DISABLE";
-        ProcessRunResult result = RunCommand("schtasks.exe", ["/Change", "/TN", taskName, flag]);
-        if (result.ExitCode == 0)
+        try
         {
+            WithScheduledTask(taskName, task =>
+            {
+                task.Enabled = enabled;
+                return true;
+            });
             return HardwareResult.Ok();
         }
-
-        string combined = CombineOutput(result);
-        if (combined.Contains("Access is denied", StringComparison.OrdinalIgnoreCase))
+        catch (Exception ex)
         {
-            return HardwareResult.Fail(HardwareStatus.AccessDenied, $"Access denied changing scheduled task '{taskName}': {combined}");
+            return MapScheduledTaskException(ex, taskName);
         }
-
-        if (combined.Contains("cannot find", StringComparison.OrdinalIgnoreCase) ||
-            combined.Contains("does not exist", StringComparison.OrdinalIgnoreCase))
-        {
-            return HardwareResult.Fail(HardwareStatus.Unavailable, $"Scheduled task '{taskName}' not found: {combined}");
-        }
-
-        return HardwareResult.Fail(
-            HardwareStatus.TransportError,
-            $"schtasks.exe failed for '{taskName}' (exit {result.ExitCode}): {combined}");
     }
 
     public int KillProcessesByName(string processName)
@@ -269,6 +240,10 @@ public sealed class WindowsServiceControlBackend : IServiceControlBackend
         catch (UnauthorizedAccessException ex)
         {
             return HardwareResult.Fail(HardwareStatus.AccessDenied, ex.Message);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+        {
+            return HardwareResult.Fail(HardwareStatus.InvalidArgument, ex.Message);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -357,6 +332,105 @@ public sealed class WindowsServiceControlBackend : IServiceControlBackend
         return $"{stdOut} | {stdErr}";
     }
 
+    private static T WithScheduledTask<T>(string taskName, Func<dynamic, T> action)
+    {
+        Type? schedulerType = Type.GetTypeFromProgID("Schedule.Service");
+        if (schedulerType is null)
+        {
+            throw new PlatformNotSupportedException("Task Scheduler COM class 'Schedule.Service' is unavailable.");
+        }
+
+        object? serviceObj = null;
+        object? rootFolderObj = null;
+        object? taskObj = null;
+
+        try
+        {
+            serviceObj = Activator.CreateInstance(schedulerType)
+                ?? throw new COMException("Failed to instantiate 'Schedule.Service'.");
+            dynamic service = serviceObj;
+            service.Connect();
+
+            rootFolderObj = service.GetFolder(@"\");
+            if (rootFolderObj is null)
+            {
+                throw new DirectoryNotFoundException(@"Root Task Scheduler folder '\' was not found.");
+            }
+
+            dynamic rootFolder = rootFolderObj;
+            taskObj = rootFolder.GetTask(taskName);
+            if (taskObj is null)
+            {
+                throw new FileNotFoundException($"Scheduled task '{taskName}' was not found.");
+            }
+
+            dynamic task = taskObj;
+            return action(task);
+        }
+        finally
+        {
+            ReleaseComObject(taskObj);
+            ReleaseComObject(rootFolderObj);
+            ReleaseComObject(serviceObj);
+        }
+    }
+
+    private static void ReleaseComObject(object? comObject)
+    {
+        if (comObject is not null && Marshal.IsComObject(comObject))
+        {
+            Marshal.FinalReleaseComObject(comObject);
+        }
+    }
+
+    private static HardwareResult MapScheduledTaskException(Exception ex, string taskName)
+    {
+        Exception actual = ex;
+        while (actual is TargetInvocationException tie && tie.InnerException is not null)
+        {
+            actual = tie.InnerException;
+        }
+
+        const int hresultAccessDenied = unchecked((int)0x80070005);
+        const int hresultFileNotFound = unchecked((int)0x80070002);
+        const int hresultPathNotFound = unchecked((int)0x80070003);
+        const int hresultInvalidArg = unchecked((int)0x80070057);
+
+        if (actual is UnauthorizedAccessException ||
+            (actual is COMException cexDenied && cexDenied.HResult == hresultAccessDenied))
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.AccessDenied,
+                $"Access denied changing scheduled task '{taskName}': {actual.Message}");
+        }
+
+        if (actual is FileNotFoundException or DirectoryNotFoundException ||
+            (actual is COMException cexMissing &&
+             (cexMissing.HResult == hresultFileNotFound || cexMissing.HResult == hresultPathNotFound)))
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.Unavailable,
+                $"Scheduled task '{taskName}' not found: {actual.Message}");
+        }
+
+        if (actual is PlatformNotSupportedException)
+        {
+            return HardwareResult.Fail(HardwareStatus.Unavailable, actual.Message);
+        }
+
+        if (actual is ArgumentException ||
+            (actual is COMException cexArg && cexArg.HResult == hresultInvalidArg))
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.InvalidArgument,
+                $"Invalid scheduled task name '{taskName}': {actual.Message}");
+        }
+
+        return HardwareResult.Fail(
+            HardwareStatus.TransportError,
+            $"Failed changing scheduled task '{taskName}': {actual.Message}");
+    }
+
     private static ProcessRunResult RunCommand(string fileName, IReadOnlyList<string> arguments)
     {
         try
@@ -378,19 +452,26 @@ public sealed class WindowsServiceControlBackend : IServiceControlBackend
             using var process = new Process { StartInfo = startInfo };
             var stdout = new StringBuilder();
             var stderr = new StringBuilder();
+            var outputGate = new object();
 
             process.OutputDataReceived += (_, e) =>
             {
                 if (e.Data is not null)
                 {
-                    stdout.AppendLine(e.Data);
+                    lock (outputGate)
+                    {
+                        stdout.AppendLine(e.Data);
+                    }
                 }
             };
             process.ErrorDataReceived += (_, e) =>
             {
                 if (e.Data is not null)
                 {
-                    stderr.AppendLine(e.Data);
+                    lock (outputGate)
+                    {
+                        stderr.AppendLine(e.Data);
+                    }
                 }
             };
 
@@ -413,12 +494,39 @@ public sealed class WindowsServiceControlBackend : IServiceControlBackend
                     // Ignore kill failures on timeout.
                 }
 
-                return new ProcessRunResult(-1, stdout.ToString(), $"{fileName} timed out.");
+                try
+                {
+                    process.CancelOutputRead();
+                }
+                catch
+                {
+                    // Ignore if async read already stopped.
+                }
+
+                try
+                {
+                    process.CancelErrorRead();
+                }
+                catch
+                {
+                    // Ignore if async read already stopped.
+                }
+
+                string timedOutStdOut;
+                lock (outputGate)
+                {
+                    timedOutStdOut = stdout.ToString();
+                }
+
+                return new ProcessRunResult(-1, timedOutStdOut, $"{fileName} timed out.");
             }
 
             // Ensure async stdout/stderr callbacks have flushed.
             process.WaitForExit();
-            return new ProcessRunResult(process.ExitCode, stdout.ToString(), stderr.ToString());
+            lock (outputGate)
+            {
+                return new ProcessRunResult(process.ExitCode, stdout.ToString(), stderr.ToString());
+            }
         }
         catch (Exception ex)
         {
