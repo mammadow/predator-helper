@@ -13,6 +13,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PredatorHelper.Tests", "tests\PredatorHelper.Tests\PredatorHelper.Tests.csproj", "{CCA1E704-D1FB-4EA7-BC1B-22960FC03043}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PredatorHelper.App", "src\PredatorHelper.App\PredatorHelper.App.csproj", "{357AB6B8-E970-4AE4-B208-A395F177A294}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -59,6 +61,18 @@ Global
 		{CCA1E704-D1FB-4EA7-BC1B-22960FC03043}.Release|x64.Build.0 = Release|Any CPU
 		{CCA1E704-D1FB-4EA7-BC1B-22960FC03043}.Release|x86.ActiveCfg = Release|Any CPU
 		{CCA1E704-D1FB-4EA7-BC1B-22960FC03043}.Release|x86.Build.0 = Release|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Debug|x64.Build.0 = Debug|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Debug|x86.Build.0 = Debug|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Release|Any CPU.Build.0 = Release|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Release|x64.ActiveCfg = Release|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Release|x64.Build.0 = Release|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Release|x86.ActiveCfg = Release|Any CPU
+		{357AB6B8-E970-4AE4-B208-A395F177A294}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -67,5 +81,6 @@ Global
 		{E306F0FF-CFB6-4780-BDFD-FDFBCD3D32CE} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{D938BEA8-DBA4-4C34-8323-152C1201595E} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{CCA1E704-D1FB-4EA7-BC1B-22960FC03043} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{357AB6B8-E970-4AE4-B208-A395F177A294} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

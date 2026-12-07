@@ -255,6 +255,159 @@ public sealed class WindowsServiceControlBackend : IServiceControlBackend
         }
     }
 
+    public HardwareResult RegisterKernelDriverService(string serviceName, string driverPath)
+    {
+        if (string.IsNullOrWhiteSpace(serviceName) || string.IsNullOrWhiteSpace(driverPath))
+        {
+            return HardwareResult.Fail(HardwareStatus.InvalidArgument, "Service name and driver path are required.");
+        }
+
+        string fullDriverPath;
+        try
+        {
+            fullDriverPath = Path.GetFullPath(driverPath);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return HardwareResult.Fail(HardwareStatus.InvalidArgument, ex.Message);
+        }
+
+        if (!File.Exists(fullDriverPath))
+        {
+            return HardwareResult.Fail(HardwareStatus.Unavailable, $"Driver file not found: {fullDriverPath}");
+        }
+
+        const uint ScManagerCreateService = 0x0002;
+        const uint ServiceAllAccess = 0xF01FF;
+        const uint ServiceKernelDriver = 0x00000001;
+        const uint ServiceAutoStart = 0x00000002;
+        const uint ServiceErrorNormal = 0x00000001;
+        const int ErrorServiceExists = 1073;
+
+        nint scm = ScmNative.OpenSCManagerW(null, null, ScManagerCreateService);
+        if (scm == 0)
+        {
+            int err = Marshal.GetLastWin32Error();
+            return err == Win32ErrorAccessDenied
+                ? HardwareResult.Fail(HardwareStatus.AccessDenied, $"Access denied opening Service Control Manager (Win32 {err}).")
+                : HardwareResult.Fail(HardwareStatus.Unavailable, $"OpenSCManagerW failed (Win32 {err}).");
+        }
+
+        nint service = 0;
+        try
+        {
+            service = ScmNative.CreateServiceW(
+                scm,
+                serviceName,
+                serviceName,
+                ServiceAllAccess,
+                ServiceKernelDriver,
+                ServiceAutoStart,
+                ServiceErrorNormal,
+                fullDriverPath,
+                null,
+                nint.Zero,
+                null,
+                null,
+                null);
+
+            if (service == 0)
+            {
+                int createErr = Marshal.GetLastWin32Error();
+                if (createErr == Win32ErrorAccessDenied)
+                {
+                    return HardwareResult.Fail(HardwareStatus.AccessDenied, $"Access denied creating driver service '{serviceName}'.");
+                }
+
+                if (createErr != ErrorServiceExists)
+                {
+                    return HardwareResult.Fail(HardwareStatus.TransportError, $"CreateServiceW failed for '{serviceName}' (Win32 {createErr}).");
+                }
+
+                service = ScmNative.OpenServiceW(scm, serviceName, ServiceAllAccess);
+                if (service == 0)
+                {
+                    int openErr = Marshal.GetLastWin32Error();
+                    return openErr == Win32ErrorAccessDenied
+                        ? HardwareResult.Fail(HardwareStatus.AccessDenied, $"Access denied opening driver service '{serviceName}'.")
+                        : HardwareResult.Fail(HardwareStatus.Unavailable, $"OpenServiceW failed for '{serviceName}' (Win32 {openErr}).");
+                }
+
+                if (!ScmNative.ChangeServiceConfigW(
+                        service,
+                        ServiceKernelDriver,
+                        ServiceAutoStart,
+                        ServiceErrorNormal,
+                        fullDriverPath,
+                        null,
+                        nint.Zero,
+                        null,
+                        null,
+                        null,
+                        null))
+                {
+                    int cfgErr = Marshal.GetLastWin32Error();
+                    return cfgErr == Win32ErrorAccessDenied
+                        ? HardwareResult.Fail(HardwareStatus.AccessDenied, $"Access denied configuring driver service '{serviceName}'.")
+                        : HardwareResult.Fail(HardwareStatus.TransportError, $"ChangeServiceConfigW failed for '{serviceName}' (Win32 {cfgErr}).");
+                }
+            }
+        }
+        finally
+        {
+            if (service != 0)
+            {
+                _ = ScmNative.CloseServiceHandle(service);
+            }
+
+            _ = ScmNative.CloseServiceHandle(scm);
+        }
+
+        return StartService(serviceName);
+    }
+
+    private static partial class ScmNative
+    {
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern nint OpenSCManagerW(string? lpMachineName, string? lpDatabaseName, uint dwDesiredAccess);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern nint CreateServiceW(
+            nint hSCManager,
+            string lpServiceName,
+            string lpDisplayName,
+            uint dwDesiredAccess,
+            uint dwServiceType,
+            uint dwStartType,
+            uint dwErrorControl,
+            string lpBinaryPathName,
+            string? lpLoadOrderGroup,
+            nint lpdwTagId,
+            string? lpDependencies,
+            string? lpServiceStartName,
+            string? lpPassword);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern nint OpenServiceW(nint hSCManager, string lpServiceName, uint dwDesiredAccess);
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern bool ChangeServiceConfigW(
+            nint hService,
+            uint dwServiceType,
+            uint dwStartType,
+            uint dwErrorControl,
+            string? lpBinaryPathName,
+            string? lpLoadOrderGroup,
+            nint lpdwTagId,
+            string? lpDependencies,
+            string? lpServiceStartName,
+            string? lpPassword,
+            string? lpDisplayName);
+
+        [DllImport("advapi32.dll", SetLastError = true)]
+        internal static extern bool CloseServiceHandle(nint hSCObject);
+    }
+
     private static string? NormalizeStartType(string startType)
     {
         if (string.IsNullOrWhiteSpace(startType))

@@ -12,6 +12,17 @@ public sealed class AcerServiceManager
     public const string InpoutDriverPath = @"C:\Windows\System32\drivers\inpoutx64.sys";
     public const string EcDriverServiceName = "inpoutx64";
 
+    public static string DefaultBackupJsonPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "PredatorHelper",
+        "service-backup.json");
+
+    public static string DefaultInpoutBackupPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        "PredatorHelper",
+        "drivers",
+        "inpoutx64.sys");
+
     public static readonly string[] AcerBloatwareServices =
     [
         "AASSvc",
@@ -299,6 +310,29 @@ public sealed class AcerServiceManager
         }
 
         return _backend.CopyFile(InpoutDriverPath, destinationPath);
+    }
+
+    public HardwareResult RestoreAndRegisterInpoutDriver(string backupPath)
+    {
+        if (string.IsNullOrWhiteSpace(backupPath))
+        {
+            return HardwareResult.Fail(HardwareStatus.InvalidArgument, "Backup path cannot be empty.");
+        }
+
+        if (!_backend.FileExists(backupPath))
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.Unavailable,
+                $"Backed-up inpoutx64 driver not found at '{backupPath}'.");
+        }
+
+        HardwareResult copyResult = _backend.CopyFile(backupPath, InpoutDriverPath);
+        if (!copyResult.IsOk)
+        {
+            return copyResult;
+        }
+
+        return _backend.RegisterKernelDriverService(EcDriverServiceName, InpoutDriverPath);
     }
 
     private HardwareResult EnsureBackupCreated(string backupJsonPath)

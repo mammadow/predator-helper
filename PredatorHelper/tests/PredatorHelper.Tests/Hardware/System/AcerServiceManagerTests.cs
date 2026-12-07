@@ -367,6 +367,23 @@ public sealed class AcerServiceManagerTests : IDisposable
         Assert.Equal(HardwareStatus.Unavailable, missingTaskResult.Status);
     }
 
+    [Fact]
+    public void RestoreAndRegisterInpoutDriver_CopiesBackupDriver_AndRegistersAutoKernelService()
+    {
+        var backend = new FakeServiceControlBackend();
+        string backupPath = Path.Combine(_tempDir, "drivers", "inpoutx64.sys");
+        backend.Files.Add(backupPath);
+        var manager = new AcerServiceManager(backend);
+
+        HardwareResult missing = manager.RestoreAndRegisterInpoutDriver(Path.Combine(_tempDir, "missing.sys"));
+        Assert.Equal(HardwareStatus.Unavailable, missing.Status);
+
+        HardwareResult restored = manager.RestoreAndRegisterInpoutDriver(backupPath);
+        Assert.True(restored.IsOk, restored.Message);
+        Assert.Contains((backupPath, AcerServiceManager.InpoutDriverPath), backend.CopiedFiles);
+        Assert.Contains((AcerServiceManager.EcDriverServiceName, AcerServiceManager.InpoutDriverPath), backend.RegisteredKernelDrivers);
+    }
+
     private sealed class FakeServiceControlBackend : IServiceControlBackend
     {
         private readonly Dictionary<string, ServiceEntryStatus> _services = new(StringComparer.OrdinalIgnoreCase);
@@ -380,6 +397,7 @@ public sealed class AcerServiceManagerTests : IDisposable
         public List<string> StartTypeChanges { get; } = new();
         public List<string> KilledProcesses { get; } = new();
         public List<(string Source, string Destination)> CopiedFiles { get; } = new();
+        public List<(string ServiceName, string DriverPath)> RegisteredKernelDrivers { get; } = new();
 
         public static FakeServiceControlBackend CreateWithAllServicesAutoRunning()
         {
@@ -490,6 +508,13 @@ public sealed class AcerServiceManagerTests : IDisposable
             }
 
             CopiedFiles.Add((source, destination));
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult RegisterKernelDriverService(string serviceName, string driverPath)
+        {
+            RegisteredKernelDrivers.Add((serviceName, driverPath));
+            _services[serviceName] = new ServiceEntryStatus(serviceName, ServiceGroup.EcDriver, Exists: true, State: "Running", StartType: "auto");
             return HardwareResult.Ok();
         }
     }

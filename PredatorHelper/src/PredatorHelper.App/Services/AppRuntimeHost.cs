@@ -1,0 +1,529 @@
+using System.Diagnostics;
+using PredatorHelper.Core.Config;
+using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Ec;
+using PredatorHelper.Core.Hardware.Gpu;
+using PredatorHelper.Core.Hardware.System;
+using PredatorHelper.Core.Hardware.Wmi;
+using PredatorHelper.Core.Services;
+
+namespace PredatorHelper.App.Services;
+
+public sealed record LiveHardwareSnapshot(
+    ThermalSnapshot? Thermal,
+    CpuTelemetry? Cpu,
+    GpuTelemetry? Gpu,
+    BatteryTelemetry? Battery,
+    IReadOnlyList<NvmeSmartSummary> NvmeDrives,
+    double WorkingSetMb,
+    bool EcAvailable,
+    DateTimeOffset Timestamp);
+
+public sealed class AppRuntimeHost : IDisposable
+{
+    private readonly AppConfigStore _configStore;
+    private readonly IAcerGamingWmi _gamingWmi;
+    private readonly IAcerBatteryWmi _batteryWmi;
+    private readonly IIt5570EcClient _ecClient;
+    private readonly INvApiController _nvApi;
+    private readonly IDisplayController _display;
+    private readonly IPowerPlanWatcher _powerWatcher;
+    private readonly ISessionDisplayWatcher _sessionWatcher;
+    private readonly IRawInputHotkeyListener _rawInputListener;
+    private readonly IWindowsKeyFilter _windowsKeyFilter;
+    private readonly IProcessSnapshotProvider _processProvider;
+    private readonly Func<HardwareResult<BatteryTelemetry>> _readBatteryTelemetry;
+    private readonly Func<CpuTelemetry> _readCpuTelemetry;
+    private readonly Func<IReadOnlyList<NvmeSmartSummary>> _readNvmeSmart;
+    private readonly bool _ownsTelemetryResources;
+    private readonly CpuTelemetryReader? _ownedCpuReader;
+    private readonly BatterySmartMonitor? _ownedBatteryMonitor;
+    private readonly object _sync = new();
+
+    private AppConfig _currentConfig;
+    private LiveHardwareSnapshot _currentTelemetry;
+    private ITimer? _pollTimer;
+    private int _pollInProgress;
+    private int _disposed;
+
+    public AppRuntimeHost()
+        : this(CreateLiveRuntimeParts())
+    {
+    }
+
+    private AppRuntimeHost((
+        AppConfigStore ConfigStore,
+        IAcerGamingWmi GamingWmi,
+        IAcerBatteryWmi BatteryWmi,
+        IIt5570EcClient EcClient,
+        INvApiController NvApi,
+        IDisplayController Display,
+        IPowerPlanWatcher PowerWatcher,
+        ISessionDisplayWatcher SessionWatcher,
+        IRawInputHotkeyListener RawInput,
+        IWindowsKeyFilter WinKey,
+        IProcessSnapshotProvider ProcessProvider,
+        IServiceControlBackend ServiceBackend,
+        ITaskSchedulerBackend SchedulerBackend,
+        CpuTelemetryReader CpuReader,
+        BatterySmartMonitor BatteryMonitor) live)
+        : this(
+            live.ConfigStore,
+            live.GamingWmi,
+            live.BatteryWmi,
+            live.EcClient,
+            live.NvApi,
+            live.Display,
+            live.PowerWatcher,
+            live.SessionWatcher,
+            live.RawInput,
+            live.WinKey,
+            live.ProcessProvider,
+            live.ServiceBackend,
+            live.SchedulerBackend,
+            live.BatteryMonitor.ReadBatteryTelemetry,
+            live.CpuReader.Read,
+            () =>
+            {
+                HardwareResult<IReadOnlyList<NvmeSmartSummary>> res = live.BatteryMonitor.ReadNvmeHealth();
+                return res.IsOk && res.Value is not null ? res.Value : [];
+            },
+            ownsTelemetryResources: true,
+            ownedCpuReader: live.CpuReader,
+            ownedBatteryMonitor: live.BatteryMonitor)
+    {
+    }
+
+    internal AppRuntimeHost(
+        AppConfigStore configStore,
+        IAcerGamingWmi gamingWmi,
+        IAcerBatteryWmi batteryWmi,
+        IIt5570EcClient ecClient,
+        INvApiController nvApi,
+        IDisplayController display,
+        IPowerPlanWatcher powerWatcher,
+        ISessionDisplayWatcher sessionWatcher,
+        IRawInputHotkeyListener rawInputListener,
+        IWindowsKeyFilter windowsKeyFilter,
+        IProcessSnapshotProvider processProvider,
+        IServiceControlBackend serviceBackend,
+        ITaskSchedulerBackend taskSchedulerBackend,
+        Func<HardwareResult<BatteryTelemetry>>? readBatteryTelemetry = null,
+        Func<CpuTelemetry>? readCpuTelemetry = null,
+        Func<IReadOnlyList<NvmeSmartSummary>>? readNvmeSmart = null,
+        bool ownsTelemetryResources = false,
+        CpuTelemetryReader? ownedCpuReader = null,
+        BatterySmartMonitor? ownedBatteryMonitor = null,
+        IAudioSpectrumProvider? audioProvider = null,
+        ITypingActivitySource? typingSource = null,
+        IScreenAmbientSampler? screenSampler = null)
+    {
+        _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
+        _gamingWmi = gamingWmi ?? throw new ArgumentNullException(nameof(gamingWmi));
+        _batteryWmi = batteryWmi ?? throw new ArgumentNullException(nameof(batteryWmi));
+        _ecClient = ecClient ?? throw new ArgumentNullException(nameof(ecClient));
+        _nvApi = nvApi ?? throw new ArgumentNullException(nameof(nvApi));
+        _display = display ?? throw new ArgumentNullException(nameof(display));
+        _powerWatcher = powerWatcher ?? throw new ArgumentNullException(nameof(powerWatcher));
+        _sessionWatcher = sessionWatcher ?? throw new ArgumentNullException(nameof(sessionWatcher));
+        _rawInputListener = rawInputListener ?? throw new ArgumentNullException(nameof(rawInputListener));
+        _windowsKeyFilter = windowsKeyFilter ?? throw new ArgumentNullException(nameof(windowsKeyFilter));
+        _processProvider = processProvider ?? throw new ArgumentNullException(nameof(processProvider));
+
+        _ownsTelemetryResources = ownsTelemetryResources;
+        _ownedCpuReader = ownedCpuReader;
+        _ownedBatteryMonitor = ownedBatteryMonitor;
+        _readBatteryTelemetry = readBatteryTelemetry ?? (() => HardwareResult<BatteryTelemetry>.Fail(HardwareStatus.Unavailable));
+        _readCpuTelemetry = readCpuTelemetry ?? (() => new CpuTelemetry(null, null));
+        _readNvmeSmart = readNvmeSmart ?? (() => []);
+
+        _currentConfig = AppConfig.CreateDefault();
+        _currentTelemetry = new LiveHardwareSnapshot(null, null, null, null, [], 0, false, DateTimeOffset.UtcNow);
+
+        FanCurveEngine = new FanCurveEngine(gamingWmi);
+        ModeLedDaemon = new ModeLedDaemon(ecClient);
+        BatteryCalibration = new BatteryCalibrationController(batteryWmi, _readBatteryTelemetry);
+        ServiceManager = new AcerServiceManager(serviceBackend);
+        TaskScheduler = new TaskSchedulerHelper(taskSchedulerBackend);
+
+        var rgbDriver = new FastKeyboardRgbDriver(ecClient);
+        RgbAnimationEngine = new RgbAnimationEngine(
+            gamingWmi,
+            rgbDriver,
+            ecClient,
+            modeLedDaemon: ModeLedDaemon,
+            sessionDisplayWatcher: sessionWatcher,
+            audioProvider: audioProvider,
+            typingSource: typingSource,
+            screenSampler: screenSampler);
+
+        var calibrationGuardedBattery = new CalibrationGuardedBatteryWmi(_batteryWmi, () =>
+            BatteryCalibration.CurrentStatus.Phase == BatteryCalibrationPhase.ActiveInFirmware);
+
+        ScenarioEngine = new ScenarioEngine(
+            gamingWmi,
+            nvApi,
+            display,
+            FanCurveEngine,
+            ModeLedDaemon,
+            powerWatcher,
+            processProvider,
+            windowsKeyFilter,
+            calibrationGuardedBattery,
+            RgbAnimationEngine);
+
+        _rawInputListener.InputReceived += OnRawInputReceived;
+    }
+
+    public AppConfigStore ConfigStore => _configStore;
+    public AppConfig CurrentConfig { get { lock (_sync) return _currentConfig; } }
+    public LiveHardwareSnapshot CurrentTelemetry { get { lock (_sync) return _currentTelemetry; } }
+
+    public IAcerGamingWmi GamingWmi => _gamingWmi;
+    public IAcerBatteryWmi BatteryWmi => _batteryWmi;
+    public IIt5570EcClient EcClient => _ecClient;
+    public INvApiController NvApiController => _nvApi;
+    public IDisplayController DisplayController => _display;
+    public IPowerPlanWatcher PowerWatcher => _powerWatcher;
+    public ISessionDisplayWatcher SessionDisplayWatcher => _sessionWatcher;
+    public IProcessSnapshotProvider ProcessProvider => _processProvider;
+    public IWindowsKeyFilter WindowsKeyFilter => _windowsKeyFilter;
+    public FanCurveEngine FanCurveEngine { get; }
+    public ModeLedDaemon ModeLedDaemon { get; }
+    public RgbAnimationEngine RgbAnimationEngine { get; }
+    public ScenarioEngine ScenarioEngine { get; }
+    public BatteryCalibrationController BatteryCalibration { get; }
+    public AcerServiceManager ServiceManager { get; }
+    public TaskSchedulerHelper TaskScheduler { get; }
+
+    public event Action<LiveHardwareSnapshot>? TelemetryUpdated;
+    public event Action<AppConfig>? ConfigChanged;
+    public event Action? PopupToggleRequested;
+
+    public async Task<HardwareResult> InitializeAsync(CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        ConfigLoadResult loaded = _configStore.Load();
+        lock (_sync)
+        {
+            _currentConfig = loaded.Config;
+        }
+
+        _ = _ecClient.Initialize();
+
+        if (_powerWatcher is WindowsPowerPlanWatcher winPower)
+        {
+            _ = winPower.Start();
+        }
+
+        if (_sessionWatcher is WindowsSessionDisplayWatcher winSession)
+        {
+            _ = winSession.Start();
+        }
+
+        _ = _rawInputListener.Start();
+
+        // Review Focus #2: query calibration status BEFORE applying startup config so we never clobber an active cycle.
+        _ = BatteryCalibration.PollStatus();
+
+        HardwareResult applyRes = await ScenarioEngine.ApplyConfigAsync(loaded.Config, ct).ConfigureAwait(false);
+        FanCurveEngine.StartBackgroundLoop();
+        ModeLedDaemon.StartBackgroundLoop();
+
+        RefreshTelemetryOnce();
+        StartBackgroundPollTimer();
+
+        return applyRes;
+    }
+
+    public async Task<HardwareResult> SaveAndApplyConfigAsync(AppConfig updated, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(updated);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        HardwareResult saveRes = _configStore.Save(updated);
+        if (!saveRes.IsOk)
+        {
+            return saveRes;
+        }
+
+        lock (_sync)
+        {
+            _currentConfig = updated;
+        }
+
+        ConfigChanged?.Invoke(updated);
+        return await ScenarioEngine.ApplyConfigAsync(updated, ct).ConfigureAwait(false);
+    }
+
+    public LiveHardwareSnapshot RefreshTelemetryOnce()
+    {
+        ThermalSnapshot? thermal = null;
+        HardwareResult<ThermalSnapshot> thermRes = _gamingWmi.ReadThermalSnapshot();
+        if (thermRes.IsOk)
+        {
+            thermal = thermRes.Value;
+        }
+
+        CpuTelemetry? cpu = null;
+        try
+        {
+            cpu = _readCpuTelemetry();
+        }
+        catch
+        {
+            // Ignore transient PDH errors.
+        }
+
+        GpuTelemetry? gpu = null;
+        if (_nvApi.IsAvailable)
+        {
+            HardwareResult<GpuTelemetry> gpuRes = _nvApi.ReadTelemetry();
+            if (gpuRes.IsOk)
+            {
+                gpu = gpuRes.Value;
+            }
+        }
+
+        BatteryTelemetry? battery = null;
+        HardwareResult<BatteryTelemetry> battRes = _readBatteryTelemetry();
+        if (battRes.IsOk)
+        {
+            battery = battRes.Value;
+        }
+
+        IReadOnlyList<NvmeSmartSummary> nvme = [];
+        try
+        {
+            nvme = _readNvmeSmart();
+        }
+        catch
+        {
+            // Ignore transient storage WMI errors.
+        }
+
+        double workingSetMb = 0;
+        try
+        {
+            using Process proc = Process.GetCurrentProcess();
+            workingSetMb = Math.Round(proc.WorkingSet64 / (1024.0 * 1024.0), 1);
+        }
+        catch
+        {
+            // Best-effort memory telemetry.
+        }
+
+        RgbAnimationEngine.UpdateLiveTelemetry(thermal, battery?.Percent);
+
+        var snapshot = new LiveHardwareSnapshot(
+            thermal,
+            cpu,
+            gpu,
+            battery,
+            nvme,
+            workingSetMb,
+            _ecClient.IsAvailable,
+            DateTimeOffset.UtcNow);
+
+        lock (_sync)
+        {
+            _currentTelemetry = snapshot;
+        }
+
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            TelemetryUpdated?.Invoke(snapshot);
+        }
+
+        return snapshot;
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        _rawInputListener.InputReceived -= OnRawInputReceived;
+
+        ITimer? timerToDispose;
+        bool restoreStockLed;
+        lock (_sync)
+        {
+            timerToDispose = _pollTimer;
+            _pollTimer = null;
+            restoreStockLed = _currentConfig.Global.RestoreStockModeLedOnExit;
+        }
+
+        timerToDispose?.Dispose();
+
+        // Review Focus #1: guarantee BIOS Auto fans, original display gamma ramp, stock Mode-LED, and hook unhooks.
+        SafeRun(() => _ = FanCurveEngine.EmergencyRestoreAuto());
+        SafeRun(() => _ = _display.RestoreGammaRamp());
+        if (restoreStockLed)
+        {
+            SafeRun(() => _ = ModeLedDaemon.RestoreStock());
+        }
+
+        SafeRun(() => ScenarioEngine.Dispose());
+        SafeRun(() => RgbAnimationEngine.Dispose());
+        SafeRun(() => FanCurveEngine.Dispose());
+        SafeRun(() => ModeLedDaemon.Dispose());
+        SafeRun(() => BatteryCalibration.Dispose());
+        SafeRun(() => _windowsKeyFilter.Dispose());
+        SafeRun(() => _rawInputListener.Dispose());
+        SafeRun(() => _sessionWatcher.Dispose());
+        SafeRun(() => _powerWatcher.Dispose());
+        SafeRun(() => _nvApi.Dispose());
+        SafeRun(() => _display.Dispose());
+        SafeRun(() => _ecClient.Dispose());
+
+        if (_ownsTelemetryResources)
+        {
+            SafeRun(() => _ownedCpuReader?.Dispose());
+        }
+    }
+
+    private void StartBackgroundPollTimer()
+    {
+        lock (_sync)
+        {
+            if (_disposed != 0 || _pollTimer is not null)
+            {
+                return;
+            }
+
+            _pollTimer = TimeProvider.System.CreateTimer(
+                _ => _ = PollBackgroundAsync(),
+                null,
+                TimeSpan.FromSeconds(2),
+                TimeSpan.FromSeconds(2));
+        }
+    }
+
+    private async Task PollBackgroundAsync()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Interlocked.CompareExchange(ref _pollInProgress, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _ = RefreshTelemetryOnce();
+
+            if (BatteryCalibration.CurrentStatus.Phase == BatteryCalibrationPhase.ActiveInFirmware)
+            {
+                _ = BatteryCalibration.PollStatus();
+            }
+
+            _ = await ScenarioEngine.EvaluateRunningProcessesAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[AppRuntimeHost] Background poll error: {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _pollInProgress, 0);
+        }
+    }
+
+    private void OnRawInputReceived(RawInputKeyEvent evt)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || evt.Kind != RawInputEventKind.Keyboard)
+        {
+            return;
+        }
+
+        GlobalHardwareConfig global;
+        lock (_sync)
+        {
+            global = _currentConfig.Global;
+        }
+
+        if (RawInputParser.TryMatchPredatorKey(evt, global.PredatorKeyMakeCode, global.PredatorKeyFlags))
+        {
+            PopupToggleRequested?.Invoke();
+        }
+    }
+
+    private static void SafeRun(Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[AppRuntimeHost] Shutdown cleanup warning: {ex.Message}");
+        }
+    }
+
+    private static (
+        AppConfigStore ConfigStore,
+        IAcerGamingWmi GamingWmi,
+        IAcerBatteryWmi BatteryWmi,
+        IIt5570EcClient EcClient,
+        INvApiController NvApi,
+        IDisplayController Display,
+        IPowerPlanWatcher PowerWatcher,
+        ISessionDisplayWatcher SessionWatcher,
+        IRawInputHotkeyListener RawInput,
+        IWindowsKeyFilter WinKey,
+        IProcessSnapshotProvider ProcessProvider,
+        IServiceControlBackend ServiceBackend,
+        ITaskSchedulerBackend SchedulerBackend,
+        CpuTelemetryReader CpuReader,
+        BatterySmartMonitor BatteryMonitor) CreateLiveRuntimeParts()
+    {
+        var wmiTransport = new SystemManagementWmiTransport();
+        return (
+            new AppConfigStore(),
+            new AcerGamingWmi(wmiTransport),
+            new AcerBatteryWmi(wmiTransport),
+            new It5570EcClient(new InpoutPortIo()),
+            new NvApiController(),
+            new DisplayController(),
+            new WindowsPowerPlanWatcher(),
+            new WindowsSessionDisplayWatcher(),
+            new RawInputHotkeyListener(),
+            new WindowsKeyFilter(),
+            new WindowsProcessSnapshotProvider(),
+            new WindowsServiceControlBackend(),
+            new ComTaskSchedulerBackend(),
+            new CpuTelemetryReader(),
+            new BatterySmartMonitor());
+    }
+
+    private sealed class CalibrationGuardedBatteryWmi : IAcerBatteryWmi
+    {
+        private readonly IAcerBatteryWmi _inner;
+        private readonly Func<bool> _isCalibrationActive;
+
+        public CalibrationGuardedBatteryWmi(IAcerBatteryWmi inner, Func<bool> isCalibrationActive)
+        {
+            _inner = inner;
+            _isCalibrationActive = isCalibrationActive;
+        }
+
+        public HardwareResult<BatteryHealthState> GetBatteryHealthStatus(byte batteryNo = 1) =>
+            _inner.GetBatteryHealthStatus(batteryNo);
+
+        public HardwareResult SetChargeLimit(bool enabled, byte batteryNo = 1) =>
+            _isCalibrationActive()
+                ? HardwareResult.Ok()
+                : _inner.SetChargeLimit(enabled, batteryNo);
+
+        public HardwareResult SetCalibrationMode(bool enabled, byte batteryNo = 1) =>
+            _inner.SetCalibrationMode(enabled, batteryNo);
+
+        public HardwareResult<WmiMethodOutput> GetBatteryFunctionDataRaw(byte functionMask) =>
+            _inner.GetBatteryFunctionDataRaw(functionMask);
+    }
+}

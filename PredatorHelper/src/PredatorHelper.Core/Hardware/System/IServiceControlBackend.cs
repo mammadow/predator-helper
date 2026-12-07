@@ -33,4 +33,7 @@ public interface IServiceControlBackend
     bool FileExists(string path);
 
     HardwareResult CopyFile(string source, string destination);
+
+    HardwareResult RegisterKernelDriverService(string serviceName, string driverPath) =>
+        HardwareResult.Fail(HardwareStatus.Unavailable, "Kernel driver registration is not supported by this backend.");
 }

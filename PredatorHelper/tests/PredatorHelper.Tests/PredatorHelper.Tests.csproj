@@ -2,6 +2,7 @@
 
   <PropertyGroup>
     <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
@@ -15,12 +16,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Using Include="System.IO" />
     <Using Include="Xunit" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\PredatorHelper.Core\PredatorHelper.Core.csproj" />
     <ProjectReference Include="..\..\src\PredatorHelper.Probe\PredatorHelper.Probe.csproj" />
+    <ProjectReference Include="..\..\src\PredatorHelper.App\PredatorHelper.App.csproj" />
   </ItemGroup>
 
 </Project>
