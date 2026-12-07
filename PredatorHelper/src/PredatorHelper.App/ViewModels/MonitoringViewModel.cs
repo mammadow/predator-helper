@@ -10,7 +10,7 @@ using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.App.ViewModels;
 
-public sealed record NvmeDriveItem(string Model, string DeviceId, string HealthText, string TempText, string WearText);
+public sealed record NvmeDriveItem(string Model, string DeviceId, bool IsHealthy, string HealthText, string TempText, string WearText);
 
 public sealed class MonitoringViewModel : ViewModelBase, IDisposable
 {
@@ -165,21 +165,21 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable
 
     public HardwareResult StartCalibration()
     {
-        HardwareResult res = _host.BatteryCalibration.StartCalibration();
+        HardwareResult res = _host.StartBatteryCalibration();
         SyncCalibrationStatus(_host.BatteryCalibration.CurrentStatus, res.IsOk ? null : res.Message);
         return res;
     }
 
     public HardwareResult CancelCalibration()
     {
-        HardwareResult res = _host.BatteryCalibration.CancelCalibration();
+        HardwareResult res = _host.CancelBatteryCalibration();
         SyncCalibrationStatus(_host.BatteryCalibration.CurrentStatus, res.IsOk ? null : res.Message);
         return res;
     }
 
     public void PollCalibration()
     {
-        HardwareResult<BatteryCalibrationStatus> poll = _host.BatteryCalibration.PollStatus();
+        HardwareResult<BatteryCalibrationStatus> poll = _host.PollBatteryCalibration();
         SyncCalibrationStatus(poll.IsOk && poll.Value is not null ? poll.Value : _host.BatteryCalibration.CurrentStatus, poll.IsOk ? null : poll.Message);
     }
 
@@ -273,6 +273,7 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable
             NvmeDrives.Add(new NvmeDriveItem(
                 d.Model,
                 d.DeviceId,
+                d.Healthy,
                 d.Healthy ? "Healthy" : "Warning",
                 d.TemperatureC is int t ? $"{t} °C" : "-- °C",
                 d.WearPercent is int w ? $"{w}% used" : "--%"));

@@ -203,9 +203,26 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         get => _selectedRefreshHz;
         set
         {
-            if (SetProperty(ref _selectedRefreshHz, value) && !_isSyncing)
+            if (SetProperty(ref _selectedRefreshHz, value))
             {
-                _ = SetRefreshRateAsync(value);
+                OnPropertyChanged(nameof(SelectedRefreshOption));
+                if (!_isSyncing)
+                {
+                    _ = SetRefreshRateAsync(value);
+                }
+            }
+        }
+    }
+
+    public RefreshRateOption? SelectedRefreshOption
+    {
+        get => RefreshRateOptions.FirstOrDefault(o => o.Hz == _selectedRefreshHz) ?? RefreshRateOptions.FirstOrDefault();
+        set
+        {
+            int? hz = value?.Hz;
+            if (_selectedRefreshHz != hz)
+            {
+                SelectedRefreshHz = hz;
             }
         }
     }
@@ -323,15 +340,21 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
     public async Task<HardwareResult> SelectBaseScenarioAsync(string scenarioId, CancellationToken ct = default)
     {
         AppConfig current = _host.CurrentConfig;
-        if (!current.Scenarios.Any(s => string.Equals(s.Id, scenarioId, StringComparison.OrdinalIgnoreCase)))
+        ScenarioProfile? target = current.Scenarios.FirstOrDefault(s =>
+            string.Equals(s.Id, scenarioId, StringComparison.OrdinalIgnoreCase));
+        if (target is null)
         {
             return HardwareResult.Fail(HardwareStatus.InvalidArgument, $"Unknown scenario '{scenarioId}'.");
         }
 
-        AppConfig updated = current with { ActiveBaseScenarioId = scenarioId };
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(updated, ct).ConfigureAwait(false);
-        SetStatus(res, $"Scenario switched to {updated.Scenarios.First(s => s.Id == scenarioId).Name}.");
-        SyncFromRuntime();
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(
+            cfg => cfg with { ActiveBaseScenarioId = target.Id },
+            ct);
+        _marshalToUi(() =>
+        {
+            SetStatus(res, $"Scenario switched to {target.Name}.");
+            SyncFromRuntime();
+        });
         return res;
     }
 
@@ -339,51 +362,64 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
     {
         if (mode == ThermalMode.Turbo && !_host.PowerWatcher.IsOnAcPower)
         {
-            StatusMessage = "Turbo thermal mode requires AC power.";
-            SyncFromRuntime();
+            _marshalToUi(() =>
+            {
+                StatusMessage = "Turbo thermal mode requires AC power.";
+                SyncFromRuntime();
+            });
             return HardwareResult.Fail(HardwareStatus.RejectedByFirmware, "Turbo thermal mode requires AC power.");
         }
 
-        AppConfig updated = UpdateEditableScenario(scenario =>
-            _host.PowerWatcher.IsOnAcPower
-                ? scenario with { AcMode = mode }
-                : scenario with { DcMode = mode });
-
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(updated, ct).ConfigureAwait(false);
-        SetStatus(res, $"Mode set to {mode}.");
-        SyncFromRuntime();
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(
+            cfg => TransformEditableScenario(cfg, scenario =>
+                _host.PowerWatcher.IsOnAcPower
+                    ? scenario with { AcMode = mode }
+                    : scenario with { DcMode = mode }),
+            ct);
+        _marshalToUi(() =>
+        {
+            SetStatus(res, $"Mode set to {mode}.");
+            SyncFromRuntime();
+        });
         return res;
     }
 
     public async Task<HardwareResult> SetFanModeAsync(FanMode fanMode, CancellationToken ct = default)
     {
-        AppConfig updated = UpdateEditableScenario(scenario => scenario with { FanMode = fanMode });
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(updated, ct).ConfigureAwait(false);
-        SetStatus(res, $"Fans set to {fanMode}.");
-        SyncFromRuntime();
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(
+            cfg => TransformEditableScenario(cfg, scenario => scenario with { FanMode = fanMode }),
+            ct);
+        _marshalToUi(() =>
+        {
+            SetStatus(res, $"Fans set to {fanMode}.");
+            SyncFromRuntime();
+        });
         return res;
     }
 
     public async Task<HardwareResult> SetRefreshRateAsync(int? hz, CancellationToken ct = default)
     {
-        AppConfig updated = UpdateEditableScenario(scenario => scenario with { RefreshRateOverrideHz = hz });
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(updated, ct).ConfigureAwait(false);
-        SetStatus(res, hz is int rate ? $"Refresh rate set to {rate} Hz." : "Refresh rate set to Auto.");
-        SyncFromRuntime();
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(
+            cfg => TransformEditableScenario(cfg, scenario => scenario with { RefreshRateOverrideHz = hz }),
+            ct);
+        _marshalToUi(() =>
+        {
+            SetStatus(res, hz is int rate ? $"Refresh rate set to {rate} Hz." : "Refresh rate set to Auto.");
+            SyncFromRuntime();
+        });
         return res;
     }
 
     public async Task<HardwareResult> SetBlueLightLevelAsync(BlueLightLevel level, CancellationToken ct = default)
     {
-        AppConfig current = _host.CurrentConfig;
-        AppConfig updated = current with
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(
+            cfg => cfg with { Global = cfg.Global with { BlueLight = level } },
+            ct);
+        _marshalToUi(() =>
         {
-            Global = current.Global with { BlueLight = level },
-        };
-
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(updated, ct).ConfigureAwait(false);
-        SetStatus(res, $"Blue light filter: {level}.");
-        SyncFromRuntime();
+            SetStatus(res, $"Blue light filter: {level}.");
+            SyncFromRuntime();
+        });
         return res;
     }
 
@@ -391,67 +427,72 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
     {
         if (_host.BatteryCalibration.CurrentStatus.Phase == BatteryCalibrationPhase.ActiveInFirmware)
         {
-            StatusMessage = "Cannot toggle 80% charge limit while battery calibration is active.";
-            SyncFromRuntime();
-            return HardwareResult.Fail(HardwareStatus.RejectedByFirmware, StatusMessage);
+            const string msg = "Cannot toggle 80% charge limit while battery calibration is active.";
+            _marshalToUi(() =>
+            {
+                StatusMessage = msg;
+                SyncFromRuntime();
+            });
+            return HardwareResult.Fail(HardwareStatus.RejectedByFirmware, msg);
         }
 
-        AppConfig current = _host.CurrentConfig;
-        AppConfig updated = current with
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(
+            cfg => cfg with { Global = cfg.Global with { BatteryChargeLimit80 = enabled } },
+            ct);
+        _marshalToUi(() =>
         {
-            Global = current.Global with { BatteryChargeLimit80 = enabled },
-        };
-
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(updated, ct).ConfigureAwait(false);
-        SetStatus(res, enabled ? "80% charge limit enabled." : "100% battery charge allowed.");
-        SyncFromRuntime();
+            SetStatus(res, enabled ? "80% charge limit enabled." : "100% battery charge allowed.");
+            SyncFromRuntime();
+        });
         return res;
     }
 
     public async Task<HardwareResult> SetKeyboardLightingEnabledAsync(bool enabled, CancellationToken ct = default)
     {
-        AppConfig current = _host.CurrentConfig;
-        ScenarioProfile target = ResolveEditableScenario(current);
-        KeyboardLightingConfig nextLighting;
-
-        if (!enabled)
-        {
-            if (IsLightingActive(target.Lighting))
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(
+            cfg => TransformEditableScenario(cfg, target =>
             {
-                _lastEnabledLighting = target.Lighting;
-            }
-
-            nextLighting = target.Lighting with
-            {
-                ActiveLayer = KeyboardLightingLayer.HardwareStatic,
-                StaticZones = target.Lighting.StaticZones with { Brightness = 0 },
-            };
-        }
-        else
-        {
-            if (IsLightingActive(target.Lighting))
-            {
-                nextLighting = target.Lighting;
-            }
-            else if (_lastEnabledLighting is { } saved && IsLightingActive(saved))
-            {
-                nextLighting = saved;
-            }
-            else
-            {
-                KeyboardLightingConfig fallback = AppConfig.CreateDefault().Scenarios[0].Lighting;
-                nextLighting = target.Lighting with
+                KeyboardLightingConfig nextLighting;
+                if (!enabled)
                 {
-                    ActiveLayer = KeyboardLightingLayer.HardwareStatic,
-                    StaticZones = target.Lighting.StaticZones with { Brightness = fallback.StaticZones.Brightness },
-                };
-            }
-        }
+                    if (IsLightingActive(target.Lighting))
+                    {
+                        _lastEnabledLighting = target.Lighting;
+                    }
 
-        AppConfig updated = UpdateEditableScenario(scenario => scenario with { Lighting = nextLighting });
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(updated, ct).ConfigureAwait(false);
-        SetStatus(res, enabled ? "Keyboard lighting enabled." : "Keyboard lighting turned off.");
-        SyncFromRuntime();
+                    nextLighting = target.Lighting with
+                    {
+                        ActiveLayer = KeyboardLightingLayer.HardwareStatic,
+                        StaticZones = target.Lighting.StaticZones with { Brightness = 0 },
+                    };
+                }
+                else if (IsLightingActive(target.Lighting))
+                {
+                    nextLighting = target.Lighting;
+                }
+                else if (_lastEnabledLighting is { } saved && IsLightingActive(saved))
+                {
+                    nextLighting = saved;
+                }
+                else
+                {
+                    KeyboardLightingConfig fallback = AppConfig.CreateDefault().Scenarios[0].Lighting;
+                    nextLighting = target.Lighting with
+                    {
+                        ActiveLayer = KeyboardLightingLayer.HardwareStatic,
+                        StaticZones = target.Lighting.StaticZones with { Brightness = fallback.StaticZones.Brightness },
+                    };
+                }
+
+                return target with { Lighting = nextLighting };
+            }),
+            ct);
+
+        _marshalToUi(() =>
+        {
+            SetStatus(res, enabled ? "Keyboard lighting enabled." : "Keyboard lighting turned off.");
+            SyncFromRuntime();
+        });
         return res;
     }
 
@@ -546,6 +587,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
 
             RebuildRefreshRates();
             SelectedRefreshHz = active.RefreshRateOverrideHz;
+            OnPropertyChanged(nameof(SelectedRefreshOption));
             SelectedBlueLight = cfg.Global.BlueLight;
             BatteryChargeLimit80 = cfg.Global.BatteryChargeLimit80;
             IsBatteryCalibrationActive = _host.BatteryCalibration.CurrentStatus.Phase == BatteryCalibrationPhase.ActiveInFirmware;
@@ -645,15 +687,14 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             ?? cfg.Scenarios[0];
     }
 
-    private AppConfig UpdateEditableScenario(Func<ScenarioProfile, ScenarioProfile> transform)
+    private AppConfig TransformEditableScenario(AppConfig cfg, Func<ScenarioProfile, ScenarioProfile> transform)
     {
-        AppConfig current = _host.CurrentConfig;
-        string targetId = ResolveEditableScenario(current).Id;
-        List<ScenarioProfile> nextScenarios = current.Scenarios
+        string targetId = ResolveEditableScenario(cfg).Id;
+        List<ScenarioProfile> nextScenarios = cfg.Scenarios
             .Select(s => string.Equals(s.Id, targetId, StringComparison.OrdinalIgnoreCase) ? transform(s) : s)
             .ToList();
 
-        return current with { Scenarios = nextScenarios };
+        return cfg with { Scenarios = nextScenarios };
     }
 
     private void SetStatus(HardwareResult result, string okMessage)

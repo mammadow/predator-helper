@@ -137,8 +137,22 @@ public sealed class TrayIconHost : IDisposable
             _currentIconHandle = 0;
         }
 
-        _hwndSource.RemoveHook(WndProc);
-        _hwndSource.Dispose();
+        try
+        {
+            _hwndSource.RemoveHook(WndProc);
+            if (_hwndSource.CheckAccess())
+            {
+                _hwndSource.Dispose();
+            }
+            else if (!_hwndSource.Dispatcher.HasShutdownStarted)
+            {
+                _ = _hwndSource.Dispatcher.BeginInvoke(() => _hwndSource.Dispose());
+            }
+        }
+        catch
+        {
+            // Ignore cross-thread / shutdown teardown failures during crash cleanup.
+        }
     }
 
     private static MenuItem CreateMenuItem(string header, Action clickHandler)
@@ -160,6 +174,7 @@ public sealed class TrayIconHost : IDisposable
             }
             else if (mouseMsg is WmRButtonUp or WmContextMenu)
             {
+                _ = Win32TrayNative.SetForegroundWindow(_hwndSource.Handle);
                 ContextMenu menu = _contextMenu ?? BuildDefaultContextMenu();
                 menu.IsOpen = true;
                 handled = true;
@@ -347,5 +362,8 @@ public sealed class TrayIconHost : IDisposable
 
         [DllImport("user32.dll")]
         internal static extern bool DestroyIcon(nint hIcon);
+
+        [DllImport("user32.dll")]
+        internal static extern bool SetForegroundWindow(nint hWnd);
     }
 }

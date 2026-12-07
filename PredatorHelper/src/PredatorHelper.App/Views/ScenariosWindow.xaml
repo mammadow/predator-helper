@@ -68,8 +68,7 @@
                             <StackPanel Grid.Column="4">
                                 <TextBlock Text="Refresh Rate" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,2" />
                                 <ComboBox ItemsSource="{Binding RefreshRateOptions}"
-                                          SelectedValue="{Binding RefreshRateOverrideHz}"
-                                          SelectedValuePath="Hz"
+                                          SelectedItem="{Binding SelectedRefreshOption}"
                                           DisplayMemberPath="Label"
                                           Height="26" />
                             </StackPanel>
@@ -104,7 +103,9 @@
                         <CheckBox Content="Show Mode-Change OSD Toast" IsChecked="{Binding ShowModeOsd}" Margin="0,0,16,0" />
                         <CheckBox Content="Auto 60 Hz on Battery" IsChecked="{Binding Auto60HzOnBattery}" Margin="0,0,16,0" />
                         <CheckBox Content="30s Keyboard Backlight Timeout" IsChecked="{Binding KeyboardTimeout30s}" Margin="0,0,16,0" />
-                        <CheckBox Content="LCD Overdrive" IsChecked="{Binding LcdOverdrive}" />
+                        <CheckBox Content="LCD Overdrive" IsChecked="{Binding LcdOverdrive}" Margin="0,0,16,0" />
+                        <CheckBox Content="USB Power-Off Charging" IsChecked="{Binding UsbPowerOffCharging}" Margin="0,0,16,0" />
+                        <CheckBox Content="Boot Animation Sound" IsChecked="{Binding BootAnimationSound}" />
                     </WrapPanel>
                 </StackPanel>
             </DockPanel>

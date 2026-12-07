@@ -100,4 +100,29 @@ public sealed class ScenariosAndMonitoringViewModelTests
         Assert.True(vm.CancelCalibration().IsOk);
         Assert.Equal(BatteryCalibrationPhase.Cancelled, vm.CalibrationPhase);
     }
+
+    [Fact]
+    public async Task AppRuntimeHost_DisposeCancelsAppInitiatedCalibration_AndConcurrentUpdatesDoNotLoseEdits()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+
+        // Concurrent atomic updates both survive.
+        Task<HardwareResult> t1 = rig.Host.UpdateAndApplyConfigAsync(cfg =>
+            cfg with { Global = cfg.Global with { ShowModeOsd = false } });
+        Task<HardwareResult> t2 = rig.Host.UpdateAndApplyConfigAsync(cfg =>
+            cfg with { Global = cfg.Global with { LcdOverdrive = false } });
+
+        HardwareResult[] results = await Task.WhenAll(t1, t2);
+        Assert.All(results, r => Assert.True(r.IsOk));
+
+        ConfigLoadResult reloaded = rig.ConfigStore.Load();
+        Assert.False(reloaded.Config.Global.ShowModeOsd);
+        Assert.False(reloaded.Config.Global.LcdOverdrive);
+
+        // App-initiated calibration gets cancelled cleanly on Host.Dispose().
+        Assert.True(rig.Host.StartBatteryCalibration().IsOk);
+        rig.Host.Dispose();
+        Assert.Contains(false, rig.BatteryWmi.CalibrationWrites);
+    }
 }

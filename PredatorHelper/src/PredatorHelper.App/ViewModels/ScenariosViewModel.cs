@@ -122,9 +122,26 @@ public sealed class ScenariosViewModel : ViewModelBase, IDisposable
         get => _refreshRateOverrideHz;
         set
         {
-            if (SetProperty(ref _refreshRateOverrideHz, value) && !_isSyncing)
+            if (SetProperty(ref _refreshRateOverrideHz, value))
             {
-                UpdateCurrentScenario(s => s with { RefreshRateOverrideHz = value });
+                OnPropertyChanged(nameof(SelectedRefreshOption));
+                if (!_isSyncing)
+                {
+                    UpdateCurrentScenario(s => s with { RefreshRateOverrideHz = value });
+                }
+            }
+        }
+    }
+
+    public RefreshRateOption? SelectedRefreshOption
+    {
+        get => RefreshRateOptions.FirstOrDefault(o => o.Hz == _refreshRateOverrideHz) ?? RefreshRateOptions.FirstOrDefault();
+        set
+        {
+            int? hz = value?.Hz;
+            if (_refreshRateOverrideHz != hz)
+            {
+                RefreshRateOverrideHz = hz;
             }
         }
     }
@@ -212,8 +229,8 @@ public sealed class ScenariosViewModel : ViewModelBase, IDisposable
             Scenarios = [.. Scenarios],
         };
 
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(updated, ct).ConfigureAwait(false);
-        StatusMessage = res.IsOk ? "Scenarios and hotkey settings saved." : (res.Message ?? "Failed saving scenarios.");
+        HardwareResult res = await _host.SaveAndApplyConfigAsync(updated, ct);
+        _marshalToUi(() => StatusMessage = res.IsOk ? "Scenarios and hotkey settings saved." : (res.Message ?? "Failed saving scenarios."));
         return res;
     }
 
@@ -396,6 +413,7 @@ public sealed class ScenariosViewModel : ViewModelBase, IDisposable
             AcMode = s.AcMode;
             DcMode = s.DcMode;
             RefreshRateOverrideHz = s.RefreshRateOverrideHz;
+            OnPropertyChanged(nameof(SelectedRefreshOption));
             LockWindowsKey = s.LockWindowsKey;
 
             LinkedExecutables.Clear();

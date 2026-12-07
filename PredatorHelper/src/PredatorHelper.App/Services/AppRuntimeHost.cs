@@ -39,10 +39,12 @@ public sealed class AppRuntimeHost : IDisposable
     private readonly CpuTelemetryReader? _ownedCpuReader;
     private readonly BatterySmartMonitor? _ownedBatteryMonitor;
     private readonly object _sync = new();
+    private readonly SemaphoreSlim _configGate = new(1, 1);
 
     private AppConfig _currentConfig;
     private LiveHardwareSnapshot _currentTelemetry;
     private ITimer? _pollTimer;
+    private bool _calibrationStartedByApp;
     private int _pollInProgress;
     private int _disposed;
 
@@ -242,6 +244,82 @@ public sealed class AppRuntimeHost : IDisposable
         ArgumentNullException.ThrowIfNull(updated);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
+        await _configGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            return await SaveAndApplyLockedAsync(updated, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _configGate.Release();
+        }
+    }
+
+    public async Task<HardwareResult> UpdateAndApplyConfigAsync(
+        Func<AppConfig, AppConfig> transform,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(transform);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        await _configGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            AppConfig current;
+            lock (_sync)
+            {
+                current = _currentConfig;
+            }
+
+            AppConfig updated = transform(current);
+            return await SaveAndApplyLockedAsync(updated, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _configGate.Release();
+        }
+    }
+
+    public HardwareResult StartBatteryCalibration()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        HardwareResult res = BatteryCalibration.StartCalibration();
+        if (res.IsOk)
+        {
+            Volatile.Write(ref _calibrationStartedByApp, true);
+        }
+
+        return res;
+    }
+
+    public HardwareResult CancelBatteryCalibration()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        HardwareResult res = BatteryCalibration.CancelCalibration();
+        if (BatteryCalibration.CurrentStatus.Phase != BatteryCalibrationPhase.ActiveInFirmware)
+        {
+            Volatile.Write(ref _calibrationStartedByApp, false);
+        }
+
+        return res;
+    }
+
+    public HardwareResult<BatteryCalibrationStatus> PollBatteryCalibration()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        HardwareResult<BatteryCalibrationStatus> res = BatteryCalibration.PollStatus();
+        if (res.IsOk && res.Value is not null && res.Value.Phase != BatteryCalibrationPhase.ActiveInFirmware)
+        {
+            Volatile.Write(ref _calibrationStartedByApp, false);
+        }
+
+        return res;
+    }
+
+    private async Task<HardwareResult> SaveAndApplyLockedAsync(AppConfig updated, CancellationToken ct)
+    {
         HardwareResult saveRes = _configStore.Save(updated);
         if (!saveRes.IsOk)
         {
@@ -359,18 +437,25 @@ public sealed class AppRuntimeHost : IDisposable
 
         timerToDispose?.Dispose();
 
-        // Review Focus #1: guarantee BIOS Auto fans, original display gamma ramp, stock Mode-LED, and hook unhooks.
+        // Stop background engines first so no software frame or curve tick races shutdown hardware restore.
+        SafeRun(() => ScenarioEngine.Dispose());
+        SafeRun(() => RgbAnimationEngine.Dispose());
         SafeRun(() => _ = FanCurveEngine.EmergencyRestoreAuto());
+        SafeRun(() => FanCurveEngine.Dispose());
         SafeRun(() => _ = _display.RestoreGammaRamp());
         if (restoreStockLed)
         {
             SafeRun(() => _ = ModeLedDaemon.RestoreStock());
         }
 
-        SafeRun(() => ScenarioEngine.Dispose());
-        SafeRun(() => RgbAnimationEngine.Dispose());
-        SafeRun(() => FanCurveEngine.Dispose());
         SafeRun(() => ModeLedDaemon.Dispose());
+        if (Volatile.Read(ref _calibrationStartedByApp) &&
+            BatteryCalibration.CurrentStatus.Phase == BatteryCalibrationPhase.ActiveInFirmware)
+        {
+            SafeRun(() => _ = BatteryCalibration.CancelCalibration());
+            Volatile.Write(ref _calibrationStartedByApp, false);
+        }
+
         SafeRun(() => BatteryCalibration.Dispose());
         SafeRun(() => _windowsKeyFilter.Dispose());
         SafeRun(() => _rawInputListener.Dispose());
@@ -379,6 +464,7 @@ public sealed class AppRuntimeHost : IDisposable
         SafeRun(() => _nvApi.Dispose());
         SafeRun(() => _display.Dispose());
         SafeRun(() => _ecClient.Dispose());
+        SafeRun(() => _configGate.Dispose());
 
         if (_ownsTelemetryResources)
         {

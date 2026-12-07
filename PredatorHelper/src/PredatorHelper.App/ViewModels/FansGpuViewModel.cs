@@ -194,45 +194,61 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
 
     public async Task<HardwareResult> SaveFansAsync(CancellationToken ct = default)
     {
-        AppConfig current = _host.CurrentConfig;
-        ScenarioProfile active = ResolveActiveScenario(current);
-        var nextCurve = new FanCurveConfig(
-            CpuPoints: [.. _cpuPoints],
-            GpuPoints: [.. _gpuPoints],
-            HysteresisC: _hysteresisC,
-            MinStepPercent: active.CustomFanCurve?.MinStepPercent ?? 2,
-            CpuEmergencyTempC: _cpuEmergencyTempC,
-            GpuEmergencyTempC: _gpuEmergencyTempC);
+        FanMode mode = _selectedFanMode;
+        int manualCpu = _manualCpuPercent;
+        int manualGpu = _manualGpuPercent;
+        int hyst = _hysteresisC;
+        int cpuEmerg = _cpuEmergencyTempC;
+        int gpuEmerg = _gpuEmergencyTempC;
+        List<FanCurvePoint> cpuPts = [.. _cpuPoints];
+        List<FanCurvePoint> gpuPts = [.. _gpuPoints];
 
-        List<ScenarioProfile> nextScenarios = current.Scenarios
-            .Select(s => string.Equals(s.Id, active.Id, StringComparison.OrdinalIgnoreCase)
-                ? s with
-                {
-                    FanMode = _selectedFanMode,
-                    ManualCpuFanPercent = _manualCpuPercent,
-                    ManualGpuFanPercent = _manualGpuPercent,
-                    CustomFanCurve = nextCurve,
-                }
-                : s)
-            .ToList();
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(cfg =>
+        {
+            ScenarioProfile active = ResolveActiveScenario(cfg);
+            var nextCurve = new FanCurveConfig(
+                CpuPoints: cpuPts,
+                GpuPoints: gpuPts,
+                HysteresisC: hyst,
+                MinStepPercent: active.CustomFanCurve?.MinStepPercent ?? 2,
+                CpuEmergencyTempC: cpuEmerg,
+                GpuEmergencyTempC: gpuEmerg);
 
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(current with { Scenarios = nextScenarios }, ct).ConfigureAwait(false);
-        StatusMessage = res.IsOk ? $"Fan settings saved ({_selectedFanMode})." : (res.Message ?? "Failed saving fan settings.");
+            List<ScenarioProfile> nextScenarios = cfg.Scenarios
+                .Select(s => string.Equals(s.Id, active.Id, StringComparison.OrdinalIgnoreCase)
+                    ? s with
+                    {
+                        FanMode = mode,
+                        ManualCpuFanPercent = manualCpu,
+                        ManualGpuFanPercent = manualGpu,
+                        CustomFanCurve = nextCurve,
+                    }
+                    : s)
+                .ToList();
+            return cfg with { Scenarios = nextScenarios };
+        }, ct);
+
+        _marshalToUi(() => StatusMessage = res.IsOk ? $"Fan settings saved ({mode})." : (res.Message ?? "Failed saving fan settings."));
         return res;
     }
 
     public async Task<HardwareResult> SaveGpuOcAsync(CancellationToken ct = default)
     {
-        AppConfig current = _host.CurrentConfig;
-        var nextDefaults = new Dictionary<ThermalMode, GpuClockOffset>(current.ModeGpuOcDefaults)
-        {
-            [_selectedOcMode] = new GpuClockOffset(OcCoreOffsetMhz, OcMemoryOffsetMhz),
-        };
+        ThermalMode targetMode = _selectedOcMode;
+        var offset = new GpuClockOffset(OcCoreOffsetMhz, OcMemoryOffsetMhz);
 
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(current with { ModeGpuOcDefaults = nextDefaults }, ct).ConfigureAwait(false);
-        StatusMessage = res.IsOk
-            ? $"GPU OC saved for {_selectedOcMode}: {OcCoreOffsetMhz:+#;-#;0} / {OcMemoryOffsetMhz:+#;-#;0} MHz."
-            : (res.Message ?? "Failed saving GPU OC.");
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(cfg =>
+        {
+            var nextDefaults = new Dictionary<ThermalMode, GpuClockOffset>(cfg.ModeGpuOcDefaults)
+            {
+                [targetMode] = offset,
+            };
+            return cfg with { ModeGpuOcDefaults = nextDefaults };
+        }, ct);
+
+        _marshalToUi(() => StatusMessage = res.IsOk
+            ? $"GPU OC saved for {targetMode}: {offset.CoreMhz:+#;-#;0} / {offset.MemoryMhz:+#;-#;0} MHz."
+            : (res.Message ?? "Failed saving GPU OC."));
         return res;
     }
 

@@ -277,14 +277,14 @@ public sealed class WindowsServiceControlBackend : IServiceControlBackend
             return HardwareResult.Fail(HardwareStatus.Unavailable, $"Driver file not found: {fullDriverPath}");
         }
 
-        const uint ScManagerCreateService = 0x0002;
+        const uint ScManagerAccess = 0x0003; // SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE
         const uint ServiceAllAccess = 0xF01FF;
         const uint ServiceKernelDriver = 0x00000001;
         const uint ServiceAutoStart = 0x00000002;
         const uint ServiceErrorNormal = 0x00000001;
         const int ErrorServiceExists = 1073;
 
-        nint scm = ScmNative.OpenSCManagerW(null, null, ScManagerCreateService);
+        nint scm = ScmNative.OpenSCManagerW(null, null, ScManagerAccess);
         if (scm == 0)
         {
             int err = Marshal.GetLastWin32Error();

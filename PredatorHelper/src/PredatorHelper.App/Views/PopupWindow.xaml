@@ -142,6 +142,8 @@
                                       Style="{StaticResource SegmentedToggleStyle}"
                                       IsChecked="{Binding IsTurboMode, Mode=OneWay}"
                                       IsEnabled="{Binding IsTurboAllowed}"
+                                      ToolTip="AC power required for Turbo mode"
+                                      ToolTipService.ShowOnDisabled="True"
                                       Command="{Binding SelectModeCommand}"
                                       CommandParameter="Turbo"
                                       Margin="4,0,0,0" />
@@ -191,8 +193,7 @@
                         <StackPanel Grid.Column="0">
                             <TextBlock Text="Refresh Rate" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,3" />
                             <ComboBox ItemsSource="{Binding RefreshRateOptions}"
-                                      SelectedValue="{Binding SelectedRefreshHz}"
-                                      SelectedValuePath="Hz"
+                                      SelectedItem="{Binding SelectedRefreshOption}"
                                       DisplayMemberPath="Label"
                                       Height="26" />
                         </StackPanel>

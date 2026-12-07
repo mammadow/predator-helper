@@ -83,6 +83,12 @@ public partial class OsdToastWindow : Window
         _hideTimer.Start();
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        _hideTimer.Stop();
+        base.OnClosed(e);
+    }
+
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);

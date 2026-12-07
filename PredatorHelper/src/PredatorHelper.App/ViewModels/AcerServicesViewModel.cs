@@ -33,6 +33,7 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     private bool _hasConflictingServices;
     private bool _hasServiceBackup;
     private bool _hasInpoutBackup;
+    private bool _isBusy;
     private string _statusMessage = string.Empty;
 
     public AcerServicesViewModel(
@@ -50,18 +51,18 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
             ? AcerServiceManager.DefaultInpoutBackupPath
             : inpoutBackupPath;
 
-        RefreshCommand = new RelayCommand(RefreshStatuses);
-        DisableBloatwareCommand = new RelayCommand(() => _ = DisableBloatware());
-        RestoreBloatwareCommand = new RelayCommand(() => _ = RestoreBloatware());
-        BackupInpoutCommand = new RelayCommand(() => _ = BackupInpoutDriver());
-        RecoverInpoutCommand = new RelayCommand(() => _ = RecoverInpoutDriver());
+        RefreshCommand = new RelayCommand(() => _ = RunBackgroundAsync(RefreshStatuses));
+        DisableBloatwareCommand = new RelayCommand(() => _ = RunBackgroundAsync(() => _ = DisableBloatware()), () => !IsBusy);
+        RestoreBloatwareCommand = new RelayCommand(() => _ = RunBackgroundAsync(() => _ = RestoreBloatware()), () => !IsBusy);
+        BackupInpoutCommand = new RelayCommand(() => _ = RunBackgroundAsync(() => _ = BackupInpoutDriver()), () => !IsBusy);
+        RecoverInpoutCommand = new RelayCommand(() => _ = RunBackgroundAsync(() => _ = RecoverInpoutDriver()), () => !IsBusy);
         ToggleOptionalServiceCommand = new RelayCommand(p =>
         {
             if (p is ServiceRowItem row)
             {
-                _ = SetOptionalServiceEnabled(row.ServiceName, !(row.IsRunning || row.IsEnabled));
+                _ = RunBackgroundAsync(() => _ = SetOptionalServiceEnabled(row.ServiceName, !(row.IsRunning || row.IsEnabled)));
             }
-        });
+        }, _ => !IsBusy);
 
         RefreshStatuses();
     }
@@ -104,6 +105,22 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     {
         get => _hasInpoutBackup;
         private set => SetProperty(ref _hasInpoutBackup, value);
+    }
+
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (SetProperty(ref _isBusy, value))
+            {
+                DisableBloatwareCommand.RaiseCanExecuteChanged();
+                RestoreBloatwareCommand.RaiseCanExecuteChanged();
+                BackupInpoutCommand.RaiseCanExecuteChanged();
+                RecoverInpoutCommand.RaiseCanExecuteChanged();
+                ToggleOptionalServiceCommand.RaiseCanExecuteChanged();
+            }
+        }
     }
 
     public string EcDriverBannerText => IsEcAvailable
@@ -160,9 +177,9 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     {
         HardwareResult res = _host.ServiceManager.DisableAcerBloatware(_backupJsonPath);
         RefreshStatuses();
-        StatusMessage = res.IsOk
+        SetStatus(res.IsOk
             ? $"Backed up & disabled conflicting Acer services ({Path.GetFileName(_backupJsonPath)})."
-            : (res.Message ?? "Failed disabling Acer bloatware.");
+            : (res.Message ?? "Failed disabling Acer bloatware."));
         return res;
     }
 
@@ -170,9 +187,9 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     {
         HardwareResult res = _host.ServiceManager.RestoreAcerBloatware(_backupJsonPath);
         RefreshStatuses();
-        StatusMessage = res.IsOk
+        SetStatus(res.IsOk
             ? "Restored Acer services from backup."
-            : (res.Message ?? "Failed restoring Acer services.");
+            : (res.Message ?? "Failed restoring Acer services."));
         return res;
     }
 
@@ -180,9 +197,9 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     {
         HardwareResult res = _host.ServiceManager.SetOptionalServiceEnabled(serviceName, enabled);
         RefreshStatuses();
-        StatusMessage = res.IsOk
+        SetStatus(res.IsOk
             ? $"Optional service '{serviceName}' {(enabled ? "enabled" : "disabled")}."
-            : (res.Message ?? $"Failed updating '{serviceName}'.");
+            : (res.Message ?? $"Failed updating '{serviceName}'."));
         return res;
     }
 
@@ -190,9 +207,9 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     {
         HardwareResult res = _host.ServiceManager.BackupInpoutDriver(_inpoutBackupPath);
         RefreshStatuses();
-        StatusMessage = res.IsOk
+        SetStatus(res.IsOk
             ? $"Backed up inpoutx64.sys to {_inpoutBackupPath}."
-            : (res.Message ?? "Failed backing up inpoutx64.sys.");
+            : (res.Message ?? "Failed backing up inpoutx64.sys."));
         return res;
     }
 
@@ -202,17 +219,38 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
         if (!regRes.IsOk)
         {
             RefreshStatuses();
-            StatusMessage = regRes.Message ?? "Failed registering inpoutx64 driver.";
+            SetStatus(regRes.Message ?? "Failed registering inpoutx64 driver.");
             return regRes;
         }
 
         HardwareResult initRes = _host.EcClient.Initialize();
         RefreshStatuses();
-        StatusMessage = initRes.IsOk
+        SetStatus(initRes.IsOk
             ? "inpoutx64 restored, registered as KERNEL_DRIVER (Auto), and EC initialized."
-            : $"Driver registered, EC init reported: {initRes.Message}";
+            : $"Driver registered, EC init reported: {initRes.Message}");
         return initRes;
     }
+
+    private async Task RunBackgroundAsync(Action work)
+    {
+        _marshalToUi(() => IsBusy = true);
+        try
+        {
+            await Task.Run(work);
+        }
+        finally
+        {
+            _marshalToUi(() => IsBusy = false);
+        }
+    }
+
+    private void SetStatus(string text) => _marshalToUi(() =>
+    {
+        if (!_disposed)
+        {
+            StatusMessage = text;
+        }
+    });
 
     public void Dispose()
     {

@@ -122,8 +122,8 @@
                 <StackPanel>
                     <DockPanel Margin="0,0,0,10">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                            <Button Content="Predator Turbo (+100 / +200)" Command="{Binding ApplyPredatorTurboPresetCommand}" Margin="0,0,8,0" />
-                            <Button Content="Reset Stock (0 / 0)" Command="{Binding ResetOcStockCommand}" Margin="0,0,8,0" />
+                            <Button Content="Predator Turbo (+100 / +200)" Command="{Binding ApplyPredatorTurboPresetCommand}" IsEnabled="{Binding NvApiAvailable}" Margin="0,0,8,0" />
+                            <Button Content="Reset Stock (0 / 0)" Command="{Binding ResetOcStockCommand}" IsEnabled="{Binding NvApiAvailable}" Margin="0,0,8,0" />
                             <Button Content="Apply &amp; Save OC" Command="{Binding SaveGpuOcCommand}" Style="{StaticResource AccentButtonStyle}" IsEnabled="{Binding NvApiAvailable}" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">

@@ -104,7 +104,18 @@
                                 <Border Background="{StaticResource BgBaseBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8" Margin="0,0,0,6">
                                     <DockPanel>
                                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                            <TextBlock Text="{Binding HealthText}" Foreground="{StaticResource AccentGreenBrush}" FontWeight="SemiBold" Margin="0,0,12,0" />
+                                            <TextBlock Text="{Binding HealthText}" FontWeight="SemiBold" Margin="0,0,12,0">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="{StaticResource AccentGreenBrush}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsHealthy}" Value="False">
+                                                                <Setter Property="Foreground" Value="{StaticResource AccentRedBrush}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
                                             <TextBlock Text="{Binding TempText}" Margin="0,0,12,0" />
                                             <TextBlock Text="{Binding WearText}" Foreground="{StaticResource TextMutedBrush}" />
                                         </StackPanel>

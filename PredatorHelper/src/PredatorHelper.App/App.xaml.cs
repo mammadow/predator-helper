@@ -11,6 +11,7 @@ public partial class App : Application
     private AppRuntimeHost? _runtimeHost;
     private TrayIconHost? _trayIconHost;
     private WindowCoordinator? _windowCoordinator;
+    private int _cleanedUp;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -66,16 +67,22 @@ public partial class App : Application
 
     private void CleanupRuntime()
     {
-        _windowCoordinator?.Dispose();
-        _windowCoordinator = null;
+        if (Interlocked.Exchange(ref _cleanedUp, 1) != 0)
+        {
+            return;
+        }
 
-        _trayIconHost?.Dispose();
-        _trayIconHost = null;
-
-        _runtimeHost?.Dispose();
+        // Hardware safety restore runs FIRST unconditionally, independent of UI thread affinity.
+        try { _runtimeHost?.Dispose(); } catch { }
         _runtimeHost = null;
 
-        _singleInstanceGuard?.Dispose();
+        try { _windowCoordinator?.Dispose(); } catch { }
+        _windowCoordinator = null;
+
+        try { _trayIconHost?.Dispose(); } catch { }
+        _trayIconHost = null;
+
+        try { _singleInstanceGuard?.Dispose(); } catch { }
         _singleInstanceGuard = null;
     }
 }

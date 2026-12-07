@@ -332,53 +332,89 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
             PulsarDirection,
             ParseOrDefault(PulsarColorHex, active.Lighting.Pulsar.Color));
 
+        List<RgbTimelineKeyframe> keyframes = TimelineKeyframes.Select(k => k.ToCore()).ToList();
         var swParams = new SoftwareEffectParameters(
             SoftwareSpeed,
             SoftwareReversed,
             ParseOrDefault(SoftwarePrimaryHex, SoftwareEffectParameters.DefaultPrimaryColor),
             ParseOrDefault(SoftwareSecondaryHex, SoftwareEffectParameters.DefaultSecondaryColor),
-            TimelineKeyframes.Select(k => k.ToCore()).ToList());
+            keyframes);
 
-        var nextLighting = new KeyboardLightingConfig(
-            SelectedLayer,
-            staticZones,
-            pulsar,
-            SelectedSoftwareEffectId,
-            SoftwareBrightness,
-            SoftwareFpsCap,
-            PauseSoftwareOnBattery,
-            swParams);
+        KeyboardLightingLayer layer = SelectedLayer;
+        string z1 = StaticZone1Hex, z2 = StaticZone2Hex, z3 = StaticZone3Hex, z4 = StaticZone4Hex;
+        byte staticBri = StaticBrightness;
+        PulsarEffect pulsarEff = SelectedPulsarEffect;
+        byte pulsarSpd = PulsarSpeed, pulsarBri = PulsarBrightness, pulsarDir = PulsarDirection;
+        string pulsarHex = PulsarColorHex;
+        string swEffId = SelectedSoftwareEffectId;
+        byte swBri = SoftwareBrightness;
+        int swFps = SoftwareFpsCap;
+        bool pauseOnBat = PauseSoftwareOnBattery;
 
-        List<ScenarioProfile> nextScenarios = current.Scenarios
-            .Select(s => string.Equals(s.Id, active.Id, StringComparison.OrdinalIgnoreCase)
-                ? s with { Lighting = nextLighting }
-                : s)
-            .ToList();
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(cfg =>
+        {
+            ScenarioProfile active = ResolveActiveScenario(cfg);
+            var staticZones = new KeyboardZones(
+                ParseOrDefault(z1, active.Lighting.StaticZones.Zone1),
+                ParseOrDefault(z2, active.Lighting.StaticZones.Zone2),
+                ParseOrDefault(z3, active.Lighting.StaticZones.Zone3),
+                ParseOrDefault(z4, active.Lighting.StaticZones.Zone4),
+                staticBri);
 
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(current with { Scenarios = nextScenarios }, ct).ConfigureAwait(false);
-        StatusMessage = res.IsOk ? $"Keyboard lighting saved ({SelectedLayer})." : (res.Message ?? "Failed saving lighting.");
+            var pulsar = new PulsarEffectConfig(
+                pulsarEff,
+                pulsarSpd,
+                pulsarBri,
+                pulsarDir,
+                ParseOrDefault(pulsarHex, active.Lighting.Pulsar.Color));
+
+            var nextLighting = new KeyboardLightingConfig(
+                layer,
+                staticZones,
+                pulsar,
+                swEffId,
+                swBri,
+                swFps,
+                pauseOnBat,
+                swParams);
+
+            List<ScenarioProfile> nextScenarios = cfg.Scenarios
+                .Select(s => string.Equals(s.Id, active.Id, StringComparison.OrdinalIgnoreCase)
+                    ? s with { Lighting = nextLighting }
+                    : s)
+                .ToList();
+
+            return cfg with { Scenarios = nextScenarios };
+        }, ct);
+
+        _marshalToUi(() => StatusMessage = res.IsOk ? $"Keyboard lighting saved ({layer})." : (res.Message ?? "Failed saving lighting."));
         return res;
     }
 
     public async Task<HardwareResult> SaveModeLedRulesAsync(CancellationToken ct = default)
     {
-        AppConfig current = _host.CurrentConfig;
-        var nextRules = new Dictionary<ThermalMode, ModeLedRule>(current.Global.ModeLedRules)
-        {
-            [SelectedModeLedTarget] = new ModeLedRule(ModeLedCode, SelectedModeLedEffect, ModeLedEffectSpeed),
-        };
+        ThermalMode targetMode = SelectedModeLedTarget;
+        var rule = new ModeLedRule(ModeLedCode, SelectedModeLedEffect, ModeLedEffectSpeed);
+        bool restoreOnExit = RestoreStockModeLedOnExit;
 
-        AppConfig updated = current with
+        HardwareResult res = await _host.UpdateAndApplyConfigAsync(cfg =>
         {
-            Global = current.Global with
+            var nextRules = new Dictionary<ThermalMode, ModeLedRule>(cfg.Global.ModeLedRules)
             {
-                ModeLedRules = nextRules,
-                RestoreStockModeLedOnExit = RestoreStockModeLedOnExit,
-            },
-        };
+                [targetMode] = rule,
+            };
 
-        HardwareResult res = await _host.SaveAndApplyConfigAsync(updated, ct).ConfigureAwait(false);
-        StatusMessage = res.IsOk ? $"Mode LED saved for {SelectedModeLedTarget}." : (res.Message ?? "Failed saving Mode LED.");
+            return cfg with
+            {
+                Global = cfg.Global with
+                {
+                    ModeLedRules = nextRules,
+                    RestoreStockModeLedOnExit = restoreOnExit,
+                },
+            };
+        }, ct);
+
+        _marshalToUi(() => StatusMessage = res.IsOk ? $"Mode LED saved for {targetMode}." : (res.Message ?? "Failed saving Mode LED."));
         return res;
     }
 

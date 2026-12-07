@@ -17,6 +17,7 @@ public partial class PopupWindow : Window
     }
 
     public bool AllowClose { get; set; }
+    public DateTime LastDeactivatedUtc { get; private set; } = DateTime.MinValue;
 
     public void ShowAnchored()
     {
@@ -66,6 +67,7 @@ public partial class PopupWindow : Window
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
+        LastDeactivatedUtc = DateTime.UtcNow;
         if (!AllowClose && IsVisible)
         {
             Hide();

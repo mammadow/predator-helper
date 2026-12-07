@@ -57,6 +57,14 @@ public sealed class WindowCoordinator : IDisposable
                 return;
             }
 
+            if (_popupWindow is { } existing &&
+                !existing.IsVisible &&
+                (DateTime.UtcNow - existing.LastDeactivatedUtc) < TimeSpan.FromMilliseconds(180))
+            {
+                // Avoid re-opening when clicking tray icon while popup was open (Deactivated hides first).
+                return;
+            }
+
             PopupWindow popup = EnsurePopupWindow();
             if (popup.IsVisible)
             {
@@ -99,36 +107,66 @@ public sealed class WindowCoordinator : IDisposable
 
     public void CloseAll()
     {
-        _fansGpuWindow?.Close();
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+        {
+            if (!dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+            {
+                try
+                {
+                    dispatcher.Invoke(CloseAllCore);
+                }
+                catch
+                {
+                    // Ignore teardown exceptions if dispatcher is shutting down.
+                }
+            }
+
+            return;
+        }
+
+        CloseAllCore();
+    }
+
+    private void CloseAllCore()
+    {
+        SafeClose(_fansGpuWindow);
         _fansGpuWindow = null;
 
-        _rgbStudioWindow?.Close();
+        SafeClose(_rgbStudioWindow);
         _rgbStudioWindow = null;
 
-        _scenariosWindow?.Close();
+        SafeClose(_scenariosWindow);
         _scenariosWindow = null;
 
-        _monitoringWindow?.Close();
+        SafeClose(_monitoringWindow);
         _monitoringWindow = null;
 
-        _acerServicesWindow?.Close();
+        SafeClose(_acerServicesWindow);
         _acerServicesWindow = null;
 
-        if (_osdToastWindow is not null)
-        {
-            _osdToastWindow.Close();
-            _osdToastWindow = null;
-        }
+        SafeClose(_osdToastWindow);
+        _osdToastWindow = null;
 
         if (_popupWindow is not null)
         {
             _popupWindow.AllowClose = true;
-            _popupWindow.Close();
+            SafeClose(_popupWindow);
             _popupWindow = null;
         }
 
-        _popupViewModel?.Dispose();
+        try { _popupViewModel?.Dispose(); } catch { }
         _popupViewModel = null;
+    }
+
+    private static void SafeClose(Window? window)
+    {
+        if (window is null)
+        {
+            return;
+        }
+
+        try { window.Close(); } catch { }
     }
 
     public void Dispose()
