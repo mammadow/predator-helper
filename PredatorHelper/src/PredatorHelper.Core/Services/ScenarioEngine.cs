@@ -311,7 +311,7 @@ public sealed class ScenarioEngine : IDisposable
 
             _manualModeOverride = null;
 
-            return await ApplyScenarioCoreAsync(
+            HardwareResult result = await ApplyScenarioCoreAsync(
                 _config,
                 targetScenario,
                 isAutoMatched,
@@ -321,6 +321,13 @@ public sealed class ScenarioEngine : IDisposable
                 OsNotificationPolicy.OnModeOrScenarioChange,
                 forceStateChanged: false,
                 token).ConfigureAwait(false);
+
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                pending.Notification = null;
+            }
+
+            return result;
         });
     }
 
@@ -409,6 +416,11 @@ public sealed class ScenarioEngine : IDisposable
                 waitSettleDelay: false,
                 token).ConfigureAwait(false);
             RecordOptionalFailure(ref firstFailure, ledResult);
+
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                pending.Notification = null;
+            }
 
             return firstFailure ?? HardwareResult.Ok();
         });
@@ -785,6 +797,11 @@ public sealed class ScenarioEngine : IDisposable
             waitSettleDelay: false,
             ct).ConfigureAwait(false);
         RecordOptionalFailure(ref firstFailure, ledResult);
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            pending.Notification = null;
+        }
 
         return firstFailure ?? HardwareResult.Ok();
     }

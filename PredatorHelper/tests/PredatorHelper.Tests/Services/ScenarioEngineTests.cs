@@ -971,6 +971,46 @@ public sealed class ScenarioEngineTests
         Assert.False(watcher.IsOnAcPower);
         Assert.False(powerEvents[^1]);
 
+        // simulatedAc == null (e.g. ACLineStatus == 255 / API failure) on lParam == 0 or DataLength < sizeof(uint)
+        // must preserve existing IsOnAcPower without emitting PowerSourceChanged.
+        nint poAcResetBuffer = AllocPowerSettingBuffer(WindowsPowerPlanWatcher.GuidAcDcPowerSource, 0u);
+        nint shortLenNullBuffer = AllocPowerSettingBuffer(WindowsPowerPlanWatcher.GuidAcDcPowerSource, 1u, dataLength: 2);
+        try
+        {
+            powerEventSignal.Reset();
+            _ = Win32TestNative.SendMessageW(
+                watcher.WindowHandle,
+                WindowsPowerPlanWatcher.WmPowerBroadcast,
+                WindowsPowerPlanWatcher.PbtPowerSettingChange,
+                poAcResetBuffer);
+            Assert.True(powerEventSignal.Wait(TimeSpan.FromSeconds(2)));
+            Assert.True(watcher.IsOnAcPower);
+
+            simulatedAc = null;
+            int eventsBeforeNullFallback = powerEvents.Count;
+
+            Assert.Equal((nint)1, Win32TestNative.SendMessageW(
+                watcher.WindowHandle,
+                WindowsPowerPlanWatcher.WmPowerBroadcast,
+                WindowsPowerPlanWatcher.PbtPowerSettingChange,
+                0));
+            Assert.True(watcher.IsOnAcPower);
+            Assert.Equal(eventsBeforeNullFallback, powerEvents.Count);
+
+            Assert.Equal((nint)1, Win32TestNative.SendMessageW(
+                watcher.WindowHandle,
+                WindowsPowerPlanWatcher.WmPowerBroadcast,
+                WindowsPowerPlanWatcher.PbtPowerSettingChange,
+                shortLenNullBuffer));
+            Assert.True(watcher.IsOnAcPower);
+            Assert.Equal(eventsBeforeNullFallback, powerEvents.Count);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(poAcResetBuffer);
+            Marshal.FreeHGlobal(shortLenNullBuffer);
+        }
+
         watcher.Dispose();
         watcher.Dispose();
         Assert.Throws<ObjectDisposedException>(() => _ = watcher.Start());

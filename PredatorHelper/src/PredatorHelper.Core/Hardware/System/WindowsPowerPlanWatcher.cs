@@ -187,9 +187,9 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
                 return true;
 
             case PbtPowerSettingChange:
-                if (TryHandlePowerSettingChange(lParam, out bool parsedSettingAc))
+                if (TryHandlePowerSettingChange(lParam, out bool? observedSettingAc))
                 {
-                    if (TryApplyObservedAcPowerStatus(parsedSettingAc, out bool updatedAcStatus))
+                    if (TryApplyObservedAcPowerStatus(observedSettingAc, out bool updatedAcStatus))
                     {
                         PowerSourceChanged?.Invoke(updatedAcStatus);
                     }
@@ -225,23 +225,18 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
         _ => null,
     };
 
-    private bool TryHandlePowerSettingChange(nint lParam, out bool isOnAcPower)
+    private bool TryHandlePowerSettingChange(nint lParam, out bool? observedAcPower)
     {
-        isOnAcPower = false;
         if (lParam == 0)
         {
-            bool? fallback = _readAcPowerStatus();
-            if (fallback.HasValue)
-            {
-                isOnAcPower = fallback.Value;
-            }
-
+            observedAcPower = _readAcPowerStatus();
             return true;
         }
 
         PowerBroadcastSettingHeader header = Marshal.PtrToStructure<PowerBroadcastSettingHeader>(lParam);
         if (header.PowerSetting != GuidAcDcPowerSource)
         {
+            observedAcPower = null;
             return false;
         }
 
@@ -252,17 +247,12 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
             bool? parsed = ParseAcDcPowerSourceValue(rawValue);
             if (parsed.HasValue)
             {
-                isOnAcPower = parsed.Value;
+                observedAcPower = parsed;
                 return true;
             }
         }
 
-        bool? osFallback = _readAcPowerStatus();
-        if (osFallback.HasValue)
-        {
-            isOnAcPower = osFallback.Value;
-        }
-
+        observedAcPower = _readAcPowerStatus();
         return true;
     }
 
