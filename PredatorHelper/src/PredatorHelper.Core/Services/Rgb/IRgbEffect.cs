@@ -133,6 +133,7 @@ public sealed class RgbEffectRegistry
             new CustomTimelineEffect(),
             new TempReactiveEffect(),
             new BatteryBarEffect(),
+            new AudioVisualizerEffect(),
         ]);
 }
 

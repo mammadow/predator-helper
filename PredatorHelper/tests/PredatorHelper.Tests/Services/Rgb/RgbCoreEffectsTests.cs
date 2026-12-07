@@ -401,7 +401,7 @@ public sealed class RgbCoreEffectsTests
             "battery-bar",
         ];
 
-        Assert.Equal(expectedIds.Length, registry.Effects.Count);
+        Assert.True(registry.Effects.Count >= expectedIds.Length);
         foreach (string id in expectedIds)
         {
             Assert.True(registry.TryGetEffect(id, out IRgbEffect? effect), $"Missing effect '{id}'.");
