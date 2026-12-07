@@ -1,0 +1,93 @@
+using PredatorHelper.App.ViewModels;
+using PredatorHelper.Core.Config;
+using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Services;
+
+namespace PredatorHelper.Tests.App;
+
+public sealed class RgbStudioViewModelTests
+{
+    [Fact]
+    public async Task LivePreviewUpdatesOnFrameRendered_AndReflectsEcUnavailableBadge()
+    {
+        using var ecOffRig = new AppTestRig();
+        ecOffRig.EcClient.IsAvailable = false;
+        await ecOffRig.InitializeAsync();
+
+        using var ecOffVm = new RgbStudioViewModel(ecOffRig.Host);
+        Assert.False(ecOffVm.IsEcAvailable);
+        Assert.True(ecOffVm.ShowEcUnavailableBadge);
+
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+
+        using var vm = new RgbStudioViewModel(rig.Host);
+        Assert.True(vm.IsEcAvailable);
+        Assert.False(vm.ShowEcUnavailableBadge);
+
+        // Switch to Software Effect and tick engine -> FrameRendered updates live 4-zone preview colors.
+        vm.SelectedLayer = KeyboardLightingLayer.SoftwareEffect;
+        vm.SelectedSoftwareEffectId = "rainbow-wave";
+        vm.SoftwareBrightness = 100;
+        Assert.True((await vm.SaveLightingAsync()).IsOk);
+
+        _ = rig.Host.RgbAnimationEngine.TickOnce();
+        Assert.Equal((byte)100, vm.PreviewZones.Brightness);
+    }
+
+    [Fact]
+    public async Task HardwareStaticPulsar_AllTenSoftwareEffects_TimelineAndModeLedPalette_PersistCleanly()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+
+        using var vm = new RgbStudioViewModel(rig.Host);
+        Assert.True(vm.IsEcAvailable);
+        Assert.False(vm.ShowEcUnavailableBadge);
+        Assert.Equal(10, vm.SoftwareEffects.Count);
+        Assert.True(vm.NamedModeLedPresets.Count >= 14);
+        Assert.Equal(128, vm.PaletteCodes.Count);
+
+        // 1. Hardware Static zone edit + save
+        vm.SelectedLayer = KeyboardLightingLayer.HardwareStatic;
+        vm.StaticZone1Hex = "#FF1020";
+        vm.StaticZone2Hex = "#10FF20";
+        vm.StaticZone3Hex = "#1020FF";
+        vm.StaticZone4Hex = "#FFFFFF";
+        vm.StaticBrightness = 85;
+        Assert.True((await vm.SaveLightingAsync()).IsOk);
+
+        // 2. Custom Timeline keyframes (add/remove/reorder)
+        vm.SelectedLayer = KeyboardLightingLayer.SoftwareEffect;
+        vm.SelectedSoftwareEffectId = "custom-timeline";
+        vm.AddTimelineKeyframeCommand.Execute(null);
+        vm.AddTimelineKeyframeCommand.Execute(null);
+        Assert.True(vm.TimelineKeyframes.Count >= 2);
+        vm.SelectedKeyframeIndex = 1;
+        vm.MoveKeyframeUpCommand.Execute(null);
+        vm.RemoveTimelineKeyframeCommand.Execute(null);
+        Assert.True(vm.TimelineKeyframes.Count >= 1);
+        Assert.True((await vm.SaveLightingAsync()).IsOk);
+
+        // 3. Mode-LED 128-entry palette + named preset + RestoreStockModeLedOnExit
+        vm.SelectedModeLedTarget = ThermalMode.Performance;
+        vm.ApplyNamedModeLedPreset("magenta");
+        vm.SelectedModeLedEffect = ModeLedEffect.Breathing;
+        vm.ModeLedEffectSpeed = 3;
+        vm.RestoreStockModeLedOnExit = false;
+        Assert.True((await vm.SaveModeLedRulesAsync()).IsOk);
+
+        ConfigLoadResult reloaded = rig.ConfigStore.Load();
+        ScenarioProfile active = reloaded.Config.Scenarios.First(s => s.Id == reloaded.Config.ActiveBaseScenarioId);
+        Assert.Equal(new RgbColor(0xFF, 0x10, 0x20), active.Lighting.StaticZones.Zone1);
+        Assert.Equal((byte)85, active.Lighting.StaticZones.Brightness);
+        Assert.Equal("custom-timeline", active.Lighting.SoftwareEffectId);
+        Assert.NotEmpty(active.Lighting.SoftwareParameters!.CustomKeyframes!);
+
+        ModeLedRule perfRule = reloaded.Config.Global.ModeLedRules[ThermalMode.Performance];
+        Assert.Equal(ModeLedPalette.NamedPresets["magenta"], perfRule.PresetCode);
+        Assert.Equal(ModeLedEffect.Breathing, perfRule.Effect);
+        Assert.Equal((byte)3, perfRule.EffectSpeed);
+        Assert.False(reloaded.Config.Global.RestoreStockModeLedOnExit);
+    }
+}
