@@ -15,10 +15,11 @@ public sealed class BreathingEffect : IRgbEffect
     {
         (SoftwareEffectParameters parameters, double speed, byte brightness, double elapsedSeconds) =
             RgbEffectFrameHelper.Normalize(context);
+        (RgbColor primary, _) = RgbEffectFrameHelper.ResolveColorPair(parameters);
 
         double phase = RgbEffectFrameHelper.WrapUnit((elapsedSeconds * speed) / BasePeriodSeconds);
         double intensity = 0.5 * (1.0 - double.CosPi(2.0 * phase));
-        RgbColor color = RgbColorMath.Scale(parameters.PrimaryColor, intensity);
+        RgbColor color = RgbColorMath.Scale(primary, intensity);
 
         return new KeyboardZones(color, color, color, color, brightness);
     }

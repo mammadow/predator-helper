@@ -906,4 +906,32 @@ public sealed class AppConfigStoreTests : IDisposable
             Assert.Equal(expected.CustomFanCurve.GpuPoints, actual.CustomFanCurve.GpuPoints);
         }
     }
+
+    [Fact]
+    public void SoftwareEffectParameters_EqualsAndHashCode_CompareCustomKeyframesByValue()
+    {
+        var k1 = new List<RgbTimelineKeyframe>
+        {
+            new(250, new RgbColor(1, 2, 3), new RgbColor(4, 5, 6), new RgbColor(7, 8, 9), new RgbColor(10, 11, 12), true),
+        };
+        var k2 = new List<RgbTimelineKeyframe>
+        {
+            new(250, new RgbColor(1, 2, 3), new RgbColor(4, 5, 6), new RgbColor(7, 8, 9), new RgbColor(10, 11, 12), true),
+        };
+        var kDifferent = new List<RgbTimelineKeyframe>
+        {
+            new(300, new RgbColor(1, 2, 3), new RgbColor(4, 5, 6), new RgbColor(7, 8, 9), new RgbColor(10, 11, 12), true),
+        };
+
+        var p1 = new SoftwareEffectParameters(1.5, true, new RgbColor(10, 20, 30), new RgbColor(40, 50, 60), k1);
+        var p2 = new SoftwareEffectParameters(1.5, true, new RgbColor(10, 20, 30), new RgbColor(40, 50, 60), k2);
+        var pDifferent = p1 with { CustomKeyframes = kDifferent };
+
+        Assert.NotSame(k1, k2);
+        Assert.Equal(p1, p2);
+        Assert.Equal(p1.GetHashCode(), p2.GetHashCode());
+        Assert.NotEqual(p1, pDifferent);
+        Assert.Equal(new SoftwareEffectParameters(CustomKeyframes: []), new SoftwareEffectParameters(CustomKeyframes: []));
+        Assert.NotEqual(new SoftwareEffectParameters(CustomKeyframes: null), new SoftwareEffectParameters(CustomKeyframes: []));
+    }
 }

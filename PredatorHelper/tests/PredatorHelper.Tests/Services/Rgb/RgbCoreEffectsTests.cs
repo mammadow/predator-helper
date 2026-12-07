@@ -67,6 +67,38 @@ public sealed class RgbCoreEffectsTests
         Assert.Equal(new RgbColor(255, 0, 255), RgbColorMath.FromHsv(300.0, 1.0, 1.0));
         Assert.Equal(new RgbColor(128, 128, 128), RgbColorMath.FromHsv(45.0, 0.0, 0.5));
         Assert.Equal(new RgbColor(0, 0, 0), RgbColorMath.FromHsv(45.0, 1.0, 0.0));
+        Assert.Equal(new RgbColor(255, 0, 0), RgbColorMath.FromHsv(double.NaN, 1.0, 1.0));
+        Assert.Equal(new RgbColor(255, 0, 0), RgbColorMath.FromHsv(double.PositiveInfinity, 1.0, 1.0));
+    }
+
+    [Fact]
+    public void Effects_HandleInvalidSpeedNegativeElapsedAndDefaultColorPairConsistently()
+    {
+        var invalidSpeed = new SoftwareEffectParameters(Speed: double.NaN);
+        var zeroSpeed = new SoftwareEffectParameters(Speed: -2.0);
+        var effects = new IRgbEffect[]
+        {
+            new GradientWaveEffect(),
+            new RainbowWaveEffect(),
+            new BreathingEffect(),
+            new SparkleEffect(),
+            new CustomTimelineEffect(),
+            new TempReactiveEffect(),
+            new BatteryBarEffect(),
+        };
+
+        foreach (IRgbEffect effect in effects)
+        {
+            KeyboardZones zNan = effect.RenderFrame(CreateContext(TimeSpan.FromSeconds(-5), 80, invalidSpeed));
+            KeyboardZones zNeg = effect.RenderFrame(CreateContext(TimeSpan.FromSeconds(-1), 80, zeroSpeed));
+            Assert.Equal((byte)80, zNan.Brightness);
+            Assert.Equal((byte)80, zNeg.Brightness);
+        }
+
+        // Passing default primary/secondary resolves Predator Cyan / Secondary fallback identically.
+        var defaultPair = new SoftwareEffectParameters(Speed: 2.0);
+        KeyboardZones customFallback = new CustomTimelineEffect().RenderFrame(CreateContext(TimeSpan.Zero, 100, defaultPair));
+        Assert.Equal(SoftwareEffectParameters.DefaultPrimaryColor, customFallback.Zone1);
     }
 
     [Fact]

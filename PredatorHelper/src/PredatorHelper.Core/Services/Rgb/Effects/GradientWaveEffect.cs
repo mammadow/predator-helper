@@ -16,23 +16,29 @@ public sealed class GradientWaveEffect : IRgbEffect
     {
         (SoftwareEffectParameters parameters, double speed, byte brightness, double elapsedSeconds) =
             RgbEffectFrameHelper.Normalize(context);
+        (RgbColor primary, RgbColor secondary) = RgbEffectFrameHelper.ResolveColorPair(parameters);
 
         double basePhase = elapsedSeconds * BaseCyclesPerSecond * speed;
 
         return new KeyboardZones(
-            ComputeZone(0, basePhase, parameters),
-            ComputeZone(1, basePhase, parameters),
-            ComputeZone(2, basePhase, parameters),
-            ComputeZone(3, basePhase, parameters),
+            ComputeZone(0, basePhase, parameters.Reversed, primary, secondary),
+            ComputeZone(1, basePhase, parameters.Reversed, primary, secondary),
+            ComputeZone(2, basePhase, parameters.Reversed, primary, secondary),
+            ComputeZone(3, basePhase, parameters.Reversed, primary, secondary),
             brightness);
     }
 
-    private static RgbColor ComputeZone(int zoneIndex, double basePhase, SoftwareEffectParameters parameters)
+    private static RgbColor ComputeZone(
+        int zoneIndex,
+        double basePhase,
+        bool reversed,
+        RgbColor primary,
+        RgbColor secondary)
     {
         double offset = zoneIndex * ZonePhaseStep;
         double phase = RgbEffectFrameHelper.WrapUnit(
-            parameters.Reversed ? basePhase + offset : basePhase - offset);
+            reversed ? basePhase + offset : basePhase - offset);
         double t = 0.5 * (1.0 - double.CosPi(2.0 * phase));
-        return RgbColorMath.Lerp(parameters.PrimaryColor, parameters.SecondaryColor, t);
+        return RgbColorMath.Lerp(primary, secondary, t);
     }
 }

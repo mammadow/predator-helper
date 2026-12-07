@@ -13,11 +13,12 @@ public sealed class CustomTimelineEffect : IRgbEffect
     {
         (SoftwareEffectParameters parameters, double speed, byte brightness, double elapsedSeconds) =
             RgbEffectFrameHelper.Normalize(context);
+        (RgbColor primary, _) = RgbEffectFrameHelper.ResolveColorPair(parameters);
 
         IReadOnlyList<RgbTimelineKeyframe>? keyframes = parameters.CustomKeyframes;
         if (keyframes is null || keyframes.Count == 0)
         {
-            return UniformZones(parameters.PrimaryColor, brightness);
+            return UniformZones(primary, brightness);
         }
 
         int validCount = 0;
@@ -39,7 +40,7 @@ public sealed class CustomTimelineEffect : IRgbEffect
 
         if (validCount == 0 || firstValid is null)
         {
-            return UniformZones(parameters.PrimaryColor, brightness);
+            return UniformZones(primary, brightness);
         }
 
         if (validCount == 1)

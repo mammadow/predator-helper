@@ -30,7 +30,7 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
 
     private IDxgiDuplicationSession? _session;
     private ScreenColumnColors _latestColors;
-    private bool _isActive;
+    private int _isActive;
     private int _disposed;
 
     public DxgiDesktopDuplicationSampler()
@@ -47,7 +47,7 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
         _analyzer = analyzer ?? new ScreenColorAnalyzer();
     }
 
-    public bool IsActive => Volatile.Read(ref _disposed) == 0 && _isActive;
+    public bool IsActive => Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _isActive) != 0;
 
     public HardwareResult Start()
     {
@@ -63,7 +63,7 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
                 return HardwareResult.Fail(HardwareStatus.Unavailable, "DxgiDesktopDuplicationSampler has been disposed.");
             }
 
-            if (_isActive)
+            if (Volatile.Read(ref _isActive) != 0)
             {
                 return HardwareResult.Ok();
             }
@@ -77,7 +77,7 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
             }
 
             _session = candidate;
-            _isActive = true;
+            Volatile.Write(ref _isActive, 1);
             return HardwareResult.Ok();
         }
     }
@@ -87,7 +87,7 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
         IDxgiDuplicationSession? sessionToDispose;
         lock (_sync)
         {
-            _isActive = false;
+            Volatile.Write(ref _isActive, 0);
             sessionToDispose = _session;
             _session = null;
             _latestColors = default;
@@ -106,7 +106,7 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
 
         lock (_sync)
         {
-            if (!_isActive || Volatile.Read(ref _disposed) != 0)
+            if (Volatile.Read(ref _isActive) == 0 || Volatile.Read(ref _disposed) != 0)
             {
                 return default;
             }
@@ -202,6 +202,7 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
         private nint _stagingTexture;
         private uint _stagingWidth;
         private uint _stagingHeight;
+        private uint _stagingFormat;
 
         public HardwareResult Open()
         {
@@ -367,6 +368,7 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
             ReleaseComPtr(ref _stagingTexture);
             _stagingWidth = 0;
             _stagingHeight = 0;
+            _stagingFormat = 0;
             ReleaseComPtr(ref _duplication);
             ReleaseComPtr(ref _output1);
             ReleaseComPtr(ref _d3dContext);
@@ -433,7 +435,8 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
         {
             if (_stagingTexture != 0 &&
                 _stagingWidth == srcDesc.Width &&
-                _stagingHeight == srcDesc.Height)
+                _stagingHeight == srcDesc.Height &&
+                _stagingFormat == srcDesc.Format)
             {
                 return true;
             }
@@ -463,6 +466,7 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
 
             _stagingWidth = srcDesc.Width;
             _stagingHeight = srcDesc.Height;
+            _stagingFormat = srcDesc.Format;
             return true;
         }
 

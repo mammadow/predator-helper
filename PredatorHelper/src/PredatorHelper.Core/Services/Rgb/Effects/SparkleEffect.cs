@@ -17,19 +17,20 @@ public sealed class SparkleEffect : IRgbEffect
     {
         (SoftwareEffectParameters parameters, double speed, byte brightness, double elapsedSeconds) =
             RgbEffectFrameHelper.Normalize(context);
+        (RgbColor primary, RgbColor secondary) = RgbEffectFrameHelper.ResolveColorPair(parameters);
 
         double stepSeconds = BaseStepSeconds / speed;
         double totalSteps = elapsedSeconds / stepSeconds;
         long stepIndex = (long)Math.Floor(totalSteps);
         double stepFrac = totalSteps - stepIndex;
 
-        RgbColor ambientBase = RgbColorMath.Scale(parameters.PrimaryColor, AmbientBaseScale);
+        RgbColor ambientBase = RgbColorMath.Scale(primary, AmbientBaseScale);
 
         return new KeyboardZones(
-            ComputeZone(0, stepIndex, stepFrac, ambientBase, parameters),
-            ComputeZone(1, stepIndex, stepFrac, ambientBase, parameters),
-            ComputeZone(2, stepIndex, stepFrac, ambientBase, parameters),
-            ComputeZone(3, stepIndex, stepFrac, ambientBase, parameters),
+            ComputeZone(0, stepIndex, stepFrac, ambientBase, parameters.Reversed, primary, secondary),
+            ComputeZone(1, stepIndex, stepFrac, ambientBase, parameters.Reversed, primary, secondary),
+            ComputeZone(2, stepIndex, stepFrac, ambientBase, parameters.Reversed, primary, secondary),
+            ComputeZone(3, stepIndex, stepFrac, ambientBase, parameters.Reversed, primary, secondary),
             brightness);
     }
 
@@ -38,22 +39,26 @@ public sealed class SparkleEffect : IRgbEffect
         long stepIndex,
         double stepFrac,
         RgbColor ambientBase,
-        SoftwareEffectParameters parameters)
+        bool reversed,
+        RgbColor primary,
+        RgbColor secondary)
     {
-        int effectiveZone = parameters.Reversed ? 3 - zoneIndex : zoneIndex;
+        int effectiveZone = reversed ? 3 - zoneIndex : zoneIndex;
 
         (double currentIntensity, RgbColor currentColor) = EvaluateStep(
             stepIndex,
             effectiveZone,
             decay: 1.0 - (0.5 * stepFrac),
-            parameters);
+            primary,
+            secondary);
 
         (double prevIntensity, RgbColor prevColor) = stepIndex > 0
             ? EvaluateStep(
                 stepIndex - 1,
                 effectiveZone,
                 decay: 0.5 * (1.0 - stepFrac),
-                parameters)
+                primary,
+                secondary)
             : (0.0, ambientBase);
 
         if (currentIntensity <= 0.0 && prevIntensity <= 0.0)
@@ -70,16 +75,17 @@ public sealed class SparkleEffect : IRgbEffect
         long stepIndex,
         int zoneIndex,
         double decay,
-        SoftwareEffectParameters parameters)
+        RgbColor primary,
+        RgbColor secondary)
     {
         double trigger = HashToUnit(stepIndex, zoneIndex, salt: 0);
         if (trigger >= SparkleThreshold)
         {
-            return (0.0, parameters.PrimaryColor);
+            return (0.0, primary);
         }
 
         double colorMix = HashToUnit(stepIndex, zoneIndex, salt: 1);
-        RgbColor peakColor = RgbColorMath.Lerp(parameters.PrimaryColor, parameters.SecondaryColor, colorMix);
+        RgbColor peakColor = RgbColorMath.Lerp(primary, secondary, colorMix);
         double strength = Math.Clamp(decay, 0.0, 1.0);
         return (strength, peakColor);
     }
