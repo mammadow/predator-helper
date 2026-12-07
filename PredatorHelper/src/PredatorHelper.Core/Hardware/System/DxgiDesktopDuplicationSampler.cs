@@ -24,27 +24,33 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
     internal const int DxgiErrorWaitTimeout = unchecked((int)0x887A0027);
     internal const int ErrorAccessDenied = unchecked((int)0x80070005);
 
+    private static readonly TimeSpan ReopenCooldown = TimeSpan.FromMilliseconds(500);
+
     private readonly Func<IDxgiDuplicationSession> _sessionFactory;
     private readonly ScreenColorAnalyzer _analyzer;
+    private readonly TimeProvider _timeProvider;
     private readonly object _sync = new();
 
     private IDxgiDuplicationSession? _session;
     private ScreenColumnColors _latestColors;
+    private long? _lastFailedReopenTicks;
     private int _isActive;
     private int _disposed;
 
     public DxgiDesktopDuplicationSampler()
-        : this(static () => new DirectXDesktopDuplicationSession(), new ScreenColorAnalyzer())
+        : this(static () => new DirectXDesktopDuplicationSession(), new ScreenColorAnalyzer(), TimeProvider.System)
     {
     }
 
     internal DxgiDesktopDuplicationSampler(
         Func<IDxgiDuplicationSession> sessionFactory,
-        ScreenColorAnalyzer? analyzer = null)
+        ScreenColorAnalyzer? analyzer = null,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(sessionFactory);
         _sessionFactory = sessionFactory;
         _analyzer = analyzer ?? new ScreenColorAnalyzer();
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     public bool IsActive => Volatile.Read(ref _disposed) == 0 && Volatile.Read(ref _isActive) != 0;
@@ -77,6 +83,7 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
             }
 
             _session = candidate;
+            _lastFailedReopenTicks = null;
             Volatile.Write(ref _isActive, 1);
             return HardwareResult.Ok();
         }
@@ -91,6 +98,7 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
             sessionToDispose = _session;
             _session = null;
             _latestColors = default;
+            _lastFailedReopenTicks = null;
             _analyzer.Reset();
         }
 
@@ -113,15 +121,23 @@ public sealed class DxgiDesktopDuplicationSampler : IScreenAmbientSampler
 
             if (_session is null)
             {
+                if (_lastFailedReopenTicks.HasValue &&
+                    _timeProvider.GetElapsedTime(_lastFailedReopenTicks.Value) < ReopenCooldown)
+                {
+                    return _latestColors;
+                }
+
                 IDxgiDuplicationSession reopened = _sessionFactory();
                 HardwareResult openRes = reopened.Open();
                 if (!openRes.IsOk)
                 {
                     reopened.Dispose();
+                    _lastFailedReopenTicks = _timeProvider.GetTimestamp();
                     return _latestColors;
                 }
 
                 _session = reopened;
+                _lastFailedReopenTicks = null;
             }
 
             DxgiAcquireStatus status = _session.TryCaptureAndAnalyze(_analyzer, out ScreenColumnColors colors);

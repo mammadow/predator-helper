@@ -658,7 +658,7 @@ public sealed class ScenarioEngine : IDisposable
                 }
             }
 
-            _rgbAnimationEngine?.OnSystemResumed(currentAc);
+            _rgbAnimationEngine?.OnSystemResumed(currentAc, applyImmediately: false);
 
             (ScenarioProfile targetScenario, bool isAutoMatched) = ResolveTargetScenario(_config);
 

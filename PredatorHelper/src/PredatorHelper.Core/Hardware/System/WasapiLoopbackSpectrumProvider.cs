@@ -135,6 +135,7 @@ public sealed class WasapiLoopbackSpectrumProvider : IAudioSpectrumProvider
         lock (_sync)
         {
             _latestBands = default;
+            _analyzer.Reset();
         }
     }
 
@@ -349,6 +350,11 @@ public sealed class WasapiLoopbackSpectrumProvider : IAudioSpectrumProvider
                 Guid audioClientIid = IidIAudioClient;
                 hr = _device.Activate(ref audioClientIid, ClsCtxAll, nint.Zero, out object? clientObj);
                 _audioClient = clientObj as IAudioClient;
+                if (clientObj is not null && _audioClient is null)
+                {
+                    ReleaseUnexpectedComObject(clientObj);
+                }
+
                 if (hr < 0 || _audioClient is null)
                 {
                     return HardwareResult<WaveAudioFormat>.Fail(MapHresult(hr), $"IMMDevice.Activate(IAudioClient) failed: 0x{hr:X8}");
@@ -387,6 +393,11 @@ public sealed class WasapiLoopbackSpectrumProvider : IAudioSpectrumProvider
                 Guid captureClientIid = IidIAudioCaptureClient;
                 hr = _audioClient.GetService(ref captureClientIid, out object? captureObj);
                 _captureClient = captureObj as IAudioCaptureClient;
+                if (captureObj is not null && _captureClient is null)
+                {
+                    ReleaseUnexpectedComObject(captureObj);
+                }
+
                 if (hr < 0 || _captureClient is null)
                 {
                     return HardwareResult<WaveAudioFormat>.Fail(MapHresult(hr), $"IAudioClient.GetService failed: 0x{hr:X8}");
@@ -535,6 +546,21 @@ public sealed class WasapiLoopbackSpectrumProvider : IAudioSpectrumProvider
             catch
             {
                 // Ensure releasing one COM interface never skips remaining interfaces.
+            }
+        }
+
+        private static void ReleaseUnexpectedComObject(object obj)
+        {
+            try
+            {
+                if (Marshal.IsComObject(obj))
+                {
+                    Marshal.FinalReleaseComObject(obj);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of unexpected RCW instances.
             }
         }
     }

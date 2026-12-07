@@ -151,6 +151,18 @@ public sealed class AudioSpectrumAnalyzer
         return LatestBands;
     }
 
+    public void Reset()
+    {
+        Array.Clear(_ring);
+        _ringIndex = 0;
+        _samplesFilled = 0;
+        _smoothedPeak = ReferencePeakFloor;
+        _bass = 0.0;
+        _lowMid = 0.0;
+        _highMid = 0.0;
+        _treble = 0.0;
+    }
+
     private void ComputeRadix2Fft()
     {
         for (int size = 2; size <= _fftSize; size <<= 1)

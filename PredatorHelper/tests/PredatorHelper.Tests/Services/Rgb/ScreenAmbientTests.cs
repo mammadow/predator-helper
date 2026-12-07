@@ -173,6 +173,85 @@ public sealed class ScreenAmbientTests
         Assert.False(sampler.IsActive);
     }
 
+    [Fact]
+    public void DxgiDesktopDuplicationSampler_ReopenFailure_HonorsCooldownBeforeRetrying()
+    {
+        var time = new FakeTimeProvider();
+        int openCalls = 0;
+        int callSequence = 0;
+        byte[] greenFrame = new byte[16 * 8 * 4];
+        FillColumnRect(greenFrame, 0, 16, 8, 16 * 4, new RgbColor(20, 220, 30));
+
+        using var sampler = new DxgiDesktopDuplicationSampler(
+            () =>
+            {
+                callSequence++;
+                if (callSequence == 2)
+                {
+                    return new FailingOpenDxgiSession(() => openCalls++);
+                }
+
+                return new CountingSuccessOpenSession(
+                    () => openCalls++,
+                    [FakeDxgiFrame.AccessLost(), FakeDxgiFrame.Frame(greenFrame, 16, 8, 16 * 4)]);
+            },
+            new ScreenColorAnalyzer(),
+            time);
+
+        Assert.True(sampler.Start().IsOk);
+        Assert.Equal(1, openCalls);
+
+        // First call observes ACCESS_LOST and tears down session.
+        _ = sampler.GetLatestColors();
+
+        // Second call attempts reopen, fails -> enters 500ms cooldown.
+        _ = sampler.GetLatestColors();
+        Assert.Equal(2, openCalls);
+
+        // Within 500ms cooldown, retries are skipped without invoking factory/Open.
+        time.Advance(TimeSpan.FromMilliseconds(200));
+        _ = sampler.GetLatestColors();
+        Assert.Equal(2, openCalls);
+
+        // Crossing 500ms cooldown re-opens cleanly.
+        time.Advance(TimeSpan.FromMilliseconds(350));
+        _ = sampler.GetLatestColors();
+        Assert.Equal(3, openCalls);
+    }
+
+    private sealed class FailingOpenDxgiSession : IDxgiDuplicationSession
+    {
+        private readonly Action _onOpen;
+        public FailingOpenDxgiSession(Action onOpen) => _onOpen = onOpen;
+        public HardwareResult Open() { _onOpen(); return HardwareResult.Fail(HardwareStatus.Unavailable, "Simulated secure desktop."); }
+        public DxgiAcquireStatus TryCaptureAndAnalyze(ScreenColorAnalyzer analyzer, out ScreenColumnColors colors) { colors = default; return DxgiAcquireStatus.Error; }
+        public void Dispose() { }
+    }
+
+    private sealed class CountingSuccessOpenSession : IDxgiDuplicationSession
+    {
+        private readonly Action _onOpen;
+        private readonly FakeDxgiDuplicationSession _inner;
+
+        public CountingSuccessOpenSession(Action onOpen, IEnumerable<FakeDxgiFrame> frames)
+        {
+            _onOpen = onOpen;
+            _inner = new FakeDxgiDuplicationSession(frames);
+        }
+
+        public HardwareResult Open() { _onOpen(); return _inner.Open(); }
+        public DxgiAcquireStatus TryCaptureAndAnalyze(ScreenColorAnalyzer analyzer, out ScreenColumnColors colors) => _inner.TryCaptureAndAnalyze(analyzer, out colors);
+        public void Dispose() => _inner.Dispose();
+    }
+
+    private sealed class FakeTimeProvider : TimeProvider
+    {
+        private long _ticks = TimeSpan.TicksPerSecond;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Volatile.Read(ref _ticks);
+        public void Advance(TimeSpan delta) => Interlocked.Add(ref _ticks, delta.Ticks);
+    }
+
     private static void FillColumnRect(byte[] bgra, int xStart, int xEnd, int height, int rowPitch, RgbColor color)
     {
         for (int y = 0; y < height; y++)

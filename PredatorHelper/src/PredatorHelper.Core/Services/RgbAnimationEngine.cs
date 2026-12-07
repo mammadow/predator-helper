@@ -26,7 +26,7 @@ public interface IRgbAnimationEngine : IDisposable
     HardwareResult ApplyLighting(KeyboardLightingConfig config, bool isOnAcPower);
     HardwareResult OnPowerSourceChanged(bool isOnAcPower);
     void OnSystemSuspending();
-    void OnSystemResumed(bool isOnAcPower);
+    void OnSystemResumed(bool isOnAcPower, bool applyImmediately = true);
     void UpdateLiveTelemetry(ThermalSnapshot? thermal, int? batteryPercent);
     HardwareResult TickOnce();
 }
@@ -44,6 +44,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
     private readonly RgbEffectRegistry _effectRegistry;
     private readonly TimeProvider _timeProvider;
 
+    private readonly object _applyGate = new();
     private readonly object _sync = new();
     private readonly object _captureSync = new();
 
@@ -57,6 +58,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
 
     private ITimer? _timer;
     private long _loopGeneration;
+    private long _flashGeneration;
     private long _startTimestampTicks;
     private long _yieldUntilTicks;
     private long _backoffUntilTicks;
@@ -187,7 +189,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         }
     }
 
-    public void OnSystemResumed(bool isOnAcPower)
+    public void OnSystemResumed(bool isOnAcPower, bool applyImmediately = true)
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
@@ -202,7 +204,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
             config = _activeConfig;
         }
 
-        if (config is not null)
+        if (applyImmediately && config is not null)
         {
             _ = ApplyActiveConfiguration(forceSoftwareRepaint: true);
         }
@@ -258,169 +260,200 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         }
 
         ITimer? timerToDispose;
-        RgbEngineState stoppedState;
         lock (_sync)
         {
             _loopGeneration++;
             timerToDispose = _timer;
             _timer = null;
-            stoppedState = _currentState with
-            {
-                IsStreaming = false,
-                IsPaused = true,
-                PauseReason = "Disposed",
-            };
-            _currentState = stoppedState;
         }
 
         timerToDispose?.Dispose();
-        SyncCaptureSources(wantAudio: false, wantTyping: false, wantScreen: false);
+
+        lock (_applyGate)
+        {
+            lock (_sync)
+            {
+                _loopGeneration++;
+                timerToDispose = _timer;
+                _timer = null;
+                _currentState = _currentState with
+                {
+                    IsStreaming = false,
+                    IsPaused = true,
+                    PauseReason = "Disposed",
+                };
+            }
+
+            timerToDispose?.Dispose();
+            SyncCaptureSources(wantAudio: false, wantTyping: false, wantScreen: false);
+        }
     }
 
     private HardwareResult ApplyActiveConfiguration(bool forceSoftwareRepaint)
     {
-        KeyboardLightingConfig? config;
-        bool isOnAcPower;
-        bool systemSuspended;
-        bool sessionLocked;
-        bool displayOff;
-
-        lock (_sync)
-        {
-            config = _activeConfig;
-            isOnAcPower = _isOnAcPower;
-            systemSuspended = _systemSuspended;
-            sessionLocked = _sessionLocked;
-            displayOff = _displayOff;
-        }
-
-        if (config is null || Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0)
         {
             return HardwareResult.Ok();
         }
 
-        if (config.ActiveLayer == KeyboardLightingLayer.HardwareStatic)
+        HardwareResult result;
+        RgbEngineState? pendingState = null;
+        KeyboardZones? pendingFrame = null;
+        bool triggerInitialTick = false;
+
+        lock (_applyGate)
         {
-            StopSoftwareLoop();
-            SyncCaptureSources(wantAudio: false, wantTyping: false, wantScreen: false);
+            KeyboardLightingConfig? config;
+            bool isOnAcPower;
+            bool systemSuspended;
+            bool sessionLocked;
+            bool displayOff;
 
-            HardwareResult res = _gamingWmi.SetKeyboardZoneColors(config.StaticZones);
-            RgbEngineState nextState = new(
-                KeyboardLightingLayer.HardwareStatic,
-                config.SoftwareEffectId,
-                IsStreaming: false,
-                IsPaused: false,
-                PauseReason: null,
-                HardwareLayerApplied: res.IsOk,
-                config.StaticZones);
-            PublishStateAndFrame(nextState, frame: config.StaticZones);
-            return res;
-        }
-
-        if (config.ActiveLayer == KeyboardLightingLayer.HardwarePulsar)
-        {
-            StopSoftwareLoop();
-            SyncCaptureSources(wantAudio: false, wantTyping: false, wantScreen: false);
-
-            HardwareResult res = _gamingWmi.SetKeyboardPulsarEffect(config.Pulsar);
-            var representative = new KeyboardZones(
-                config.Pulsar.Color,
-                config.Pulsar.Color,
-                config.Pulsar.Color,
-                config.Pulsar.Color,
-                config.Pulsar.Brightness);
-            RgbEngineState nextState = new(
-                KeyboardLightingLayer.HardwarePulsar,
-                config.SoftwareEffectId,
-                IsStreaming: false,
-                IsPaused: false,
-                PauseReason: null,
-                HardwareLayerApplied: res.IsOk,
-                representative);
-            PublishStateAndFrame(nextState, frame: representative);
-            return res;
-        }
-
-        IRgbEffect effect = _effectRegistry.GetOrFallback(config.SoftwareEffectId);
-        string? pauseReason = ResolvePauseReason(
-            config,
-            isOnAcPower,
-            systemSuspended,
-            sessionLocked,
-            displayOff,
-            _ecClient.IsAvailable);
-
-        if (pauseReason is not null)
-        {
-            StopSoftwareLoop();
-            SyncCaptureSources(wantAudio: false, wantTyping: false, wantScreen: false);
-
-            KeyboardZones currentZones;
             lock (_sync)
             {
-                currentZones = _currentState.CurrentZones;
+                if (_disposed != 0 || _activeConfig is null)
+                {
+                    return HardwareResult.Ok();
+                }
+
+                config = _activeConfig;
+                isOnAcPower = _isOnAcPower;
+                systemSuspended = _systemSuspended;
+                sessionLocked = _sessionLocked;
+                displayOff = _displayOff;
             }
 
-            if (string.Equals(pauseReason, "BrightnessZero", StringComparison.Ordinal) &&
-                _ecClient.IsAvailable &&
-                !systemSuspended &&
-                !sessionLocked &&
-                !displayOff)
+            if (config.ActiveLayer == KeyboardLightingLayer.HardwareStatic)
             {
-                KeyboardZones zeroZones = currentZones with { Brightness = 0 };
-                _ = _rgbDriver.ApplyZones(zeroZones, waitQuietWindow: false);
-                currentZones = zeroZones;
-                lock (_sync)
+                StopSoftwareLoop();
+                SyncCaptureSources(wantAudio: false, wantTyping: false, wantScreen: false);
+
+                result = _gamingWmi.SetKeyboardZoneColors(config.StaticZones);
+                pendingState = new RgbEngineState(
+                    KeyboardLightingLayer.HardwareStatic,
+                    config.SoftwareEffectId,
+                    IsStreaming: false,
+                    IsPaused: false,
+                    PauseReason: null,
+                    HardwareLayerApplied: result.IsOk,
+                    config.StaticZones);
+                pendingFrame = config.StaticZones;
+            }
+            else if (config.ActiveLayer == KeyboardLightingLayer.HardwarePulsar)
+            {
+                StopSoftwareLoop();
+                SyncCaptureSources(wantAudio: false, wantTyping: false, wantScreen: false);
+
+                result = _gamingWmi.SetKeyboardPulsarEffect(config.Pulsar);
+                var representative = new KeyboardZones(
+                    config.Pulsar.Color,
+                    config.Pulsar.Color,
+                    config.Pulsar.Color,
+                    config.Pulsar.Color,
+                    config.Pulsar.Brightness);
+                pendingState = new RgbEngineState(
+                    KeyboardLightingLayer.HardwarePulsar,
+                    config.SoftwareEffectId,
+                    IsStreaming: false,
+                    IsPaused: false,
+                    PauseReason: null,
+                    HardwareLayerApplied: result.IsOk,
+                    representative);
+                pendingFrame = representative;
+            }
+            else
+            {
+                IRgbEffect effect = _effectRegistry.GetOrFallback(config.SoftwareEffectId);
+                string? pauseReason = ResolvePauseReason(
+                    config,
+                    isOnAcPower,
+                    systemSuspended,
+                    sessionLocked,
+                    displayOff,
+                    _ecClient.IsAvailable);
+
+                if (pauseReason is not null)
                 {
-                    _lastSentZones = zeroZones;
+                    StopSoftwareLoop();
+                    SyncCaptureSources(wantAudio: false, wantTyping: false, wantScreen: false);
+
+                    KeyboardZones currentZones;
+                    lock (_sync)
+                    {
+                        currentZones = _currentState.CurrentZones;
+                    }
+
+                    if (string.Equals(pauseReason, "BrightnessZero", StringComparison.Ordinal) &&
+                        _ecClient.IsAvailable &&
+                        !systemSuspended &&
+                        !sessionLocked &&
+                        !displayOff &&
+                        Volatile.Read(ref _disposed) == 0)
+                    {
+                        KeyboardZones zeroZones = currentZones with { Brightness = 0 };
+                        _ = _rgbDriver.ApplyZones(zeroZones, waitQuietWindow: false);
+                        currentZones = zeroZones;
+                        lock (_sync)
+                        {
+                            _lastSentZones = zeroZones;
+                        }
+
+                        pendingFrame = zeroZones;
+                    }
+
+                    pendingState = new RgbEngineState(
+                        KeyboardLightingLayer.SoftwareEffect,
+                        effect.Metadata.Id,
+                        IsStreaming: false,
+                        IsPaused: true,
+                        PauseReason: pauseReason,
+                        HardwareLayerApplied: false,
+                        currentZones);
+                    result = HardwareResult.Ok();
+                }
+                else
+                {
+                    SyncCaptureSources(
+                        wantAudio: effect.Metadata.RequiresAudio,
+                        wantTyping: effect.Metadata.RequiresTypingHook,
+                        wantScreen: effect.Metadata.RequiresScreenCapture);
+
+                    if (Volatile.Read(ref _disposed) != 0)
+                    {
+                        return HardwareResult.Ok();
+                    }
+
+                    lock (_sync)
+                    {
+                        if (forceSoftwareRepaint)
+                        {
+                            _lastSentZones = null;
+                            _forceRepaintAfterYield = true;
+                        }
+
+                        pendingState = new RgbEngineState(
+                            KeyboardLightingLayer.SoftwareEffect,
+                            effect.Metadata.Id,
+                            IsStreaming: true,
+                            IsPaused: false,
+                            PauseReason: null,
+                            HardwareLayerApplied: false,
+                            _currentState.CurrentZones);
+                    }
+
+                    StartSoftwareLoop(config.SoftwareFpsCap);
+                    result = HardwareResult.Ok();
+                    triggerInitialTick = true;
                 }
             }
-
-            RgbEngineState pausedState = new(
-                KeyboardLightingLayer.SoftwareEffect,
-                effect.Metadata.Id,
-                IsStreaming: false,
-                IsPaused: true,
-                PauseReason: pauseReason,
-                HardwareLayerApplied: false,
-                currentZones);
-            PublishStateAndFrame(pausedState, frame: string.Equals(pauseReason, "BrightnessZero", StringComparison.Ordinal) ? currentZones : null);
-            return HardwareResult.Ok();
         }
 
-        // SoftwareEffect active and unpaused: bring up ONLY the matching capture backend lazily.
-        SyncCaptureSources(
-            wantAudio: effect.Metadata.RequiresAudio,
-            wantTyping: effect.Metadata.RequiresTypingHook,
-            wantScreen: effect.Metadata.RequiresScreenCapture);
-
-        if (forceSoftwareRepaint)
+        if (pendingState is not null)
         {
-            lock (_sync)
-            {
-                _lastSentZones = null;
-                _forceRepaintAfterYield = true;
-            }
+            PublishStateAndFrame(pendingState, pendingFrame);
         }
 
-        RgbEngineState streamingState;
-        lock (_sync)
-        {
-            streamingState = new RgbEngineState(
-                KeyboardLightingLayer.SoftwareEffect,
-                effect.Metadata.Id,
-                IsStreaming: true,
-                IsPaused: false,
-                PauseReason: null,
-                HardwareLayerApplied: false,
-                _currentState.CurrentZones);
-        }
-
-        PublishStateAndFrame(streamingState, frame: null);
-        StartSoftwareLoop(config.SoftwareFpsCap);
-
-        // Emit immediate initial frame so interactive changes & tests observe immediate effect.
-        return TickOnce();
+        return triggerInitialTick ? TickOnce() : result;
     }
 
     private HardwareResult TickOnceCore()
@@ -435,6 +468,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         long startTicks;
         long yieldUntilTicks;
         long backoffUntilTicks;
+        long flashGen;
         bool forceRepaint;
         KeyboardZones? lastSentZones;
 
@@ -455,6 +489,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
             startTicks = _startTimestampTicks;
             yieldUntilTicks = _yieldUntilTicks;
             backoffUntilTicks = _backoffUntilTicks;
+            flashGen = _flashGeneration;
             forceRepaint = _forceRepaintAfterYield;
             lastSentZones = _lastSentZones;
         }
@@ -512,45 +547,66 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
             return HardwareResult.Ok();
         }
 
-        HardwareResult writeRes = _rgbDriver.ApplyZones(zones, waitQuietWindow: false);
+        HardwareResult writeRes;
         RgbEngineState? changedState = null;
 
-        lock (_sync)
+        lock (_applyGate)
         {
-            if (_disposed != 0)
+            lock (_sync)
             {
-                return HardwareResult.Ok();
-            }
-
-            if (writeRes.IsOk)
-            {
-                _lastSentZones = zones;
-                _forceRepaintAfterYield = false;
-                _backoffUntilTicks = 0;
-            }
-            else
-            {
-                _forceRepaintAfterYield = true;
-                TimeSpan backoff = _rgbDriver.RecommendedBackoffDelay;
-                if (backoff > TimeSpan.Zero)
+                if (_disposed != 0 ||
+                    _activeConfig is not { ActiveLayer: KeyboardLightingLayer.SoftwareEffect } ||
+                    _systemSuspended ||
+                    _sessionLocked ||
+                    _displayOff)
                 {
-                    _backoffUntilTicks = nowTicks + ToTimestampTicks(backoff, freq);
+                    return HardwareResult.Ok();
                 }
             }
 
-            RgbEngineState nextState = new(
-                KeyboardLightingLayer.SoftwareEffect,
-                effect.Metadata.Id,
-                IsStreaming: true,
-                IsPaused: false,
-                PauseReason: null,
-                HardwareLayerApplied: false,
-                zones);
+            writeRes = _rgbDriver.ApplyZones(zones, waitQuietWindow: false);
 
-            if (nextState != _currentState)
+            lock (_sync)
             {
-                _currentState = nextState;
-                changedState = nextState;
+                if (_disposed != 0)
+                {
+                    return HardwareResult.Ok();
+                }
+
+                if (writeRes.IsOk)
+                {
+                    _lastSentZones = zones;
+                    if (_flashGeneration == flashGen)
+                    {
+                        _forceRepaintAfterYield = false;
+                    }
+
+                    _backoffUntilTicks = 0;
+                }
+                else
+                {
+                    _forceRepaintAfterYield = true;
+                    TimeSpan backoff = _rgbDriver.RecommendedBackoffDelay;
+                    if (backoff > TimeSpan.Zero)
+                    {
+                        _backoffUntilTicks = nowTicks + ToTimestampTicks(backoff, freq);
+                    }
+                }
+
+                RgbEngineState nextState = new(
+                    KeyboardLightingLayer.SoftwareEffect,
+                    effect.Metadata.Id,
+                    IsStreaming: true,
+                    IsPaused: false,
+                    PauseReason: null,
+                    HardwareLayerApplied: false,
+                    zones);
+
+                if (nextState != _currentState)
+                {
+                    _currentState = nextState;
+                    changedState = nextState;
+                }
             }
         }
 
@@ -648,6 +704,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                 return;
             }
 
+            _flashGeneration++;
             _yieldUntilTicks = Math.Max(_yieldUntilTicks, targetUntil);
             _forceRepaintAfterYield = true;
         }
@@ -697,6 +754,12 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
     {
         lock (_captureSync)
         {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                wantAudio = false;
+                wantTyping = false;
+                wantScreen = false;
+            }
             if (!wantAudio && (_lastCaptureWantedAudio || (_audioProvider?.IsActive ?? false)))
             {
                 SafeStopCapture(() => _audioProvider?.Stop());
@@ -738,6 +801,11 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         bool changed;
         lock (_sync)
         {
+            if (_disposed != 0)
+            {
+                return;
+            }
+
             changed = nextState != _currentState;
             _currentState = nextState;
         }

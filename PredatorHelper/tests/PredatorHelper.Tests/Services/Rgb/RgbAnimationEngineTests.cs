@@ -342,6 +342,91 @@ public sealed class RgbAnimationEngineTests
         Assert.True((await scenarioEngine.HandleSystemResumedAsync()).IsOk);
     }
 
+    [Fact]
+    public async Task SoftwareEffect_ConcurrentLockAndDispose_NeverLeaksCaptureOrStaleStreamingState()
+    {
+        var time = new FakeTimeProvider();
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient();
+        var driver = new FastKeyboardRgbDriver(ec);
+        var session = new FakeSessionDisplayWatcher();
+        var enteredStart = new ManualResetEventSlim(false);
+        var releaseStart = new ManualResetEventSlim(false);
+        var audio = new BlockingStartAudioProvider(enteredStart, releaseStart);
+
+        using var engine = new RgbAnimationEngine(
+            wmi,
+            driver,
+            ec,
+            sessionDisplayWatcher: session,
+            audioProvider: audio,
+            timeProvider: time);
+
+        var swConfig = CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "audio-visualizer");
+        Task<HardwareResult> applyTask = Task.Run(() => engine.ApplyLighting(swConfig, isOnAcPower: true));
+        Assert.True(enteredStart.Wait(TimeSpan.FromSeconds(2)));
+
+        // Trigger Dispose while ApplyLighting is blocked inside capture Start; once unblocked,
+        // serialized Dispose stops capture and keeps final state strictly Disposed/non-streaming.
+        Task disposeTask = Task.Run(() => engine.Dispose());
+        await Task.Delay(30);
+        releaseStart.Set();
+
+        await Task.WhenAll(applyTask, disposeTask).WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.False(audio.IsActive);
+        Assert.Equal("Disposed", engine.CurrentState.PauseReason);
+        Assert.False(engine.CurrentState.IsStreaming);
+    }
+
+    [Fact]
+    public async Task SoftwareEffect_FlashTriggeredMidFrame_PreservesForcedRepaintOnNextTick()
+    {
+        var time = new FakeTimeProvider();
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient();
+        var driver = new FastKeyboardRgbDriver(ec);
+        using var modeLed = new ModeLedDaemon(ec, time, settleDelay: TimeSpan.Zero, rgbYieldDuration: TimeSpan.FromMilliseconds(600));
+        modeLed.UpdateRules(AppConfig.CreateDefaultModeLedRules(), restoreStockOnExit: false);
+
+        using var engine = new RgbAnimationEngine(
+            wmi,
+            driver,
+            ec,
+            modeLedDaemon: modeLed,
+            timeProvider: time);
+
+        var steadyColor = new RgbColor(10, 190, 220);
+        var steadyParams = new SoftwareEffectParameters(
+            Speed: 1.0,
+            Reversed: false,
+            PrimaryColor: steadyColor,
+            SecondaryColor: steadyColor,
+            CustomKeyframes: [new RgbTimelineKeyframe(1000, steadyColor, steadyColor, steadyColor, steadyColor, SmoothTransition: false)]);
+        var config = CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "custom-timeline", parameters: steadyParams);
+
+        // Fire Mode-LED flash synchronously mid-write during frame 1 inside ApplyLighting.
+        bool flashFiredInsideWrite = false;
+        ec.BeforeSequenceAction = () =>
+        {
+            if (!flashFiredInsideWrite)
+            {
+                flashFiredInsideWrite = true;
+                modeLed.ApplyForModeAsync(ThermalMode.Performance, waitSettleDelay: false).GetAwaiter().GetResult();
+            }
+        };
+
+        Assert.True(engine.ApplyLighting(config, isOnAcPower: true).IsOk);
+        Assert.True(flashFiredInsideWrite);
+        ec.LightingSequenceCount = 0;
+
+        // While inside 600ms yield, ticks stay silent; once 600ms passes, forced repaint STILL runs despite unchanged color!
+        time.Advance(TimeSpan.FromMilliseconds(200));
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        time.Advance(TimeSpan.FromMilliseconds(450));
+        Assert.True(ec.LightingSequenceCount >= 1);
+    }
+
     private static KeyboardLightingConfig CreateLightingConfig(
         KeyboardLightingLayer layer,
         string effectId,
@@ -476,6 +561,7 @@ public sealed class RgbAnimationEngineTests
         public int LightingSequenceCount { get; set; }
         public ThermalMode? CurrentEcMode { get; set; } = ThermalMode.Balanced;
         public KeyboardZones? LastWrittenZones { get; set; }
+        public Action? BeforeSequenceAction { get; set; }
 
         public HardwareResult Initialize() => HardwareResult.Ok();
         public byte ReadXram(ushort addr) => 0;
@@ -485,6 +571,7 @@ public sealed class RgbAnimationEngineTests
 
         public HardwareResult RunLightingSequence(IReadOnlyList<SmbusStep> steps, bool waitQuietWindow = true)
         {
+            BeforeSequenceAction?.Invoke();
             LightingSequenceCount++;
             foreach (SmbusStep step in steps)
             {
@@ -551,6 +638,32 @@ public sealed class RgbAnimationEngineTests
         public HardwareResult Start() { IsActive = true; return HardwareResult.Ok(); }
         public void Stop() { IsActive = false; StopCount++; }
         public AudioBands GetLatestBands() => new(0.8, 0.5, 0.3, 0.1, 0.8);
+        public void Dispose() => Stop();
+    }
+
+    private sealed class BlockingStartAudioProvider : IAudioSpectrumProvider
+    {
+        private readonly ManualResetEventSlim _enteredStart;
+        private readonly ManualResetEventSlim _releaseStart;
+
+        public BlockingStartAudioProvider(ManualResetEventSlim enteredStart, ManualResetEventSlim releaseStart)
+        {
+            _enteredStart = enteredStart;
+            _releaseStart = releaseStart;
+        }
+
+        public bool IsActive { get; private set; }
+
+        public HardwareResult Start()
+        {
+            _enteredStart.Set();
+            _releaseStart.Wait(TimeSpan.FromSeconds(2));
+            IsActive = true;
+            return HardwareResult.Ok();
+        }
+
+        public void Stop() => IsActive = false;
+        public AudioBands GetLatestBands() => default;
         public void Dispose() => Stop();
     }
 
