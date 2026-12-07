@@ -175,6 +175,7 @@ public sealed class AppRuntimeHost : IDisposable
             RgbAnimationEngine);
 
         _rawInputListener.InputReceived += OnRawInputReceived;
+        ModeLedDaemon.ExternalModeObserved += OnExternalEcModeObserved;
     }
 
     public AppConfigStore ConfigStore => _configStore;
@@ -425,6 +426,7 @@ public sealed class AppRuntimeHost : IDisposable
         }
 
         _rawInputListener.InputReceived -= OnRawInputReceived;
+        ModeLedDaemon.ExternalModeObserved -= OnExternalEcModeObserved;
 
         ITimer? timerToDispose;
         bool restoreStockLed;
@@ -500,6 +502,11 @@ public sealed class AppRuntimeHost : IDisposable
         {
             _ = RefreshTelemetryOnce();
 
+            if (!_ecClient.IsAvailable)
+            {
+                await SyncWmiFallbackModeIfNeededAsync().ConfigureAwait(false);
+            }
+
             if (BatteryCalibration.CurrentStatus.Phase == BatteryCalibrationPhase.ActiveInFirmware)
             {
                 _ = BatteryCalibration.PollStatus();
@@ -536,6 +543,53 @@ public sealed class AppRuntimeHost : IDisposable
         if (RawInputParser.TryMatchPredatorKey(evt, global.PredatorKeyMakeCode, global.PredatorKeyFlags))
         {
             PopupToggleRequested?.Invoke();
+        }
+    }
+
+    internal async Task SyncWmiFallbackModeIfNeededAsync(CancellationToken ct = default)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        HardwareResult<ThermalMode> modeRes = _gamingWmi.GetThermalMode();
+        if (!modeRes.IsOk)
+        {
+            return;
+        }
+
+        if (ScenarioEngine.State.ActiveMode != modeRes.Value)
+        {
+            _ = await ScenarioEngine.SyncExternalThermalModeAsync(modeRes.Value, ct).ConfigureAwait(false);
+        }
+    }
+
+    private void OnExternalEcModeObserved(ThermalMode mode)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        _ = SyncExternalModeSafeAsync(mode);
+    }
+
+    private async Task SyncExternalModeSafeAsync(ThermalMode mode)
+    {
+        try
+        {
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                _ = await ScenarioEngine.SyncExternalThermalModeAsync(mode).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[AppRuntimeHost] External mode sync error: {ex.Message}");
         }
     }
 

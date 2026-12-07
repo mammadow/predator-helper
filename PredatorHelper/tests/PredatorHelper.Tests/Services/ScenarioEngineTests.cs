@@ -1487,4 +1487,38 @@ public sealed class ScenarioEngineTests
         Assert.Equal(1, harness.FanCurve.OnSystemSuspendingCount);
         Assert.Equal(FanMode.Auto, harness.FanCurve.CurrentState.Mode);
     }
+
+    [Fact]
+    public async Task SyncExternalThermalModeAsync_AppliesGpuOcAndOsdWithoutRewritingWmiModeOrModeLed()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        AppConfig config = AppConfig.CreateDefault();
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+
+        harness.GamingWmi.SetThermalModeCalls.Clear();
+        harness.ModeLed.AppliedModes.Clear();
+
+        var stateEvents = new List<ActiveRuntimeState>();
+        var notifications = new List<(ThermalMode Mode, string Scenario)>();
+        harness.Engine.StateChanged += s => stateEvents.Add(s);
+        harness.Engine.ModeNotificationRequested += (m, s) => notifications.Add((m, s));
+
+        HardwareResult syncRes = await harness.Engine.SyncExternalThermalModeAsync(ThermalMode.Turbo);
+        Assert.True(syncRes.IsOk);
+
+        // Must NOT echo back SetThermalMode or re-flash ModeLED via ApplyForModeAsync.
+        Assert.Empty(harness.GamingWmi.SetThermalModeCalls);
+        Assert.Empty(harness.ModeLed.AppliedModes);
+
+        // Must apply Turbo GPU OC (+100/+200), update runtime state, and emit OSD notification.
+        Assert.Equal(GpuClockOffset.PredatorTurbo, harness.NvApi.CurrentOffset);
+        Assert.Equal(ThermalMode.Turbo, harness.Engine.State.ActiveMode);
+        Assert.Equal(ThermalMode.Turbo, harness.Engine.State.ManualModeOverride);
+        Assert.Single(stateEvents);
+        Assert.Equal([(ThermalMode.Turbo, "Daily Use")], notifications);
+
+        // Idempotent repeat does not emit duplicate StateChanged/OSD.
+        Assert.True((await harness.Engine.SyncExternalThermalModeAsync(ThermalMode.Turbo)).IsOk);
+        Assert.Single(stateEvents);
+    }
 }

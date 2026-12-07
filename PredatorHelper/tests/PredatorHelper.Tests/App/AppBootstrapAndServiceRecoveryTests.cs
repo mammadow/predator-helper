@@ -136,6 +136,37 @@ public sealed class AppBootstrapAndServiceRecoveryTests : IDisposable
         Assert.True(ec.AppliedPresets.Count >= 1);
     }
 
+    [Fact]
+    public async Task AppRuntimeHost_SyncsExternalEcModeAndWmiFallbackToScenarioEngineGpuOcAndOsd()
+    {
+        using var ecRig = new AppTestRig();
+        await ecRig.InitializeAsync();
+
+        var osdTcs = new TaskCompletionSource<(ThermalMode Mode, string Name)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ecRig.Host.ScenarioEngine.ModeNotificationRequested += (m, name) => osdTcs.TrySetResult((m, name));
+
+        // Establish PollOnce baseline then simulate physical Mode button shift to Turbo.
+        Assert.True((await ecRig.Host.ModeLedDaemon.PollOnceAsync()).IsOk);
+        ecRig.EcClient.CurrentEcMode = ThermalMode.Turbo;
+        Assert.True((await ecRig.Host.ModeLedDaemon.PollOnceAsync()).IsOk);
+
+        (ThermalMode mode, _) = await osdTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(ThermalMode.Turbo, mode);
+        Assert.Equal(GpuClockOffset.PredatorTurbo, ecRig.NvApi.CurrentOffset);
+        Assert.Equal(ThermalMode.Turbo, ecRig.Host.ScenarioEngine.State.ActiveMode);
+
+        // Verify WMI fallback path when EC is unavailable.
+        using var wmiRig = new AppTestRig();
+        wmiRig.EcClient.IsAvailable = false;
+        await wmiRig.InitializeAsync();
+        Assert.Equal(ThermalMode.Balanced, wmiRig.Host.ScenarioEngine.State.ActiveMode);
+
+        wmiRig.GamingWmi.SetThermalMode(ThermalMode.Turbo);
+        await wmiRig.Host.SyncWmiFallbackModeIfNeededAsync();
+        Assert.Equal(ThermalMode.Turbo, wmiRig.Host.ScenarioEngine.State.ActiveMode);
+        Assert.Equal(GpuClockOffset.PredatorTurbo, wmiRig.NvApi.CurrentOffset);
+    }
+
     private sealed class FakeGamingWmi : IAcerGamingWmi
     {
         public FanMode LastCpuFanMode { get; private set; } = FanMode.Auto;

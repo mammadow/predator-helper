@@ -111,6 +111,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     public bool IsEnabled => Volatile.Read(ref _disposed) == 0 && _ecClient.IsAvailable;
 
     public event Action<TimeSpan>? HardwareFlashTriggered;
+    public event Action<ThermalMode>? ExternalModeObserved;
 
     public void UpdateRules(IReadOnlyDictionary<ThermalMode, ModeLedRule> rules, bool restoreStockOnExit)
     {
@@ -198,6 +199,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
 
         ApplyReservation? reservation;
         bool noRuleApplied;
+        ThermalMode? externalTransitionMode = null;
 
         using var acquireCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
         try
@@ -273,12 +275,18 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                 }
 
                 _lastEcReadMode = observed;
+                externalTransitionMode = observed;
                 reservation = ReserveApplyLocked(observed, waitSettleDelay: true, ct, out noRuleApplied);
             }
         }
         finally
         {
             _smbusLock.Release();
+        }
+
+        if (externalTransitionMode.HasValue && Volatile.Read(ref _disposed) == 0)
+        {
+            ExternalModeObserved?.Invoke(externalTransitionMode.Value);
         }
 
         if (noRuleApplied)

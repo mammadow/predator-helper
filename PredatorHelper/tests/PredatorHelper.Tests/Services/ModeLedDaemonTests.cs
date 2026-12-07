@@ -834,6 +834,38 @@ public sealed class ModeLedDaemonTests
         Assert.Equal(0, flashCount);
     }
 
+    [Fact]
+    public async Task PollOnceAsync_WhenExternalEcModeChanges_FiresExternalModeObserved_WhileApplyForModeDoesNot()
+    {
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime, settleDelay: TimeSpan.Zero);
+
+        daemon.UpdateRules(
+            new Dictionary<ThermalMode, ModeLedRule>
+            {
+                [ThermalMode.Balanced] = new(3, ModeLedEffect.Static, 0),
+                [ThermalMode.Turbo] = new(7, ModeLedEffect.Breathing, 2),
+            },
+            restoreStockOnExit: false);
+
+        var observedModes = new List<ThermalMode>();
+        daemon.ExternalModeObserved += mode => observedModes.Add(mode);
+
+        // App-driven ApplyForModeAsync must NOT fire ExternalModeObserved.
+        Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+        Assert.Empty(observedModes);
+
+        // Unchanged poll does not fire.
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+        Assert.Empty(observedModes);
+
+        // Simulated physical Mode button press shifts EC 0x0554 -> Turbo.
+        fakeEc.CurrentEcMode = ThermalMode.Turbo;
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+        Assert.Equal([ThermalMode.Turbo], observedModes);
+    }
+
     private static void AssertWriteWord(SmbusStep step, byte command, ushort word)
     {
         Assert.Equal(SmbusStepKind.WriteWord, step.Kind);

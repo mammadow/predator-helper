@@ -434,6 +434,70 @@ public sealed class ScenarioEngine : IDisposable
         });
     }
 
+    public Task<HardwareResult> SyncExternalThermalModeAsync(
+        ThermalMode mode,
+        CancellationToken ct = default)
+    {
+        ThrowIfDisposed();
+        ct.ThrowIfCancellationRequested();
+
+        if (!Enum.IsDefined(mode))
+        {
+            return Task.FromResult(HardwareResult.Fail(HardwareStatus.InvalidArgument, $"Unknown thermal mode '{mode}'."));
+        }
+
+        return ExecuteLockedAsync(ct, (pending, _) =>
+        {
+            if (_config is null)
+            {
+                return Task.FromResult(HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "ScenarioEngine has not been initialized with an AppConfig."));
+            }
+
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                return Task.FromResult(HardwareResult.Ok());
+            }
+
+            if (_state.ActiveMode == mode && _manualModeOverride == mode)
+            {
+                return Task.FromResult(HardwareResult.Ok());
+            }
+
+            ScenarioProfile activeScenario = GetActiveScenarioLocked(_config);
+            HardwareResult ocResult = ApplyGpuOverclock(
+                _config,
+                activeScenario,
+                mode,
+                _isOnAcPower,
+                out GpuClockOffset appliedGpuOc);
+
+            ActiveRuntimeState previousState = _state;
+            _manualModeOverride = mode;
+            ActiveRuntimeState nextState = new(
+                ActiveScenarioId: activeScenario.Id,
+                IsAutoMatchedScenario: _isAutoMatchedScenario,
+                ActiveMode: mode,
+                ManualModeOverride: mode,
+                IsOnAcPower: _isOnAcPower,
+                AppliedGpuOc: appliedGpuOc);
+            Volatile.Write(ref _state, nextState);
+
+            if (nextState != previousState)
+            {
+                pending.ChangedState = nextState;
+            }
+
+            if (_config.Global.ShowModeOsd && nextState.ActiveMode != previousState.ActiveMode)
+            {
+                pending.Notification = (mode, GetScenarioDisplayName(activeScenario));
+            }
+
+            return Task.FromResult(ocResult);
+        });
+    }
+
     public Task<HardwareResult> ClearManualModeOverrideAsync(CancellationToken ct = default)
     {
         ThrowIfDisposed();
