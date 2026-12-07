@@ -1,0 +1,376 @@
+using PredatorHelper.App.Services;
+using PredatorHelper.Core.Config;
+using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Ec;
+using PredatorHelper.Core.Hardware.Gpu;
+using PredatorHelper.Core.Hardware.System;
+using PredatorHelper.Core.Hardware.Wmi;
+using PredatorHelper.Core.Services;
+
+namespace PredatorHelper.Tests.App;
+
+internal sealed class AppTestRig : IDisposable
+{
+    public string TempDir { get; }
+    public string ConfigPath { get; }
+    public string FakeExePath { get; }
+    public AppConfigStore ConfigStore { get; }
+    public StubGamingWmi GamingWmi { get; } = new();
+    public StubBatteryWmi BatteryWmi { get; } = new();
+    public StubEcClient EcClient { get; } = new();
+    public StubNvApiController NvApi { get; } = new();
+    public StubDisplayController Display { get; } = new();
+    public StubPowerPlanWatcher PowerWatcher { get; } = new();
+    public StubSessionDisplayWatcher SessionWatcher { get; } = new();
+    public StubRawInputListener RawInput { get; } = new();
+    public StubWindowsKeyFilter WinKey { get; } = new();
+    public StubProcessSnapshotProvider ProcessProvider { get; } = new();
+    public StubServiceControlBackend ServiceBackend { get; } = new();
+    public StubTaskSchedulerBackend TaskSchedulerBackend { get; } = new();
+
+    public BatteryTelemetry BatteryTelemetryValue { get; set; } = new(82, true, 90090, 78109, 13.30, 207, 0, 0);
+    public CpuTelemetry CpuTelemetryValue { get; set; } = new(14.5, 3420);
+    public List<NvmeSmartSummary> NvmeDrivesValue { get; set; } =
+    [
+        new("Micron 3400 1TB", "0", true, 54, 1),
+        new("Samsung SSD 990 PRO 1TB", "1", true, 49, 0),
+    ];
+
+    public AppRuntimeHost Host { get; }
+
+    public AppTestRig(AppConfig? initialConfig = null)
+    {
+        TempDir = Path.Combine(Path.GetTempPath(), "PredatorHelperRig_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(TempDir);
+        ConfigPath = Path.Combine(TempDir, "config.json");
+        FakeExePath = Path.Combine(TempDir, "PredatorHelper.App.exe");
+        File.WriteAllBytes(FakeExePath, [0x4D, 0x5A]);
+
+        ConfigStore = new AppConfigStore(ConfigPath);
+        if (initialConfig is not null)
+        {
+            ConfigStore.Save(initialConfig);
+        }
+
+        Host = new AppRuntimeHost(
+            ConfigStore,
+            GamingWmi,
+            BatteryWmi,
+            EcClient,
+            NvApi,
+            Display,
+            PowerWatcher,
+            SessionWatcher,
+            RawInput,
+            WinKey,
+            ProcessProvider,
+            ServiceBackend,
+            TaskSchedulerBackend,
+            () => HardwareResult<BatteryTelemetry>.Ok(BatteryTelemetryValue),
+            () => CpuTelemetryValue,
+            () => NvmeDrivesValue);
+    }
+
+    public Task<HardwareResult> InitializeAsync() => Host.InitializeAsync();
+
+    public void Dispose()
+    {
+        Host.Dispose();
+        try
+        {
+            if (Directory.Exists(TempDir))
+            {
+                Directory.Delete(TempDir, recursive: true);
+            }
+        }
+        catch
+        {
+            // Ignore temp directory cleanup errors.
+        }
+    }
+
+    internal sealed class StubGamingWmi : IAcerGamingWmi
+    {
+        public ThermalMode CurrentMode { get; private set; } = ThermalMode.Balanced;
+        public List<ThermalMode> SetModeCalls { get; } = [];
+        public FanMode CpuFanMode { get; private set; } = FanMode.Auto;
+        public FanMode GpuFanMode { get; private set; } = FanMode.Auto;
+        public int CpuManualPercent { get; private set; }
+        public int GpuManualPercent { get; private set; }
+        public ThermalSnapshot Snapshot { get; set; } = new(56, 48, 39, 2200, 1950);
+        public List<KeyboardZones> ZoneWrites { get; } = [];
+        public List<PulsarEffectConfig> PulsarWrites { get; } = [];
+
+        public HardwareResult<ulong> GetSupportedProfilesRaw() => HardwareResult<ulong>.Ok(0x73);
+        public HardwareResult<ThermalMode> GetThermalMode() => HardwareResult<ThermalMode>.Ok(CurrentMode);
+        public HardwareResult SetThermalMode(ThermalMode mode)
+        {
+            CurrentMode = mode;
+            SetModeCalls.Add(mode);
+            return HardwareResult.Ok();
+        }
+        public HardwareResult<FanBehaviorState> GetFanBehavior(FanChannel mask = FanChannel.Both) =>
+            HardwareResult<FanBehaviorState>.Ok(new FanBehaviorState(CpuFanMode, GpuFanMode));
+        public HardwareResult SetFanBehavior(FanChannel mask, FanMode cpuMode, FanMode gpuMode)
+        {
+            CpuFanMode = cpuMode;
+            GpuFanMode = gpuMode;
+            return HardwareResult.Ok();
+        }
+        public HardwareResult SetFanSpeed(byte fanIndex, byte percent)
+        {
+            if (fanIndex == 1)
+            {
+                CpuManualPercent = percent;
+            }
+            else if (fanIndex == 4)
+            {
+                GpuManualPercent = percent;
+            }
+            return HardwareResult.Ok();
+        }
+        public HardwareResult<ulong> GetSupportedSensorsMask() => HardwareResult<ulong>.Ok(0x2270000);
+        public HardwareResult<ushort> ReadSensorRaw(byte sensorId) => HardwareResult<ushort>.Ok(0);
+        public HardwareResult<ThermalSnapshot> ReadThermalSnapshot() => HardwareResult<ThermalSnapshot>.Ok(Snapshot);
+        public HardwareResult SetKeyboardZoneColors(KeyboardZones zones) { ZoneWrites.Add(zones); return HardwareResult.Ok(); }
+        public HardwareResult<RgbColor> GetKeyboardZoneColor(byte zoneMask) => HardwareResult<RgbColor>.Ok(default);
+        public HardwareResult SetKeyboardPulsarEffect(PulsarEffectConfig config) { PulsarWrites.Add(config); return HardwareResult.Ok(); }
+        public HardwareResult<byte[]> GetKeyboardPulsarEffectRaw() => HardwareResult<byte[]>.Ok([]);
+        public HardwareResult<byte> GetMiscSettingRaw(byte settingId) => HardwareResult<byte>.Ok(0);
+        public HardwareResult SetMiscSettingRaw(byte settingId, byte value) => HardwareResult.Ok();
+    }
+
+    internal sealed class StubBatteryWmi : IAcerBatteryWmi
+    {
+        public BatteryHealthState Health { get; set; } = new(true, false, true, false, 0x03, [0x00]);
+        public List<bool> ChargeLimitWrites { get; } = [];
+        public List<bool> CalibrationWrites { get; } = [];
+
+        public HardwareResult<BatteryHealthState> GetBatteryHealthStatus(byte batteryNo = 1) => HardwareResult<BatteryHealthState>.Ok(Health);
+        public HardwareResult SetChargeLimit(bool enabled, byte batteryNo = 1)
+        {
+            ChargeLimitWrites.Add(enabled);
+            Health = Health with { ChargeLimitEnabled = enabled };
+            return HardwareResult.Ok();
+        }
+        public HardwareResult SetCalibrationMode(bool enabled, byte batteryNo = 1)
+        {
+            CalibrationWrites.Add(enabled);
+            Health = Health with { CalibrationActive = enabled };
+            return HardwareResult.Ok();
+        }
+        public HardwareResult<WmiMethodOutput> GetBatteryFunctionDataRaw(byte functionMask) => HardwareResult<WmiMethodOutput>.Fail(HardwareStatus.Unavailable);
+    }
+
+    internal sealed class StubEcClient : IIt5570EcClient
+    {
+        public bool IsAvailable { get; set; } = true;
+        public int ConsecutiveBusErrors => 0;
+        public ThermalMode? CurrentEcMode { get; set; } = ThermalMode.Balanced;
+        public List<IReadOnlyList<SmbusStep>> LightingSequences { get; } = [];
+
+        public HardwareResult Initialize() => IsAvailable ? HardwareResult.Ok() : HardwareResult.Fail(HardwareStatus.Unavailable, "EC unavailable");
+        public byte ReadXram(ushort addr) => 0;
+        public ThermalMode? ReadCurrentEcMode() => CurrentEcMode;
+        public (byte FanA, byte FanB) ReadFanPwmDuty() => (60, 44);
+        public void WriteSmbusDRegister(ushort addr, byte value) { }
+        public HardwareResult RunLightingSequence(IReadOnlyList<SmbusStep> steps, bool waitQuietWindow = true)
+        {
+            if (!IsAvailable)
+            {
+                return HardwareResult.Fail(HardwareStatus.Unavailable, "EC unavailable");
+            }
+            LightingSequences.Add(steps.ToArray());
+            return HardwareResult.Ok();
+        }
+        public void Dispose() { }
+    }
+
+    internal sealed class StubNvApiController : INvApiController
+    {
+        public bool IsAvailable { get; set; } = true;
+        public GpuClockOffset CurrentOffset { get; private set; } = GpuClockOffset.Stock;
+        public GpuTelemetry Telemetry { get; set; } = new("NVIDIA GeForce RTX 4070 Laptop GPU", 46, 12, 1980, 8000, 34.5);
+        public List<GpuClockOffset> OffsetWrites { get; } = [];
+
+        public HardwareResult<GpuTelemetry> ReadTelemetry() => HardwareResult<GpuTelemetry>.Ok(Telemetry);
+        public HardwareResult<GpuClockOffset> GetClockOffsets() => HardwareResult<GpuClockOffset>.Ok(CurrentOffset);
+        public HardwareResult SetClockOffsets(GpuClockOffset offset)
+        {
+            CurrentOffset = offset;
+            OffsetWrites.Add(offset);
+            return HardwareResult.Ok();
+        }
+        public HardwareResult ResetClockOffsets() => SetClockOffsets(GpuClockOffset.Stock);
+        public void Dispose() { }
+    }
+
+    internal sealed class StubDisplayController : IDisplayController
+    {
+        public IReadOnlyList<int> SupportedRates { get; set; } = [60, 75, 100, 120, 165];
+        public int CurrentRefreshHz { get; private set; } = 165;
+        public BlueLightLevel CurrentBlueLight { get; private set; } = BlueLightLevel.Off;
+        public List<int> RefreshWrites { get; } = [];
+        public List<BlueLightLevel> BlueLightWrites { get; } = [];
+
+        public IReadOnlyList<int> GetSupportedRefreshRates() => SupportedRates;
+        public int? GetCurrentRefreshRate() => CurrentRefreshHz;
+        public HardwareResult SetRefreshRate(int hz) { CurrentRefreshHz = hz; RefreshWrites.Add(hz); return HardwareResult.Ok(); }
+        public HardwareResult SetBlueLightLevel(BlueLightLevel level) { CurrentBlueLight = level; BlueLightWrites.Add(level); return HardwareResult.Ok(); }
+        public HardwareResult RestoreGammaRamp() => HardwareResult.Ok();
+        public void Dispose() { }
+    }
+
+    internal sealed class StubPowerPlanWatcher : IPowerPlanWatcher
+    {
+        public bool IsOnAcPower { get; private set; } = true;
+        public event Action<bool>? PowerSourceChanged;
+        public event Action? SystemSuspending;
+        public event Action? SystemResumed;
+
+        public void SimulateAcChanged(bool isOnAc)
+        {
+            IsOnAcPower = isOnAc;
+            PowerSourceChanged?.Invoke(isOnAc);
+        }
+
+        public void SimulateSuspend() => SystemSuspending?.Invoke();
+        public void SimulateResume() => SystemResumed?.Invoke();
+        public void Dispose() { }
+    }
+
+    internal sealed class StubSessionDisplayWatcher : ISessionDisplayWatcher
+    {
+        public bool IsSessionLocked => false;
+        public bool IsDisplayOff => false;
+        public event Action<bool>? SessionLockChanged;
+        public event Action<bool>? DisplayPowerChanged;
+        public void SimulateLock(bool locked) => SessionLockChanged?.Invoke(locked);
+        public void SimulateDisplayOff(bool off) => DisplayPowerChanged?.Invoke(off);
+        public void Dispose() { }
+    }
+
+    internal sealed class StubRawInputListener : IRawInputHotkeyListener
+    {
+        public event Action<RawInputKeyEvent>? InputReceived;
+        public HardwareResult Start() => HardwareResult.Ok();
+        public void RaiseKey(ushort makeCode, ushort flags, ushort vKey) =>
+            InputReceived?.Invoke(new RawInputKeyEvent(RawInputEventKind.Keyboard, makeCode, flags, vKey, null, DateTimeOffset.UtcNow));
+        public void Dispose() { }
+    }
+
+    internal sealed class StubWindowsKeyFilter : IWindowsKeyFilter
+    {
+        public bool IsLocked { get; private set; }
+        public HardwareResult SetLocked(bool locked) { IsLocked = locked; return HardwareResult.Ok(); }
+        public void Dispose() => IsLocked = false;
+    }
+
+    internal sealed class StubProcessSnapshotProvider : IProcessSnapshotProvider
+    {
+        public HashSet<string> Running { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public IReadOnlySet<string> GetRunningProcessNames() => Running;
+    }
+
+    internal sealed class StubServiceControlBackend : IServiceControlBackend
+    {
+        public Dictionary<string, (ServiceGroup Group, bool Exists, string State, string StartType)> Services { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, bool> ScheduledTasks { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, byte[]> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public List<string> RegisteredKernelDrivers { get; } = [];
+        public List<string> KilledProcesses { get; } = [];
+
+        public void AddService(string name, ServiceGroup group, string state = "Running", string startType = "auto") =>
+            Services[name] = (group, true, state, startType);
+
+        public ServiceEntryStatus QueryService(string serviceName, ServiceGroup group) =>
+            Services.TryGetValue(serviceName, out var s)
+                ? new ServiceEntryStatus(serviceName, group, s.Exists, s.State, s.StartType)
+                : new ServiceEntryStatus(serviceName, group, Exists: false, State: "NotInstalled", StartType: "unknown");
+
+        public HardwareResult StopService(string serviceName)
+        {
+            if (Services.TryGetValue(serviceName, out var s))
+            {
+                Services[serviceName] = (s.Group, s.Exists, "Stopped", s.StartType);
+            }
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult StartService(string serviceName)
+        {
+            if (Services.TryGetValue(serviceName, out var s))
+            {
+                Services[serviceName] = (s.Group, s.Exists, "Running", s.StartType);
+            }
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult SetServiceStartType(string serviceName, string startType)
+        {
+            if (Services.TryGetValue(serviceName, out var s))
+            {
+                Services[serviceName] = (s.Group, s.Exists, s.State, startType);
+            }
+            return HardwareResult.Ok();
+        }
+
+        public bool IsScheduledTaskEnabled(string taskName) =>
+            ScheduledTasks.TryGetValue(taskName, out bool enabled) && enabled;
+
+        public HardwareResult SetScheduledTaskEnabled(string taskName, bool enabled)
+        {
+            ScheduledTasks[taskName] = enabled;
+            return HardwareResult.Ok();
+        }
+
+        public int KillProcessesByName(string processName)
+        {
+            KilledProcesses.Add(processName);
+            return 1;
+        }
+
+        public bool FileExists(string path) => Files.ContainsKey(path) || File.Exists(path);
+
+        public HardwareResult CopyFile(string source, string destination)
+        {
+            if (Files.TryGetValue(source, out byte[]? data))
+            {
+                Files[destination] = data;
+                return HardwareResult.Ok();
+            }
+            if (File.Exists(source))
+            {
+                Files[destination] = File.ReadAllBytes(source);
+                return HardwareResult.Ok();
+            }
+            return HardwareResult.Fail(HardwareStatus.Unavailable, $"Missing source {source}");
+        }
+
+        public HardwareResult RegisterKernelDriverService(string serviceName, string driverPath)
+        {
+            RegisteredKernelDrivers.Add($"{serviceName}:{driverPath}");
+            Services[serviceName] = (ServiceGroup.EcDriver, true, "Running", "auto");
+            return HardwareResult.Ok();
+        }
+    }
+
+    internal sealed class StubTaskSchedulerBackend : ITaskSchedulerBackend
+    {
+        public bool Registered { get; private set; }
+        public LogonTaskDefinition? LastDefinition { get; private set; }
+
+        public HardwareResult<bool> TaskExists(string taskPath) => HardwareResult<bool>.Ok(Registered);
+        public HardwareResult RegisterLogonTask(LogonTaskDefinition definition)
+        {
+            Registered = true;
+            LastDefinition = definition;
+            return HardwareResult.Ok();
+        }
+        public HardwareResult DeleteTask(string taskPath)
+        {
+            Registered = false;
+            return HardwareResult.Ok();
+        }
+    }
+}
