@@ -416,7 +416,16 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             }
             : "Unavailable";
 
-    public void CommitLightingBrightness() => _ = SetLightingBrightnessAsync(_lightingBrightness);
+    public void CommitLightingBrightness()
+    {
+        ScenarioProfile active = ResolveEditableScenario(_host.CurrentConfig);
+        if (GetActiveBrightness(active.Lighting) == _lightingBrightness)
+        {
+            return;
+        }
+
+        _ = SetLightingBrightnessAsync(_lightingBrightness);
+    }
 
     public async Task<HardwareResult> SetLightingBrightnessAsync(byte brightness, CancellationToken ct = default)
     {
@@ -751,6 +760,11 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
 
             IsOnAcPower = _host.PowerWatcher.IsOnAcPower;
             SelectedMode = state.ActiveMode;
+            OnPropertyChanged(nameof(IsEcoMode));
+            OnPropertyChanged(nameof(IsQuietMode));
+            OnPropertyChanged(nameof(IsBalancedMode));
+            OnPropertyChanged(nameof(IsPerformanceMode));
+            OnPropertyChanged(nameof(IsTurboMode));
             SelectedFanMode = active.FanMode;
             KeyboardLightingEnabled = IsLightingActive(active.Lighting);
             LightingBrightness = GetActiveBrightness(active.Lighting);
@@ -760,7 +774,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
                 ? $"{state.AppliedGpuOc.CoreMhz:+#;-#;0} / {state.AppliedGpuOc.MemoryMhz:+#;-#;0} MHz"
                 : "Stock Clocks";
 
-            GpuModeText = FormatGpuMode(_host.GamingWmi.GetMiscSettingRaw(AcerGamingMiscIds.GpuModeCurrent));
+            GpuModeText = FormatGpuMode(_host.CurrentGpuModeRaw);
 
             if (cfg.Global.ModeLedRules.TryGetValue(state.ActiveMode, out ModeLedRule? ledRule))
             {

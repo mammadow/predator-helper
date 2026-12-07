@@ -15,6 +15,9 @@ public interface IModeLedDaemon : IDisposable
     event Action<TimeSpan>? HardwareFlashTriggered;
 
     void UpdateRules(IReadOnlyDictionary<ThermalMode, ModeLedRule> rules, bool restoreStockOnExit);
+    void BeginAppModeTransition(ThermalMode mode) { }
+    void OnSystemSuspending() { }
+    void OnSystemResumed() { }
     Task<HardwareResult> ApplyForModeAsync(ThermalMode mode, bool waitSettleDelay, CancellationToken ct = default);
     Task<HardwareResult> PollOnceAsync(CancellationToken ct = default);
     HardwareResult RestoreStock();
@@ -44,8 +47,10 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     private ThermalMode? _lastEcReadMode;
     private ThermalMode? _lastHandledMode;
     private ThermalMode? _pendingMode;
+    private ThermalMode? _expectedAppMode;
     private CancellationTokenSource? _pendingSettleCts;
     private long _applyGeneration;
+    private int _suspended;
 
     private ITimer? _pollTimer;
     private CancellationTokenSource? _loopCts;
@@ -141,6 +146,40 @@ public sealed class ModeLedDaemon : IModeLedDaemon
         }
     }
 
+    public void BeginAppModeTransition(ThermalMode mode)
+    {
+        if (!Enum.IsDefined(mode) || Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        lock (_stateSync)
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            _expectedAppMode = mode;
+            if (_pendingMode.HasValue && _pendingMode.Value != mode)
+            {
+                _applyGeneration++;
+                CancelPendingSettleLocked();
+            }
+        }
+    }
+
+    public void OnSystemSuspending()
+    {
+        Volatile.Write(ref _suspended, 1);
+        CancelPendingSettle();
+    }
+
+    public void OnSystemResumed()
+    {
+        Volatile.Write(ref _suspended, 0);
+    }
+
     public async Task<HardwareResult> ApplyForModeAsync(
         ThermalMode mode,
         bool waitSettleDelay,
@@ -190,11 +229,15 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     {
         ct.ThrowIfCancellationRequested();
 
-        if (Volatile.Read(ref _disposed) != 0 || !_ecClient.IsAvailable)
+        if (Volatile.Read(ref _disposed) != 0 ||
+            Volatile.Read(ref _suspended) != 0 ||
+            !_ecClient.IsAvailable)
         {
             return HardwareResult.Fail(
                 HardwareStatus.Unavailable,
-                "IT5570 EC client is not available.");
+                Volatile.Read(ref _suspended) != 0
+                    ? "ModeLedDaemon is suspended."
+                    : "IT5570 EC client is not available.");
         }
 
         ApplyReservation? reservation;
@@ -274,6 +317,14 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                     return HardwareResult.Ok();
                 }
 
+                if (_expectedAppMode.HasValue && observed == _expectedAppMode.Value)
+                {
+                    _lastEcReadMode = observed;
+                    _lastHandledMode = observed;
+                    return HardwareResult.Ok();
+                }
+
+                _expectedAppMode = null;
                 _lastEcReadMode = observed;
                 externalTransitionMode = observed;
                 reservation = ReserveApplyLocked(observed, waitSettleDelay: true, ct, out noRuleApplied);
@@ -299,11 +350,15 @@ public sealed class ModeLedDaemon : IModeLedDaemon
 
     public HardwareResult RestoreStock()
     {
-        if (Volatile.Read(ref _disposed) != 0 || !_ecClient.IsAvailable)
+        if (Volatile.Read(ref _disposed) != 0 ||
+            Volatile.Read(ref _suspended) != 0 ||
+            !_ecClient.IsAvailable)
         {
             return HardwareResult.Fail(
                 HardwareStatus.Unavailable,
-                "IT5570 EC client is not available.");
+                Volatile.Read(ref _suspended) != 0
+                    ? "ModeLedDaemon is suspended."
+                    : "IT5570 EC client is not available.");
         }
 
         CancelPendingSettle();
@@ -535,6 +590,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     {
         long generation = ++_applyGeneration;
         CancelPendingSettleLocked();
+        _expectedAppMode = null;
 
         if (!_rules.ContainsKey(mode))
         {

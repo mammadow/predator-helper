@@ -43,6 +43,7 @@ public sealed class AppRuntimeHost : IDisposable
 
     private AppConfig _currentConfig;
     private LiveHardwareSnapshot _currentTelemetry;
+    private HardwareResult<byte> _currentGpuModeRaw = HardwareResult<byte>.Fail(HardwareStatus.Unavailable);
     private ITimer? _pollTimer;
     private bool _calibrationStartedByApp;
     private int _pollInProgress;
@@ -181,6 +182,7 @@ public sealed class AppRuntimeHost : IDisposable
     public AppConfigStore ConfigStore => _configStore;
     public AppConfig CurrentConfig { get { lock (_sync) return _currentConfig; } }
     public LiveHardwareSnapshot CurrentTelemetry { get { lock (_sync) return _currentTelemetry; } }
+    public HardwareResult<byte> CurrentGpuModeRaw { get { lock (_sync) return _currentGpuModeRaw; } }
 
     public IAcerGamingWmi GamingWmi => _gamingWmi;
     public IAcerBatteryWmi BatteryWmi => _batteryWmi;
@@ -410,6 +412,19 @@ public sealed class AppRuntimeHost : IDisposable
             _currentTelemetry = snapshot;
         }
 
+        try
+        {
+            HardwareResult<byte> gpuMode = _gamingWmi.GetMiscSettingRaw(AcerGamingMiscIds.GpuModeCurrent);
+            lock (_sync)
+            {
+                _currentGpuModeRaw = gpuMode;
+            }
+        }
+        catch
+        {
+            // Ignore transient WMI MUX query errors.
+        }
+
         if (Volatile.Read(ref _disposed) == 0)
         {
             TelemetryUpdated?.Invoke(snapshot);
@@ -429,12 +444,10 @@ public sealed class AppRuntimeHost : IDisposable
         ModeLedDaemon.ExternalModeObserved -= OnExternalEcModeObserved;
 
         ITimer? timerToDispose;
-        bool restoreStockLed;
         lock (_sync)
         {
             timerToDispose = _pollTimer;
             _pollTimer = null;
-            restoreStockLed = _currentConfig.Global.RestoreStockModeLedOnExit;
         }
 
         timerToDispose?.Dispose();
@@ -445,11 +458,7 @@ public sealed class AppRuntimeHost : IDisposable
         SafeRun(() => _ = FanCurveEngine.EmergencyRestoreAuto());
         SafeRun(() => FanCurveEngine.Dispose());
         SafeRun(() => _ = _display.RestoreGammaRamp());
-        if (restoreStockLed)
-        {
-            SafeRun(() => _ = ModeLedDaemon.RestoreStock());
-        }
-
+        // ModeLedDaemon.Dispose() handles single stock Mode-LED restore after halting its timer.
         SafeRun(() => ModeLedDaemon.Dispose());
         if (Volatile.Read(ref _calibrationStartedByApp) &&
             BatteryCalibration.CurrentStatus.Phase == BatteryCalibrationPhase.ActiveInFirmware)
@@ -553,16 +562,7 @@ public sealed class AppRuntimeHost : IDisposable
             return;
         }
 
-        HardwareResult<ThermalMode> modeRes = _gamingWmi.GetThermalMode();
-        if (!modeRes.IsOk)
-        {
-            return;
-        }
-
-        if (ScenarioEngine.State.ActiveMode != modeRes.Value)
-        {
-            _ = await ScenarioEngine.SyncExternalThermalModeAsync(modeRes.Value, ct).ConfigureAwait(false);
-        }
+        _ = await ScenarioEngine.SyncExternalWmiModeIfChangedAsync(ct).ConfigureAwait(false);
     }
 
     private void OnExternalEcModeObserved(ThermalMode mode)

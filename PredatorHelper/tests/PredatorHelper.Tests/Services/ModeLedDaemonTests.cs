@@ -864,6 +864,24 @@ public sealed class ModeLedDaemonTests
         fakeEc.CurrentEcMode = ThermalMode.Turbo;
         Assert.True((await daemon.PollOnceAsync()).IsOk);
         Assert.Equal([ThermalMode.Turbo], observedModes);
+
+        // App-initiated transition reserved via BeginAppModeTransition must NOT fire ExternalModeObserved,
+        // and OnSystemSuspending pauses PollOnceAsync EC reads until OnSystemResumed.
+        daemon.BeginAppModeTransition(ThermalMode.Performance);
+        fakeEc.CurrentEcMode = ThermalMode.Performance;
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+        Assert.Equal([ThermalMode.Turbo], observedModes);
+
+        daemon.OnSystemSuspending();
+        int readsAtSuspend = fakeEc.ReadModeCount;
+        fakeEc.CurrentEcMode = ThermalMode.Quiet;
+        HardwareResult suspendPoll = await daemon.PollOnceAsync();
+        Assert.False(suspendPoll.IsOk);
+        Assert.Equal(readsAtSuspend, fakeEc.ReadModeCount);
+
+        daemon.OnSystemResumed();
+        Assert.True((await daemon.PollOnceAsync()).IsOk);
+        Assert.Equal([ThermalMode.Turbo, ThermalMode.Quiet], observedModes);
     }
 
     private static void AssertWriteWord(SmbusStep step, byte command, ushort word)

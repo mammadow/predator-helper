@@ -131,45 +131,50 @@
                         <TextBlock Text="Performance Mode" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
                     </DockPanel>
                     <UniformGrid Columns="5" Margin="0,0,0,2">
-                        <ToggleButton Content="Eco"
-                                      Style="{StaticResource SegmentedToggleStyle}"
-                                      IsChecked="{Binding IsEcoMode, Mode=OneWay}"
-                                      Command="{Binding SelectModeCommand}"
-                                      CommandParameter="Eco"
-                                      Padding="4,6"
-                                      Margin="0,0,3,0" />
-                        <ToggleButton Content="Quiet"
-                                      Style="{StaticResource SegmentedToggleStyle}"
-                                      IsChecked="{Binding IsQuietMode, Mode=OneWay}"
-                                      Command="{Binding SelectModeCommand}"
-                                      CommandParameter="Quiet"
-                                      Padding="4,6"
-                                      Margin="2,0,3,0" />
-                        <ToggleButton Content="Balanced"
-                                      Style="{StaticResource SegmentedToggleStyle}"
-                                      IsChecked="{Binding IsBalancedMode, Mode=OneWay}"
-                                      Command="{Binding SelectModeCommand}"
-                                      CommandParameter="Balanced"
-                                      Padding="4,6"
-                                      Margin="2,0,3,0" />
-                        <ToggleButton Content="Perf"
-                                      ToolTip="Performance"
-                                      Style="{StaticResource SegmentedToggleStyle}"
-                                      IsChecked="{Binding IsPerformanceMode, Mode=OneWay}"
-                                      Command="{Binding SelectModeCommand}"
-                                      CommandParameter="Performance"
-                                      Padding="4,6"
-                                      Margin="2,0,3,0" />
-                        <ToggleButton Content="Turbo"
-                                      Style="{StaticResource SegmentedToggleStyle}"
-                                      IsChecked="{Binding IsTurboMode, Mode=OneWay}"
-                                      IsEnabled="{Binding IsTurboAllowed}"
-                                      ToolTip="AC power required for Turbo mode"
-                                      ToolTipService.ShowOnDisabled="True"
-                                      Command="{Binding SelectModeCommand}"
-                                      CommandParameter="Turbo"
-                                      Padding="4,6"
-                                      Margin="3,0,0,0" />
+                        <RadioButton GroupName="PerfModes"
+                                     Content="Eco"
+                                     Style="{StaticResource SegmentedRadioStyle}"
+                                     IsChecked="{Binding IsEcoMode, Mode=OneWay}"
+                                     Command="{Binding SelectModeCommand}"
+                                     CommandParameter="Eco"
+                                     Padding="4,6"
+                                     Margin="0,0,3,0" />
+                        <RadioButton GroupName="PerfModes"
+                                     Content="Quiet"
+                                     Style="{StaticResource SegmentedRadioStyle}"
+                                     IsChecked="{Binding IsQuietMode, Mode=OneWay}"
+                                     Command="{Binding SelectModeCommand}"
+                                     CommandParameter="Quiet"
+                                     Padding="4,6"
+                                     Margin="2,0,3,0" />
+                        <RadioButton GroupName="PerfModes"
+                                     Content="Balanced"
+                                     Style="{StaticResource SegmentedRadioStyle}"
+                                     IsChecked="{Binding IsBalancedMode, Mode=OneWay}"
+                                     Command="{Binding SelectModeCommand}"
+                                     CommandParameter="Balanced"
+                                     Padding="4,6"
+                                     Margin="2,0,3,0" />
+                        <RadioButton GroupName="PerfModes"
+                                     Content="Perf"
+                                     ToolTip="Performance"
+                                     Style="{StaticResource SegmentedRadioStyle}"
+                                     IsChecked="{Binding IsPerformanceMode, Mode=OneWay}"
+                                     Command="{Binding SelectModeCommand}"
+                                     CommandParameter="Performance"
+                                     Padding="4,6"
+                                     Margin="2,0,3,0" />
+                        <RadioButton GroupName="PerfModes"
+                                     Content="Turbo"
+                                     Style="{StaticResource SegmentedRadioStyle}"
+                                     IsChecked="{Binding IsTurboMode, Mode=OneWay}"
+                                     IsEnabled="{Binding IsTurboAllowed}"
+                                     ToolTip="AC power required for Turbo mode"
+                                     ToolTipService.ShowOnDisabled="True"
+                                     Command="{Binding SelectModeCommand}"
+                                     CommandParameter="Turbo"
+                                     Padding="4,6"
+                                     Margin="3,0,0,0" />
                     </UniformGrid>
                 </StackPanel>
             </Border>
@@ -246,14 +251,14 @@
                                 <Slider Minimum="0"
                                         Maximum="100"
                                         TickFrequency="5"
-                                        IsSnapToTickEnabled="True"
                                         Value="{Binding LightingBrightness, Mode=TwoWay}"
-                                        PreviewMouseLeftButtonUp="OnBrightnessSliderCommit"
+                                        MouseLeftButtonUp="OnBrightnessSliderCommit"
+                                        MouseWheel="OnBrightnessSliderWheelCommit"
                                         PreviewKeyUp="OnBrightnessSliderKeyUp" />
                             </DockPanel>
                             <DockPanel>
-                                <Border DockPanel.Dock="Right" Background="{StaticResource BgSurfaceBrush}" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
-                                    <TextBlock Text="{Binding ModeLedStatusText}" FontSize="10" Foreground="{StaticResource TextMutedBrush}" />
+                                <Border DockPanel.Dock="Right" Background="{StaticResource BgSurfaceBrush}" CornerRadius="4" Padding="6,2" VerticalAlignment="Center" MaxWidth="195">
+                                    <TextBlock Text="{Binding ModeLedStatusText}" FontSize="10" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
                                 </Border>
                                 <ItemsControl ItemsSource="{Binding QuickColorSwatches}">
                                     <ItemsControl.ItemsPanel>

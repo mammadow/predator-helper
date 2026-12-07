@@ -82,9 +82,18 @@ public partial class PopupWindow : Window
         }
     }
 
-    private void OnBrightnessSliderKeyUp(object sender, KeyEventArgs e)
+    private void OnBrightnessSliderWheelCommit(object sender, MouseWheelEventArgs e)
     {
         if (DataContext is MainPopupViewModel vm)
+        {
+            Dispatcher.BeginInvoke(() => vm.CommitLightingBrightness());
+        }
+    }
+
+    private void OnBrightnessSliderKeyUp(object sender, KeyEventArgs e)
+    {
+        if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.PageUp or Key.PageDown or Key.Home or Key.End &&
+            DataContext is MainPopupViewModel vm)
         {
             vm.CommitLightingBrightness();
         }

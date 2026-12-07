@@ -373,6 +373,7 @@ public sealed class ScenarioEngine : IDisposable
             }
 
             ScenarioProfile activeScenario = GetActiveScenarioLocked(_config);
+            _modeLedDaemon.BeginAppModeTransition(mode);
             HardwareResult wmiResult = _gamingWmi.SetThermalMode(mode);
             if (!wmiResult.IsOk)
             {
@@ -434,6 +435,35 @@ public sealed class ScenarioEngine : IDisposable
         });
     }
 
+    public Task<HardwareResult> SyncExternalWmiModeIfChangedAsync(CancellationToken ct = default)
+    {
+        ThrowIfDisposed();
+        ct.ThrowIfCancellationRequested();
+
+        return ExecuteLockedAsync(ct, (pending, _) =>
+        {
+            if (_config is null)
+            {
+                return Task.FromResult(HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "ScenarioEngine has not been initialized with an AppConfig."));
+            }
+
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                return Task.FromResult(HardwareResult.Ok());
+            }
+
+            HardwareResult<ThermalMode> modeRes = _gamingWmi.GetThermalMode();
+            if (!modeRes.IsOk)
+            {
+                return Task.FromResult(HardwareResult.Ok());
+            }
+
+            return Task.FromResult(ApplyExternalModeLocked(modeRes.Value, pending));
+        });
+    }
+
     public Task<HardwareResult> SyncExternalThermalModeAsync(
         ThermalMode mode,
         CancellationToken ct = default)
@@ -460,42 +490,47 @@ public sealed class ScenarioEngine : IDisposable
                 return Task.FromResult(HardwareResult.Ok());
             }
 
-            if (_state.ActiveMode == mode && _manualModeOverride == mode)
-            {
-                return Task.FromResult(HardwareResult.Ok());
-            }
-
-            ScenarioProfile activeScenario = GetActiveScenarioLocked(_config);
-            HardwareResult ocResult = ApplyGpuOverclock(
-                _config,
-                activeScenario,
-                mode,
-                _isOnAcPower,
-                out GpuClockOffset appliedGpuOc);
-
-            ActiveRuntimeState previousState = _state;
-            _manualModeOverride = mode;
-            ActiveRuntimeState nextState = new(
-                ActiveScenarioId: activeScenario.Id,
-                IsAutoMatchedScenario: _isAutoMatchedScenario,
-                ActiveMode: mode,
-                ManualModeOverride: mode,
-                IsOnAcPower: _isOnAcPower,
-                AppliedGpuOc: appliedGpuOc);
-            Volatile.Write(ref _state, nextState);
-
-            if (nextState != previousState)
-            {
-                pending.ChangedState = nextState;
-            }
-
-            if (_config.Global.ShowModeOsd && nextState.ActiveMode != previousState.ActiveMode)
-            {
-                pending.Notification = (mode, GetScenarioDisplayName(activeScenario));
-            }
-
-            return Task.FromResult(ocResult);
+            return Task.FromResult(ApplyExternalModeLocked(mode, pending));
         });
+    }
+
+    private HardwareResult ApplyExternalModeLocked(ThermalMode mode, PendingEvents pending)
+    {
+        if (_state.ActiveMode == mode && _manualModeOverride == mode)
+        {
+            return HardwareResult.Ok();
+        }
+
+        ScenarioProfile activeScenario = GetActiveScenarioLocked(_config!);
+        HardwareResult ocResult = ApplyGpuOverclock(
+            _config!,
+            activeScenario,
+            mode,
+            _isOnAcPower,
+            out GpuClockOffset appliedGpuOc);
+
+        ActiveRuntimeState previousState = _state;
+        _manualModeOverride = mode;
+        ActiveRuntimeState nextState = new(
+            ActiveScenarioId: activeScenario.Id,
+            IsAutoMatchedScenario: _isAutoMatchedScenario,
+            ActiveMode: mode,
+            ManualModeOverride: mode,
+            IsOnAcPower: _isOnAcPower,
+            AppliedGpuOc: appliedGpuOc);
+        Volatile.Write(ref _state, nextState);
+
+        if (nextState != previousState)
+        {
+            pending.ChangedState = nextState;
+        }
+
+        if (_config!.Global.ShowModeOsd && nextState.ActiveMode != previousState.ActiveMode)
+        {
+            pending.Notification = (mode, GetScenarioDisplayName(activeScenario));
+        }
+
+        return ocResult;
     }
 
     public Task<HardwareResult> ClearManualModeOverrideAsync(CancellationToken ct = default)
@@ -633,6 +668,7 @@ public sealed class ScenarioEngine : IDisposable
 
         HardwareResult fanResult = _fanCurveEngine.OnSystemSuspending();
         _rgbAnimationEngine?.OnSystemSuspending();
+        _modeLedDaemon.OnSystemSuspending();
 
         AppConfig? config = Volatile.Read(ref _config);
         if (config is not null && config.Global.BlueLight != BlueLightLevel.Off)
@@ -723,6 +759,7 @@ public sealed class ScenarioEngine : IDisposable
             }
 
             _rgbAnimationEngine?.OnSystemResumed(currentAc, applyImmediately: false);
+            _modeLedDaemon.OnSystemResumed();
 
             (ScenarioProfile targetScenario, bool isAutoMatched) = ResolveTargetScenario(_config);
 
@@ -832,6 +869,7 @@ public sealed class ScenarioEngine : IDisposable
         HardwareResult? firstFailure = null;
         ThermalMode effectiveMode = ResolveEffectiveMode(scenario, isOnAcPower, manualOverride);
 
+        _modeLedDaemon.BeginAppModeTransition(effectiveMode);
         RecordFirstFailure(ref firstFailure, _gamingWmi.SetThermalMode(effectiveMode));
 
         if (Volatile.Read(ref _suspended) != 0)
