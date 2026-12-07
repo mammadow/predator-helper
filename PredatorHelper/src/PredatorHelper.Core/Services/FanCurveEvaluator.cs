@@ -53,7 +53,7 @@ public static class FanCurveEvaluator
             }
 
             double ratio = ((double)tempC - low.TempC) / ((double)high.TempC - low.TempC);
-            double interpolated = low.SpeedPercent + ((high.SpeedPercent - low.SpeedPercent) * ratio);
+            double interpolated = low.SpeedPercent + (((double)high.SpeedPercent - low.SpeedPercent) * ratio);
             return Math.Clamp((int)Math.Round(interpolated, MidpointRounding.AwayFromZero), 0, 100);
         }
 

@@ -55,6 +55,8 @@ public sealed class FanCurveEngine : IFanCurveEngine
     private int? _preSuspendManualGpu;
 
     private ITimer? _timer;
+    private long _loopGeneration;
+    private bool _loopActive;
     private int _tickInProgress;
     private int _disposed;
 
@@ -146,110 +148,115 @@ public sealed class FanCurveEngine : IFanCurveEngine
                 return HardwareResult.Fail(HardwareStatus.Unavailable, "FanCurveEngine has been disposed.");
             }
 
-            if (_suspended || _desiredMode != FanMode.Custom || _activeCurve is null)
-            {
-                return HardwareResult.Ok();
-            }
-
-            FanCurveConfig curve = _activeCurve;
-            HardwareResult<ThermalSnapshot> snapshotRes = _wmi.ReadThermalSnapshot();
-            if (!snapshotRes.IsOk)
-            {
-                return HardwareResult.Fail(snapshotRes.Status, snapshotRes.Message, snapshotRes.FirmwareCode);
-            }
-
-            ThermalSnapshot snapshot = snapshotRes.Value;
-            int hysteresis = Math.Max(0, curve.HysteresisC);
-            int cpuRecoverBelow = curve.CpuEmergencyTempC - hysteresis;
-            int gpuRecoverBelow = curve.GpuEmergencyTempC - hysteresis;
-
-            bool cpuAtEmergency = snapshot.CpuTempC.HasValue && snapshot.CpuTempC.Value >= curve.CpuEmergencyTempC;
-            bool gpuAtEmergency = snapshot.GpuTempC.HasValue && snapshot.GpuTempC.Value >= curve.GpuEmergencyTempC;
-
-            if (_emergencyOverrideActive)
-            {
-                if (cpuAtEmergency)
-                {
-                    _cpuEmergencyLatched = true;
-                }
-                else if (snapshot.CpuTempC.HasValue && snapshot.CpuTempC.Value < cpuRecoverBelow)
-                {
-                    _cpuEmergencyLatched = false;
-                }
-
-                if (gpuAtEmergency)
-                {
-                    _gpuEmergencyLatched = true;
-                }
-                else if (snapshot.GpuTempC.HasValue && snapshot.GpuTempC.Value < gpuRecoverBelow)
-                {
-                    _gpuEmergencyLatched = false;
-                }
-
-                if (_cpuEmergencyLatched || _gpuEmergencyLatched)
-                {
-                    return HardwareResult.Ok();
-                }
-
-                HardwareResult recoverRes = _wmi.SetFanBehavior(FanChannel.Both, FanMode.Custom, FanMode.Custom);
-                if (!recoverRes.IsOk)
-                {
-                    return recoverRes;
-                }
-
-                _emergencyOverrideActive = false;
-                ResetAppliedCurveTracking();
-            }
-            else if (cpuAtEmergency || gpuAtEmergency)
-            {
-                HardwareResult maxRes = _wmi.SetFanBehavior(FanChannel.Both, FanMode.Max, FanMode.Max);
-                if (!maxRes.IsOk)
-                {
-                    return maxRes;
-                }
-
-                _emergencyOverrideActive = true;
-                _cpuEmergencyLatched = cpuAtEmergency;
-                _gpuEmergencyLatched = gpuAtEmergency;
-                ResetAppliedCurveTracking();
-                UpdateCurrentState(FanMode.Max, null, null, emergencyOverrideActive: true);
-                return HardwareResult.Ok();
-            }
-
-            if (!snapshot.CpuTempC.HasValue && !snapshot.GpuTempC.HasValue)
-            {
-                return HardwareResult.Fail(
-                    HardwareStatus.Unavailable,
-                    "Thermal snapshot did not report CPU or GPU temperature.");
-            }
-
-            HardwareResult cpuRes = ApplyCurveChannel(
-                FanIndex.Cpu,
-                curve.CpuPoints,
-                snapshot.CpuTempC,
-                ref _lastCpuTempC,
-                ref _lastCpuPercent,
-                curve.HysteresisC,
-                curve.MinStepPercent);
-
-            if (!cpuRes.IsOk)
-            {
-                UpdateCurrentState(FanMode.Custom, _lastCpuPercent, _lastGpuPercent, emergencyOverrideActive: false);
-                return cpuRes;
-            }
-
-            HardwareResult gpuRes = ApplyCurveChannel(
-                FanIndex.Gpu,
-                curve.GpuPoints,
-                snapshot.GpuTempC,
-                ref _lastGpuTempC,
-                ref _lastGpuPercent,
-                curve.HysteresisC,
-                curve.MinStepPercent);
-
-            UpdateCurrentState(FanMode.Custom, _lastCpuPercent, _lastGpuPercent, emergencyOverrideActive: false);
-            return gpuRes;
+            return TickOnceCore();
         }
+    }
+
+    private HardwareResult TickOnceCore()
+    {
+        if (_suspended || _desiredMode != FanMode.Custom || _activeCurve is null)
+        {
+            return HardwareResult.Ok();
+        }
+
+        FanCurveConfig curve = _activeCurve;
+        HardwareResult<ThermalSnapshot> snapshotRes = _wmi.ReadThermalSnapshot();
+        if (!snapshotRes.IsOk)
+        {
+            return HardwareResult.Fail(snapshotRes.Status, snapshotRes.Message, snapshotRes.FirmwareCode);
+        }
+
+        ThermalSnapshot snapshot = snapshotRes.Value;
+        int hysteresis = Math.Max(0, curve.HysteresisC);
+        int cpuRecoverBelow = curve.CpuEmergencyTempC - hysteresis;
+        int gpuRecoverBelow = curve.GpuEmergencyTempC - hysteresis;
+
+        bool cpuAtEmergency = snapshot.CpuTempC.HasValue && snapshot.CpuTempC.Value >= curve.CpuEmergencyTempC;
+        bool gpuAtEmergency = snapshot.GpuTempC.HasValue && snapshot.GpuTempC.Value >= curve.GpuEmergencyTempC;
+
+        if (_emergencyOverrideActive)
+        {
+            if (cpuAtEmergency)
+            {
+                _cpuEmergencyLatched = true;
+            }
+            else if (snapshot.CpuTempC.HasValue && snapshot.CpuTempC.Value < cpuRecoverBelow)
+            {
+                _cpuEmergencyLatched = false;
+            }
+
+            if (gpuAtEmergency)
+            {
+                _gpuEmergencyLatched = true;
+            }
+            else if (snapshot.GpuTempC.HasValue && snapshot.GpuTempC.Value < gpuRecoverBelow)
+            {
+                _gpuEmergencyLatched = false;
+            }
+
+            if (_cpuEmergencyLatched || _gpuEmergencyLatched)
+            {
+                return HardwareResult.Ok();
+            }
+
+            HardwareResult recoverRes = _wmi.SetFanBehavior(FanChannel.Both, FanMode.Custom, FanMode.Custom);
+            if (!recoverRes.IsOk)
+            {
+                return recoverRes;
+            }
+
+            _emergencyOverrideActive = false;
+            ResetAppliedCurveTracking();
+        }
+        else if (cpuAtEmergency || gpuAtEmergency)
+        {
+            HardwareResult maxRes = _wmi.SetFanBehavior(FanChannel.Both, FanMode.Max, FanMode.Max);
+            if (!maxRes.IsOk)
+            {
+                return maxRes;
+            }
+
+            _emergencyOverrideActive = true;
+            _cpuEmergencyLatched = cpuAtEmergency;
+            _gpuEmergencyLatched = gpuAtEmergency;
+            ResetAppliedCurveTracking();
+            UpdateCurrentState(FanMode.Max, null, null, emergencyOverrideActive: true);
+            return HardwareResult.Ok();
+        }
+
+        if (!snapshot.CpuTempC.HasValue && !snapshot.GpuTempC.HasValue)
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.Unavailable,
+                "Thermal snapshot did not report CPU or GPU temperature.");
+        }
+
+        HardwareResult cpuRes = ApplyCurveChannel(
+            FanIndex.Cpu,
+            curve.CpuPoints,
+            snapshot.CpuTempC,
+            ref _lastCpuTempC,
+            ref _lastCpuPercent,
+            curve.HysteresisC,
+            curve.MinStepPercent);
+
+        if (!cpuRes.IsOk)
+        {
+            UpdateCurrentState(FanMode.Custom, _lastCpuPercent, _lastGpuPercent, emergencyOverrideActive: false);
+            return cpuRes;
+        }
+
+        HardwareResult gpuRes = ApplyCurveChannel(
+            FanIndex.Gpu,
+            curve.GpuPoints,
+            snapshot.GpuTempC,
+            ref _lastGpuTempC,
+            ref _lastGpuPercent,
+            curve.HysteresisC,
+            curve.MinStepPercent);
+
+        UpdateCurrentState(FanMode.Custom, _lastCpuPercent, _lastGpuPercent, emergencyOverrideActive: false);
+        return gpuRes;
     }
 
     public HardwareResult OnSystemSuspending()
@@ -269,11 +276,14 @@ public sealed class FanCurveEngine : IFanCurveEngine
                 _suspended = true;
             }
 
-            ResetEmergencyFlags();
-            ResetAppliedCurveTracking();
-
             HardwareResult result = _wmi.SetFanBehavior(FanChannel.Both, FanMode.Auto, FanMode.Auto);
-            UpdateCurrentState(FanMode.Auto, null, null, emergencyOverrideActive: false);
+            if (result.IsOk)
+            {
+                ResetEmergencyFlags();
+                ResetAppliedCurveTracking();
+                UpdateCurrentState(FanMode.Auto, null, null, emergencyOverrideActive: false);
+            }
+
             return result;
         }
     }
@@ -291,20 +301,12 @@ public sealed class FanCurveEngine : IFanCurveEngine
                 return HardwareResult.Ok();
             }
 
-            FanMode targetMode = _preSuspendMode;
-            FanCurveConfig? targetCurve = _preSuspendCurve;
-            int? targetManualCpu = _preSuspendManualCpu;
-            int? targetManualGpu = _preSuspendManualGpu;
-
-            _suspended = false;
-            ClearPreSuspendSnapshot();
-
-            return targetMode switch
+            return _preSuspendMode switch
             {
                 FanMode.Max => SetMaxCore(),
-                FanMode.Custom when targetCurve is not null => SetCustomCurveCore(targetCurve),
-                FanMode.Custom when targetManualCpu.HasValue && targetManualGpu.HasValue =>
-                    SetManualCore(targetManualCpu.Value, targetManualGpu.Value),
+                FanMode.Custom when _preSuspendCurve is not null => SetCustomCurveCore(_preSuspendCurve),
+                FanMode.Custom when _preSuspendManualCpu.HasValue && _preSuspendManualGpu.HasValue =>
+                    SetManualCore(_preSuspendManualCpu.Value, _preSuspendManualGpu.Value),
                 _ => SetAutoCore(),
             };
         }
@@ -324,7 +326,7 @@ public sealed class FanCurveEngine : IFanCurveEngine
                 return HardwareResult.Ok();
             }
 
-            return RestoreAutoCore();
+            return RestoreAutoCore(forceStateUpdate: false);
         }
     }
 
@@ -340,7 +342,9 @@ public sealed class FanCurveEngine : IFanCurveEngine
                 return;
             }
 
-            _timer = _timeProvider.CreateTimer(OnTimerTick, state: null, _pollInterval, _pollInterval);
+            long generation = ++_loopGeneration;
+            _loopActive = true;
+            _timer = _timeProvider.CreateTimer(OnTimerTick, state: generation, _pollInterval, _pollInterval);
         }
     }
 
@@ -351,6 +355,8 @@ public sealed class FanCurveEngine : IFanCurveEngine
         {
             timer = _timer;
             _timer = null;
+            _loopActive = false;
+            _loopGeneration++;
         }
 
         timer?.Dispose();
@@ -368,6 +374,8 @@ public sealed class FanCurveEngine : IFanCurveEngine
         {
             timer = _timer;
             _timer = null;
+            _loopActive = false;
+            _loopGeneration++;
         }
 
         timer?.Dispose();
@@ -376,7 +384,7 @@ public sealed class FanCurveEngine : IFanCurveEngine
         {
             try
             {
-                _ = RestoreAutoCore();
+                _ = RestoreAutoCore(forceStateUpdate: true);
             }
             catch (Exception ex)
             {
@@ -387,7 +395,7 @@ public sealed class FanCurveEngine : IFanCurveEngine
 
     private void OnTimerTick(object? state)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (Volatile.Read(ref _disposed) != 0 || state is not long callbackGeneration)
         {
             return;
         }
@@ -399,9 +407,16 @@ public sealed class FanCurveEngine : IFanCurveEngine
 
         try
         {
-            if (Volatile.Read(ref _disposed) == 0)
+            lock (_sync)
             {
-                _ = TickOnce();
+                if (Volatile.Read(ref _disposed) != 0 ||
+                    !_loopActive ||
+                    callbackGeneration != _loopGeneration)
+                {
+                    return;
+                }
+
+                _ = TickOnceCore();
             }
         }
         catch (Exception ex)
@@ -448,26 +463,32 @@ public sealed class FanCurveEngine : IFanCurveEngine
             return behaviorRes;
         }
 
+        _desiredMode = FanMode.Custom;
+        _activeCurve = null;
+        _manualCpuPercent = null;
+        _manualGpuPercent = null;
+        ResetEmergencyFlags();
+        ResetAppliedCurveTracking();
+
         HardwareResult cpuRes = _wmi.SetFanSpeed(FanIndex.Cpu, (byte)cpuPercent);
         if (!cpuRes.IsOk)
         {
+            UpdateCurrentState(FanMode.Custom, _manualCpuPercent, _manualGpuPercent, emergencyOverrideActive: false);
             return cpuRes;
         }
+
+        _manualCpuPercent = cpuPercent;
 
         HardwareResult gpuRes = _wmi.SetFanSpeed(FanIndex.Gpu, (byte)gpuPercent);
         if (!gpuRes.IsOk)
         {
+            UpdateCurrentState(FanMode.Custom, _manualCpuPercent, _manualGpuPercent, emergencyOverrideActive: false);
             return gpuRes;
         }
 
-        _desiredMode = FanMode.Custom;
-        _activeCurve = null;
-        _manualCpuPercent = cpuPercent;
         _manualGpuPercent = gpuPercent;
         _suspended = false;
         ClearPreSuspendSnapshot();
-        ResetEmergencyFlags();
-        ResetAppliedCurveTracking();
         UpdateCurrentState(FanMode.Custom, cpuPercent, gpuPercent, emergencyOverrideActive: false);
         return HardwareResult.Ok();
     }
@@ -499,11 +520,27 @@ public sealed class FanCurveEngine : IFanCurveEngine
         return HardwareResult.Ok();
     }
 
-    private HardwareResult RestoreAutoCore()
+    private HardwareResult RestoreAutoCore(bool forceStateUpdate)
     {
-        ClearDesiredModeState(FanMode.Auto);
-        HardwareResult res = _wmi.SetFanBehavior(FanChannel.Both, FanMode.Auto, FanMode.Auto);
-        UpdateCurrentState(FanMode.Auto, null, null, emergencyOverrideActive: false);
+        _desiredMode = FanMode.Auto;
+        _activeCurve = null;
+        _manualCpuPercent = null;
+        _manualGpuPercent = null;
+
+        HardwareResult res = HardwareResult.Fail(HardwareStatus.TransportError);
+        try
+        {
+            res = _wmi.SetFanBehavior(FanChannel.Both, FanMode.Auto, FanMode.Auto);
+        }
+        finally
+        {
+            if (res.IsOk || forceStateUpdate)
+            {
+                ClearDesiredModeState(FanMode.Auto);
+                UpdateCurrentState(FanMode.Auto, null, null, emergencyOverrideActive: false);
+            }
+        }
+
         return res;
     }
 
@@ -620,6 +657,24 @@ public sealed class FanCurveEngine : IFanCurveEngine
         if (curve.MinStepPercent < 0)
         {
             error = $"Fan curve MinStepPercent must be non-negative (got {curve.MinStepPercent}).";
+            return false;
+        }
+
+        if (curve.CpuEmergencyTempC is < 60 or > 105)
+        {
+            error = $"Fan curve CpuEmergencyTempC must be within 60..105 C (got {curve.CpuEmergencyTempC}).";
+            return false;
+        }
+
+        if (curve.GpuEmergencyTempC is < 60 or > 105)
+        {
+            error = $"Fan curve GpuEmergencyTempC must be within 60..105 C (got {curve.GpuEmergencyTempC}).";
+            return false;
+        }
+
+        if (curve.CpuEmergencyTempC <= curve.HysteresisC || curve.GpuEmergencyTempC <= curve.HysteresisC)
+        {
+            error = $"Fan curve emergency temperatures must exceed HysteresisC ({curve.HysteresisC}).";
             return false;
         }
 

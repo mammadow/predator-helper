@@ -21,6 +21,7 @@ public sealed class FanCurveEngineTests
         public HardwareResult<ThermalSnapshot>? SnapshotOverrideResult { get; set; }
         public HardwareResult SetFanBehaviorResult { get; set; } = HardwareResult.Ok();
         public HardwareResult SetFanSpeedResult { get; set; } = HardwareResult.Ok();
+        public Func<byte, byte, HardwareResult>? SetFanSpeedHandler { get; set; }
         public bool ThrowOnDisposeBehavior { get; set; }
 
         public HardwareResult<ThermalMode> GetThermalMode() => throw new NotSupportedException();
@@ -44,7 +45,9 @@ public sealed class FanCurveEngineTests
         {
             CallLog.Add($"SetFanSpeed({fanIndex},{percent})");
             FanSpeedCalls.Add(new FanSpeedCall(fanIndex, percent));
-            return SetFanSpeedResult;
+            return SetFanSpeedHandler is not null
+                ? SetFanSpeedHandler(fanIndex, percent)
+                : SetFanSpeedResult;
         }
 
         public HardwareResult SetFanSpeed(FanIndex fan, byte percent) => SetFanSpeed((byte)fan, percent);
@@ -111,6 +114,16 @@ public sealed class FanCurveEngineTests
             _ticks = target;
         }
 
+        public void FireCallbackDirect(int timerIndex)
+        {
+            if ((uint)timerIndex >= (uint)_timers.Count)
+            {
+                throw new ArgumentOutOfRangeException(nameof(timerIndex));
+            }
+
+            _timers[timerIndex].InvokeCallbackDirect();
+        }
+
         private sealed class FakeTimer : ITimer
         {
             private readonly FakeTimeProvider _owner;
@@ -155,6 +168,8 @@ public sealed class FanCurveEngineTests
 
                 _callback(_state);
             }
+
+            public void InvokeCallbackDirect() => _callback(_state);
 
             public void Dispose()
             {
@@ -554,5 +569,230 @@ public sealed class FanCurveEngineTests
         engine.Dispose();
 
         Assert.Contains(new FanBehaviorCall(FanChannel.Both, FanMode.Auto, FanMode.Auto), wmi.FanBehaviorCalls);
+        Assert.Equal(new FanControlState(FanMode.Auto, null, null, EmergencyOverrideActive: false), engine.CurrentState);
+    }
+
+    [Fact]
+    public void EvaluateRawPercent_RoundsHalfAwayFromZero_AndClampsNegativeTempRanges()
+    {
+        // 20.5 -> 21 and 22.5 -> 23 (MidpointRounding.AwayFromZero rather than ToEven).
+        Assert.Equal(21, FanCurveEvaluator.EvaluateRawPercent([new(40, 20), new(42, 21)], 41));
+        Assert.Equal(23, FanCurveEvaluator.EvaluateRawPercent([new(40, 22), new(42, 23)], 41));
+
+        // Negative temperature clamping and interpolation.
+        List<FanCurvePoint> negativeTempCurve =
+        [
+            new(-20, 10),
+            new(0, 30),
+        ];
+        Assert.Equal(10, FanCurveEvaluator.EvaluateRawPercent(negativeTempCurve, -35));
+        Assert.Equal(20, FanCurveEvaluator.EvaluateRawPercent(negativeTempCurve, -10));
+        Assert.Equal(30, FanCurveEvaluator.EvaluateRawPercent(negativeTempCurve, 15));
+
+        // Large SpeedPercent difference does not overflow 32-bit int subtraction before double promotion.
+        List<FanCurvePoint> extremeSpeedSpan =
+        [
+            new(0, int.MinValue / 2),
+            new(100, int.MaxValue / 2),
+        ];
+        Assert.Equal(0, FanCurveEvaluator.EvaluateRawPercent(extremeSpeedSpan, 50));
+    }
+
+    [Fact]
+    public void TickOnce_HoldsOnCoolingBelowHysteresis_AndStepsDownOnceHysteresisMet()
+    {
+        var wmi = new FakeAcerGamingWmi();
+        using var engine = new FanCurveEngine(wmi);
+        FanCurveConfig curve = CreateLinearTestCurve(hysteresisC: 2, minStepPercent: 2);
+        Assert.True(engine.SetCustomCurve(curve).IsOk);
+
+        wmi.NextSnapshot = new ThermalSnapshot(70, 70, 45, 3200, 3200);
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Equal(new FanControlState(FanMode.Custom, 80, 80, EmergencyOverrideActive: false), engine.CurrentState);
+
+        // 1 C drop (< hysteresisC=2) holds 80% with zero WMI writes.
+        wmi.FanSpeedCalls.Clear();
+        wmi.NextSnapshot = new ThermalSnapshot(69, 69, 44, 3200, 3200);
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Empty(wmi.FanSpeedCalls);
+        Assert.Equal(new FanControlState(FanMode.Custom, 80, 80, EmergencyOverrideActive: false), engine.CurrentState);
+
+        // 2 C drop (>= hysteresisC=2 and 4% step >= minStepPercent=2) steps both fans down to 76%.
+        wmi.NextSnapshot = new ThermalSnapshot(68, 68, 44, 3000, 3000);
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Equal(
+            [new FanSpeedCall((byte)FanIndex.Cpu, 76), new FanSpeedCall((byte)FanIndex.Gpu, 76)],
+            wmi.FanSpeedCalls);
+        Assert.Equal(new FanControlState(FanMode.Custom, 76, 76, EmergencyOverrideActive: false), engine.CurrentState);
+    }
+
+    [Fact]
+    public void OnSystemResumed_WhenWmiFails_PreservesPreSuspendStateForRetry_AndPausesTickOnce()
+    {
+        // 1. CustomCurve wake retry
+        var wmiCustom = new FakeAcerGamingWmi();
+        using var customEngine = new FanCurveEngine(wmiCustom);
+        Assert.True(customEngine.SetCustomCurve(CreateLinearTestCurve()).IsOk);
+        Assert.True(customEngine.OnSystemSuspending().IsOk);
+
+        wmiCustom.SetFanBehaviorResult = HardwareResult.Fail(HardwareStatus.BusError, "Wake transient failure");
+        HardwareResult failedResume = customEngine.OnSystemResumed();
+        Assert.False(failedResume.IsOk);
+        Assert.Equal(FanMode.Auto, customEngine.CurrentState.Mode);
+
+        // TickOnce must stay paused while hardware is still in Auto after failed resume.
+        int readsDuringPause = wmiCustom.ThermalReadCount;
+        Assert.True(customEngine.TickOnce().IsOk);
+        Assert.Equal(readsDuringPause, wmiCustom.ThermalReadCount);
+
+        // Retry succeeds and restores Custom curve + resumes TickOnce.
+        wmiCustom.SetFanBehaviorResult = HardwareResult.Ok();
+        Assert.True(customEngine.OnSystemResumed().IsOk);
+        Assert.Equal(FanMode.Custom, customEngine.CurrentState.Mode);
+        Assert.True(customEngine.TickOnce().IsOk);
+        Assert.Equal(readsDuringPause + 1, wmiCustom.ThermalReadCount);
+
+        // 2. Manual mode partial failure on resume allows clean retry.
+        var wmiManual = new FakeAcerGamingWmi();
+        using var manualEngine = new FanCurveEngine(wmiManual);
+        Assert.True(manualEngine.SetManual(40, 55).IsOk);
+        Assert.True(manualEngine.OnSystemSuspending().IsOk);
+
+        wmiManual.SetFanSpeedResult = HardwareResult.Fail(HardwareStatus.BusError, "Speed write failed on wake");
+        Assert.False(manualEngine.OnSystemResumed().IsOk);
+
+        wmiManual.SetFanSpeedResult = HardwareResult.Ok();
+        wmiManual.FanSpeedCalls.Clear();
+        Assert.True(manualEngine.OnSystemResumed().IsOk);
+        Assert.Equal(
+            [new FanSpeedCall((byte)FanIndex.Cpu, 40), new FanSpeedCall((byte)FanIndex.Gpu, 55)],
+            wmiManual.FanSpeedCalls);
+        Assert.Equal(new FanControlState(FanMode.Custom, 40, 55, EmergencyOverrideActive: false), manualEngine.CurrentState);
+    }
+
+    [Fact]
+    public void SetManual_OnPartialSetFanSpeedFailure_ClearsEmergencyAndCurveStateTruthfully()
+    {
+        // A. From emergency override (Mode=Max, EmergencyOverrideActive=true):
+        //    SetFanBehavior(Custom) succeeds, then SetFanSpeed(Cpu) fails.
+        var wmi = new FakeAcerGamingWmi();
+        using var engine = new FanCurveEngine(wmi);
+        Assert.True(engine.SetCustomCurve(CreateLinearTestCurve()).IsOk);
+
+        wmi.NextSnapshot = new ThermalSnapshot(95, 60, 48, 4500, 2200);
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.True(engine.CurrentState.EmergencyOverrideActive);
+        Assert.Equal(FanMode.Max, engine.CurrentState.Mode);
+
+        wmi.SetFanSpeedResult = HardwareResult.Fail(HardwareStatus.BusError, "CPU speed write rejected");
+        HardwareResult partialCpuFail = engine.SetManual(45, 55);
+        Assert.False(partialCpuFail.IsOk);
+        Assert.Equal(new FanControlState(FanMode.Custom, null, null, EmergencyOverrideActive: false), engine.CurrentState);
+
+        // Subsequent TickOnce must not fall back to the cleared curve or emergency Max state.
+        int readsAfterPartialFail = wmi.ThermalReadCount;
+        wmi.SetFanSpeedResult = HardwareResult.Ok();
+        wmi.FanSpeedCalls.Clear();
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Equal(readsAfterPartialFail, wmi.ThermalReadCount);
+        Assert.Empty(wmi.FanSpeedCalls);
+
+        // B. From active CustomCurve: Cpu succeeds (45%) and Gpu fails -> CurrentState reflects 45/null and curve stays cleared.
+        Assert.True(engine.SetCustomCurve(CreateLinearTestCurve()).IsOk);
+        wmi.NextSnapshot = new ThermalSnapshot(60, 60, 42, 2400, 2400);
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Equal(60, engine.CurrentState.AppliedCpuPercent);
+
+        wmi.SetFanSpeedHandler = (fanIndex, _) =>
+            fanIndex == (byte)FanIndex.Gpu
+                ? HardwareResult.Fail(HardwareStatus.BusError, "GPU speed write rejected")
+                : HardwareResult.Ok();
+
+        HardwareResult partialGpuFail = engine.SetManual(45, 55);
+        Assert.False(partialGpuFail.IsOk);
+        Assert.Equal(new FanControlState(FanMode.Custom, 45, null, EmergencyOverrideActive: false), engine.CurrentState);
+
+        int readsAfterGpuFail = wmi.ThermalReadCount;
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Equal(readsAfterGpuFail, wmi.ThermalReadCount);
+    }
+
+    [Fact]
+    public void OnSystemSuspending_AndEmergencyRestoreAuto_KeepStateHonestOnWmiFailure()
+    {
+        var wmi = new FakeAcerGamingWmi();
+        using var engine = new FanCurveEngine(wmi);
+        Assert.True(engine.SetCustomCurve(CreateLinearTestCurve()).IsOk);
+        wmi.NextSnapshot = new ThermalSnapshot(60, 60, 42, 2400, 2400);
+        Assert.True(engine.TickOnce().IsOk);
+
+        // If SetFanBehavior(Auto) fails during suspend, TickOnce pauses but CurrentState does not falsely claim Auto.
+        wmi.SetFanBehaviorResult = HardwareResult.Fail(HardwareStatus.TransportError, "WMI failed");
+        HardwareResult suspendFail = engine.OnSystemSuspending();
+        Assert.False(suspendFail.IsOk);
+        Assert.Equal(FanMode.Custom, engine.CurrentState.Mode);
+
+        int readsBeforeTick = wmi.ThermalReadCount;
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Equal(readsBeforeTick, wmi.ThermalReadCount);
+
+        // Same for EmergencyRestoreAuto failure: stops curve writes, keeps state honest until retry succeeds.
+        wmi.SetFanBehaviorResult = HardwareResult.Ok();
+        Assert.True(engine.OnSystemResumed().IsOk);
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Equal(new FanControlState(FanMode.Custom, 60, 60, EmergencyOverrideActive: false), engine.CurrentState);
+
+        wmi.SetFanBehaviorResult = HardwareResult.Fail(HardwareStatus.TransportError, "WMI failed");
+        HardwareResult restoreFail = engine.EmergencyRestoreAuto();
+        Assert.False(restoreFail.IsOk);
+        Assert.Equal(FanMode.Custom, engine.CurrentState.Mode);
+
+        readsBeforeTick = wmi.ThermalReadCount;
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Equal(readsBeforeTick, wmi.ThermalReadCount);
+
+        wmi.SetFanBehaviorResult = HardwareResult.Ok();
+        Assert.True(engine.EmergencyRestoreAuto().IsOk);
+        Assert.Equal(new FanControlState(FanMode.Auto, null, null, EmergencyOverrideActive: false), engine.CurrentState);
+    }
+
+    [Fact]
+    public void SetCustomCurve_RejectsInvalidEmergencyThresholds()
+    {
+        var wmi = new FakeAcerGamingWmi();
+        using var engine = new FanCurveEngine(wmi);
+
+        Assert.Equal(HardwareStatus.InvalidArgument, engine.SetCustomCurve(CreateLinearTestCurve(cpuEmergencyTempC: 59)).Status);
+        Assert.Equal(HardwareStatus.InvalidArgument, engine.SetCustomCurve(CreateLinearTestCurve(cpuEmergencyTempC: 106)).Status);
+        Assert.Equal(HardwareStatus.InvalidArgument, engine.SetCustomCurve(CreateLinearTestCurve(gpuEmergencyTempC: 59)).Status);
+        Assert.Equal(HardwareStatus.InvalidArgument, engine.SetCustomCurve(CreateLinearTestCurve(gpuEmergencyTempC: 106)).Status);
+        Assert.Equal(HardwareStatus.InvalidArgument, engine.SetCustomCurve(CreateLinearTestCurve(hysteresisC: 60, cpuEmergencyTempC: 60)).Status);
+        Assert.Empty(wmi.FanBehaviorCalls);
+    }
+
+    [Fact]
+    public void StopBackgroundLoop_IgnoresStaleQueuedTimerCallback()
+    {
+        var wmi = new FakeAcerGamingWmi();
+        var timeProvider = new FakeTimeProvider();
+        using var engine = new FanCurveEngine(wmi, timeProvider, TimeSpan.FromSeconds(2));
+
+        Assert.True(engine.SetCustomCurve(CreateLinearTestCurve()).IsOk);
+        wmi.NextSnapshot = new ThermalSnapshot(60, 60, 42, 2400, 2400);
+
+        engine.StartBackgroundLoop();
+        engine.StopBackgroundLoop();
+
+        // Simulate a ThreadPool callback from the stopped timer generation firing after StopBackgroundLoop().
+        timeProvider.FireCallbackDirect(0);
+        Assert.Equal(0, wmi.ThermalReadCount);
+
+        // Even after restarting a new loop generation, a stale callback from timer 0 is still ignored.
+        engine.StartBackgroundLoop();
+        timeProvider.FireCallbackDirect(0);
+        Assert.Equal(0, wmi.ThermalReadCount);
+
+        timeProvider.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal(1, wmi.ThermalReadCount);
     }
 }
