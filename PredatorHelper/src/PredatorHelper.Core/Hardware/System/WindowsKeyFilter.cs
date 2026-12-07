@@ -189,7 +189,7 @@ public sealed class WindowsKeyFilter : IWindowsKeyFilter
         }
     }
 
-    private static HardwareResult FailFromWin32(string operation, int win32Error)
+    internal static HardwareResult FailFromWin32(string operation, int win32Error)
     {
         if (win32Error == 0)
         {
@@ -210,7 +210,7 @@ public sealed class WindowsKeyFilter : IWindowsKeyFilter
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct KbdLlHookStruct
+    internal struct KbdLlHookStruct
     {
         public uint vkCode;
         public uint scanCode;
@@ -219,7 +219,7 @@ public sealed class WindowsKeyFilter : IWindowsKeyFilter
         public nuint dwExtraInfo;
     }
 
-    private sealed class Win32KeyboardHookNative : IKeyboardHookNative
+    internal sealed class Win32KeyboardHookNative : IKeyboardHookNative
     {
         private const uint WmQuit = 0x0012;
         private const uint PmNoRemove = 0x0000;
