@@ -1,0 +1,211 @@
+using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Gpu;
+using PredatorHelper.Core.Hardware.System;
+
+namespace PredatorHelper.Core.Config;
+
+public enum KeyboardLightingLayer
+{
+    HardwareStatic,
+    HardwarePulsar,
+    SoftwareEffect,
+}
+
+public sealed record FanCurvePoint(int TempC, int SpeedPercent);
+
+public sealed record FanCurveConfig(
+    List<FanCurvePoint> CpuPoints,
+    List<FanCurvePoint> GpuPoints,
+    int HysteresisC = 2,
+    int MinStepPercent = 2,
+    int CpuEmergencyTempC = 95,
+    int GpuEmergencyTempC = 86);
+
+public sealed record ModeLedRule(
+    byte PresetCode,
+    ModeLedEffect Effect = ModeLedEffect.Static,
+    byte EffectSpeed = 0);
+
+public sealed record KeyboardLightingConfig(
+    KeyboardLightingLayer ActiveLayer,
+    KeyboardZones StaticZones,
+    PulsarEffectConfig Pulsar,
+    string SoftwareEffectId,
+    byte SoftwareBrightness,
+    int SoftwareFpsCap = 24,
+    bool PauseSoftwareOnBattery = true);
+
+public sealed record ScenarioProfile(
+    string Id,
+    string Name,
+    ThermalMode AcMode,
+    ThermalMode DcMode,
+    FanMode FanMode,
+    int ManualCpuFanPercent,
+    int ManualGpuFanPercent,
+    FanCurveConfig? CustomFanCurve,
+    GpuClockOffset? GpuOcOverride,
+    KeyboardLightingConfig Lighting,
+    int? RefreshRateOverrideHz,
+    bool LockWindowsKey,
+    List<string> LinkedExecutables);
+
+public sealed record GlobalHardwareConfig(
+    bool BatteryChargeLimit80,
+    bool UsbPowerOffCharging,
+    bool BootAnimationSound,
+    bool KeyboardTimeout30s,
+    bool LcdOverdrive,
+    BlueLightLevel BlueLight,
+    bool Auto60HzOnBattery,
+    bool ShowModeOsd,
+    bool RestoreStockModeLedOnExit,
+    ushort PredatorKeyMakeCode,
+    ushort PredatorKeyFlags,
+    Dictionary<ThermalMode, ModeLedRule> ModeLedRules);
+
+public sealed record AppConfig(
+    int SchemaVersion,
+    string ActiveBaseScenarioId,
+    GlobalHardwareConfig Global,
+    Dictionary<ThermalMode, GpuClockOffset> ModeGpuOcDefaults,
+    List<ScenarioProfile> Scenarios)
+{
+    public const int CurrentSchemaVersion = 1;
+
+    public static FanCurveConfig CreateDefaultFanCurve() => new(
+        CpuPoints:
+        [
+            new FanCurvePoint(40, 20),
+            new FanCurvePoint(55, 35),
+            new FanCurvePoint(65, 50),
+            new FanCurvePoint(75, 68),
+            new FanCurvePoint(85, 85),
+            new FanCurvePoint(93, 100),
+        ],
+        GpuPoints:
+        [
+            new FanCurvePoint(40, 20),
+            new FanCurvePoint(50, 32),
+            new FanCurvePoint(60, 48),
+            new FanCurvePoint(70, 65),
+            new FanCurvePoint(78, 82),
+            new FanCurvePoint(85, 100),
+        ],
+        HysteresisC: 2,
+        MinStepPercent: 2,
+        CpuEmergencyTempC: 95,
+        GpuEmergencyTempC: 86);
+
+    public static AppConfig CreateDefault()
+    {
+        var predatorCyan = new RgbColor(0x00, 0xAE, 0xC7);
+        var gamingRed = new RgbColor(0xFF, 0x20, 0x20);
+        var quietBlue = new RgbColor(0x30, 0x60, 0xFF);
+
+        var modeLedRules = new Dictionary<ThermalMode, ModeLedRule>
+        {
+            [ThermalMode.Eco] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Eco), ModeLedEffect.Static, 0),
+            [ThermalMode.Quiet] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Quiet), ModeLedEffect.Static, 0),
+            [ThermalMode.Balanced] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Balanced), ModeLedEffect.Static, 0),
+            [ThermalMode.Performance] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Performance), ModeLedEffect.Static, 0),
+            [ThermalMode.Turbo] = new(ThermalModeMap.ToStockLedCode(ThermalMode.Turbo), ModeLedEffect.Static, 0),
+        };
+
+        var global = new GlobalHardwareConfig(
+            BatteryChargeLimit80: false,
+            UsbPowerOffCharging: false,
+            BootAnimationSound: true,
+            KeyboardTimeout30s: true,
+            LcdOverdrive: true,
+            BlueLight: BlueLightLevel.Off,
+            Auto60HzOnBattery: true,
+            ShowModeOsd: true,
+            RestoreStockModeLedOnExit: true,
+            PredatorKeyMakeCode: 0x75,
+            PredatorKeyFlags: RawInputParser.RiKeyE0,
+            ModeLedRules: modeLedRules);
+
+        var modeGpuOcDefaults = new Dictionary<ThermalMode, GpuClockOffset>
+        {
+            [ThermalMode.Eco] = GpuClockOffset.Stock,
+            [ThermalMode.Quiet] = GpuClockOffset.Stock,
+            [ThermalMode.Balanced] = GpuClockOffset.Stock,
+            [ThermalMode.Performance] = GpuClockOffset.Stock,
+            [ThermalMode.Turbo] = GpuClockOffset.PredatorTurbo,
+        };
+
+        var dailyUse = new ScenarioProfile(
+            Id: "daily-use",
+            Name: "Daily Use",
+            AcMode: ThermalMode.Balanced,
+            DcMode: ThermalMode.Balanced,
+            FanMode: FanMode.Auto,
+            ManualCpuFanPercent: 50,
+            ManualGpuFanPercent: 50,
+            CustomFanCurve: CreateDefaultFanCurve(),
+            GpuOcOverride: null,
+            Lighting: new KeyboardLightingConfig(
+                ActiveLayer: KeyboardLightingLayer.HardwareStatic,
+                StaticZones: new KeyboardZones(predatorCyan, predatorCyan, predatorCyan, predatorCyan, 100),
+                Pulsar: new PulsarEffectConfig(PulsarEffect.Static, 5, 100, 1, predatorCyan),
+                SoftwareEffectId: "gradient-wave",
+                SoftwareBrightness: 100,
+                SoftwareFpsCap: 24,
+                PauseSoftwareOnBattery: true),
+            RefreshRateOverrideHz: null,
+            LockWindowsKey: false,
+            LinkedExecutables: []);
+
+        var gaming = new ScenarioProfile(
+            Id: "gaming",
+            Name: "Gaming",
+            AcMode: ThermalMode.Turbo,
+            DcMode: ThermalMode.Performance,
+            FanMode: FanMode.Auto,
+            ManualCpuFanPercent: 75,
+            ManualGpuFanPercent: 75,
+            CustomFanCurve: CreateDefaultFanCurve(),
+            GpuOcOverride: null,
+            Lighting: new KeyboardLightingConfig(
+                ActiveLayer: KeyboardLightingLayer.HardwareStatic,
+                StaticZones: new KeyboardZones(gamingRed, gamingRed, gamingRed, gamingRed, 100),
+                Pulsar: new PulsarEffectConfig(PulsarEffect.Wave, 5, 100, 1, gamingRed),
+                SoftwareEffectId: "gradient-wave",
+                SoftwareBrightness: 100,
+                SoftwareFpsCap: 24,
+                PauseSoftwareOnBattery: true),
+            RefreshRateOverrideHz: null,
+            LockWindowsKey: false,
+            LinkedExecutables: []);
+
+        var quiet = new ScenarioProfile(
+            Id: "quiet",
+            Name: "Quiet",
+            AcMode: ThermalMode.Quiet,
+            DcMode: ThermalMode.Eco,
+            FanMode: FanMode.Auto,
+            ManualCpuFanPercent: 30,
+            ManualGpuFanPercent: 30,
+            CustomFanCurve: CreateDefaultFanCurve(),
+            GpuOcOverride: null,
+            Lighting: new KeyboardLightingConfig(
+                ActiveLayer: KeyboardLightingLayer.HardwareStatic,
+                StaticZones: new KeyboardZones(quietBlue, quietBlue, quietBlue, quietBlue, 60),
+                Pulsar: new PulsarEffectConfig(PulsarEffect.Breathing, 3, 60, 1, quietBlue),
+                SoftwareEffectId: "breathing",
+                SoftwareBrightness: 60,
+                SoftwareFpsCap: 24,
+                PauseSoftwareOnBattery: true),
+            RefreshRateOverrideHz: null,
+            LockWindowsKey: false,
+            LinkedExecutables: []);
+
+        return new AppConfig(
+            SchemaVersion: CurrentSchemaVersion,
+            ActiveBaseScenarioId: dailyUse.Id,
+            Global: global,
+            ModeGpuOcDefaults: modeGpuOcDefaults,
+            Scenarios: [dailyUse, gaming, quiet]);
+    }
+}
