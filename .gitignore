@@ -26,3 +26,7 @@ modules.order
 # isolated worktrees and local superpowers scratch
 /.worktrees/
 /.superpowers/
+
+# PredatorHelper .NET build outputs
+PredatorHelper/**/bin/
+PredatorHelper/**/obj/
