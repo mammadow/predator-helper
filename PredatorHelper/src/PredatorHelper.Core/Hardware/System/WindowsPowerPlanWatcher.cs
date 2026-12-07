@@ -14,6 +14,14 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
     internal const nint PbtApmSuspend = 0x0004;
     internal const nint PbtApmPowerStatusChange = 0x000A;
     internal const nint PbtApmResumeAutomatic = 0x0012;
+    internal const nint PbtPowerSettingChange = 0x8013;
+
+    internal static readonly Guid GuidAcDcPowerSource = new("5D3E9A59-E9D5-4B00-A6BD-FF34FF516548");
+
+    private const uint DeviceNotifyWindowHandle = 0x00000000u;
+    private const uint PoAc = 0u;
+    private const uint PoDc = 1u;
+    private const uint PoHot = 2u;
 
     private const int ErrorAccessDenied = 5;
     private static readonly nint HwndMessage = new(-3);
@@ -26,8 +34,10 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
     private Thread? _thread;
     private nint _hwnd;
     private uint _nativeThreadId;
+    private nint _suspendResumeNotifyHandle;
+    private nint _powerSettingNotifyHandle;
     private bool _started;
-    private int _isOnAcPower;
+    private bool _isOnAcPower;
     private int _disposed;
 
     public WindowsPowerPlanWatcher()
@@ -40,7 +50,7 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
         ArgumentNullException.ThrowIfNull(readAcPowerStatus);
         _readAcPowerStatus = readAcPowerStatus;
         _useLiveQueryWhenStopped = useLiveQueryWhenStopped;
-        _isOnAcPower = (_readAcPowerStatus() ?? true) ? 1 : 0;
+        _isOnAcPower = _readAcPowerStatus() ?? true;
     }
 
     public bool IsOnAcPower
@@ -52,15 +62,25 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
                 !Volatile.Read(ref _started))
             {
                 bool? live = _readAcPowerStatus();
-                if (live.HasValue)
+                lock (_stateGate)
                 {
-                    Volatile.Write(ref _isOnAcPower, live.Value ? 1 : 0);
+                    if (!Volatile.Read(ref _started) && live.HasValue)
+                    {
+                        _isOnAcPower = live.Value;
+                    }
+
+                    return _isOnAcPower;
                 }
             }
 
-            return Volatile.Read(ref _isOnAcPower) != 0;
+            lock (_stateGate)
+            {
+                return _isOnAcPower;
+            }
         }
     }
+
+    internal nint WindowHandle => Volatile.Read(ref _hwnd);
 
     public event Action<bool>? PowerSourceChanged;
     public event Action? SystemSuspending;
@@ -76,12 +96,8 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
                 return HardwareResult.Ok();
             }
 
-            using var ready = new ManualResetEventSlim(false);
-            HardwareResult startResult = HardwareResult.Fail(
-                HardwareStatus.Unavailable,
-                "Power plan watcher thread failed to initialize.");
-
-            var thread = new Thread(() => RunMessageLoop(ready, result => startResult = result))
+            var attempt = new StartAttemptState();
+            var thread = new Thread(() => RunMessageLoop(attempt))
             {
                 IsBackground = true,
                 Name = "PredatorHelper.WindowsPowerPlanWatcher",
@@ -89,31 +105,39 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
 
-            if (!ready.Wait(TimeSpan.FromSeconds(5)))
+            try
             {
-                SignalThreadShutdown(Volatile.Read(ref _hwnd), Volatile.Read(ref _nativeThreadId), thread);
-                Volatile.Write(ref _hwnd, 0);
-                Volatile.Write(ref _nativeThreadId, 0);
-                return HardwareResult.Fail(
-                    HardwareStatus.Unavailable,
-                    "Timed out starting Windows power plan watcher.");
-            }
-
-            if (!startResult.IsOk)
-            {
-                if (Thread.CurrentThread.ManagedThreadId != thread.ManagedThreadId)
+                if (!attempt.Ready.Wait(TimeSpan.FromSeconds(5)))
                 {
-                    _ = thread.Join(TimeSpan.FromSeconds(2));
+                    Interlocked.Exchange(ref attempt.Aborted, 1);
+                    SignalThreadShutdown(Volatile.Read(ref _hwnd), Volatile.Read(ref _nativeThreadId), thread);
+                    Volatile.Write(ref _hwnd, 0);
+                    Volatile.Write(ref _nativeThreadId, 0);
+                    return HardwareResult.Fail(
+                        HardwareStatus.Unavailable,
+                        "Timed out starting Windows power plan watcher.");
                 }
 
-                Volatile.Write(ref _hwnd, 0);
-                Volatile.Write(ref _nativeThreadId, 0);
-                return startResult;
-            }
+                if (!attempt.Result.IsOk)
+                {
+                    if (Thread.CurrentThread.ManagedThreadId != thread.ManagedThreadId)
+                    {
+                        _ = thread.Join(TimeSpan.FromSeconds(2));
+                    }
 
-            _thread = thread;
-            Volatile.Write(ref _started, true);
-            return HardwareResult.Ok();
+                    Volatile.Write(ref _hwnd, 0);
+                    Volatile.Write(ref _nativeThreadId, 0);
+                    return attempt.Result;
+                }
+
+                _thread = thread;
+                Volatile.Write(ref _started, true);
+                return HardwareResult.Ok();
+            }
+            finally
+            {
+                attempt.DisposeReady();
+            }
         }
     }
 
@@ -145,7 +169,7 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
         }
     }
 
-    internal bool ProcessPowerBroadcastMessage(nint wParam)
+    internal bool ProcessPowerBroadcastMessage(nint wParam, nint lParam = 0)
     {
         if (Volatile.Read(ref _disposed) != 0)
         {
@@ -161,6 +185,29 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
                 }
 
                 return true;
+
+            case PbtPowerSettingChange:
+                if (lParam == 0)
+                {
+                    if (TryRefreshAcPowerStatus(out bool fallbackAcStatus))
+                    {
+                        PowerSourceChanged?.Invoke(fallbackAcStatus);
+                    }
+
+                    return true;
+                }
+
+                if (TryParseAcDcPowerSetting(lParam, out bool parsedAcStatus))
+                {
+                    if (TryApplyObservedAcPowerStatus(parsedAcStatus, out bool updatedAcStatus))
+                    {
+                        PowerSourceChanged?.Invoke(updatedAcStatus);
+                    }
+
+                    return true;
+                }
+
+                return false;
 
             case PbtApmSuspend:
                 SystemSuspending?.Invoke();
@@ -181,12 +228,47 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
         }
     }
 
-    private bool TryRefreshAcPowerStatus(out bool currentStatus)
+    internal static bool? ParseAcDcPowerSourceValue(uint dataValue) => dataValue switch
     {
-        bool? observed = _readAcPowerStatus();
+        PoAc => true,
+        PoDc or PoHot => false,
+        _ => null,
+    };
+
+    private static bool TryParseAcDcPowerSetting(nint lParam, out bool isOnAcPower)
+    {
+        isOnAcPower = false;
+        if (lParam == 0)
+        {
+            return false;
+        }
+
+        PowerBroadcastSettingHeader header = Marshal.PtrToStructure<PowerBroadcastSettingHeader>(lParam);
+        if (header.PowerSetting != GuidAcDcPowerSource || header.DataLength < sizeof(uint))
+        {
+            return false;
+        }
+
+        int headerSize = Marshal.SizeOf<PowerBroadcastSettingHeader>();
+        uint rawValue = unchecked((uint)Marshal.ReadInt32(lParam, headerSize));
+        bool? parsed = ParseAcDcPowerSourceValue(rawValue);
+        if (!parsed.HasValue)
+        {
+            return false;
+        }
+
+        isOnAcPower = parsed.Value;
+        return true;
+    }
+
+    private bool TryRefreshAcPowerStatus(out bool currentStatus) =>
+        TryApplyObservedAcPowerStatus(_readAcPowerStatus(), out currentStatus);
+
+    private bool TryApplyObservedAcPowerStatus(bool? observed, out bool currentStatus)
+    {
         lock (_stateGate)
         {
-            bool previous = Volatile.Read(ref _isOnAcPower) != 0;
+            bool previous = _isOnAcPower;
             if (!observed.HasValue)
             {
                 currentStatus = previous;
@@ -199,7 +281,7 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
                 return false;
             }
 
-            Volatile.Write(ref _isOnAcPower, currentStatus ? 1 : 0);
+            _isOnAcPower = currentStatus;
             return true;
         }
     }
@@ -244,7 +326,7 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
         _ = thread.Join(TimeSpan.FromSeconds(2));
     }
 
-    private void RunMessageLoop(ManualResetEventSlim ready, Action<HardwareResult> setStartResult)
+    private void RunMessageLoop(StartAttemptState attempt)
     {
         nint hInstance = NativeMethods.GetModuleHandleW(null);
         string className = $"PredatorHelper_PowerWatcher_{Guid.NewGuid():N}";
@@ -256,6 +338,16 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
 
         try
         {
+            if (IsAttemptCancelled(attempt))
+            {
+                attempt.Result = HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "Windows power plan watcher start was aborted.");
+                attempt.TrySetReady();
+                signaled = true;
+                return;
+            }
+
             var wc = new WNDCLASSEXW
             {
                 cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
@@ -267,8 +359,8 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
             if (NativeMethods.RegisterClassExW(ref wc) == 0)
             {
                 int err = Marshal.GetLastWin32Error();
-                setStartResult(FailFromWin32("RegisterClassExW", err));
-                ready.Set();
+                attempt.Result = FailFromWin32("RegisterClassExW", err);
+                attempt.TrySetReady();
                 signaled = true;
                 return;
             }
@@ -292,8 +384,48 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
             if (hwnd == 0)
             {
                 int err = Marshal.GetLastWin32Error();
-                setStartResult(FailFromWin32("CreateWindowExW(HWND_MESSAGE)", err));
-                ready.Set();
+                attempt.Result = FailFromWin32("CreateWindowExW(HWND_MESSAGE)", err);
+                attempt.TrySetReady();
+                signaled = true;
+                return;
+            }
+
+            nint suspendResumeHandle = NativeMethods.RegisterSuspendResumeNotification(
+                hwnd,
+                DeviceNotifyWindowHandle);
+            if (suspendResumeHandle == 0)
+            {
+                int err = Marshal.GetLastWin32Error();
+                attempt.Result = FailFromWin32("RegisterSuspendResumeNotification", err);
+                attempt.TrySetReady();
+                signaled = true;
+                return;
+            }
+
+            Volatile.Write(ref _suspendResumeNotifyHandle, suspendResumeHandle);
+
+            Guid acDcGuid = GuidAcDcPowerSource;
+            nint powerSettingHandle = NativeMethods.RegisterPowerSettingNotification(
+                hwnd,
+                ref acDcGuid,
+                DeviceNotifyWindowHandle);
+            if (powerSettingHandle == 0)
+            {
+                int err = Marshal.GetLastWin32Error();
+                attempt.Result = FailFromWin32("RegisterPowerSettingNotification", err);
+                attempt.TrySetReady();
+                signaled = true;
+                return;
+            }
+
+            Volatile.Write(ref _powerSettingNotifyHandle, powerSettingHandle);
+
+            if (IsAttemptCancelled(attempt))
+            {
+                attempt.Result = HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "Windows power plan watcher start was aborted.");
+                attempt.TrySetReady();
                 signaled = true;
                 return;
             }
@@ -302,11 +434,22 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
             Volatile.Write(ref _hwnd, hwnd);
 
             _ = TryRefreshAcPowerStatus(out _);
-            setStartResult(HardwareResult.Ok());
-            ready.Set();
+
+            if (IsAttemptCancelled(attempt))
+            {
+                attempt.Result = HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "Windows power plan watcher start was aborted.");
+                attempt.TrySetReady();
+                signaled = true;
+                return;
+            }
+
+            attempt.Result = HardwareResult.Ok();
+            attempt.TrySetReady();
             signaled = true;
 
-            while (Volatile.Read(ref _disposed) == 0)
+            while (!IsAttemptCancelled(attempt))
             {
                 int msgResult = NativeMethods.GetMessageW(out MSG msg, 0, 0, 0);
                 if (msgResult <= 0)
@@ -322,11 +465,13 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
         {
             if (!signaled)
             {
-                setStartResult(HardwareResult.Fail(
+                attempt.Result = HardwareResult.Fail(
                     HardwareStatus.Unavailable,
-                    "Power plan watcher message thread exited during startup."));
-                ready.Set();
+                    "Power plan watcher message thread exited during startup.");
+                attempt.TrySetReady();
             }
+
+            UnregisterPowerNotifications();
 
             if (hwnd != 0 && NativeMethods.IsWindow(hwnd))
             {
@@ -344,6 +489,24 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
         }
     }
 
+    private bool IsAttemptCancelled(StartAttemptState attempt) =>
+        Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref attempt.Aborted) != 0;
+
+    private void UnregisterPowerNotifications()
+    {
+        nint powerSettingHandle = Interlocked.Exchange(ref _powerSettingNotifyHandle, 0);
+        if (powerSettingHandle != 0)
+        {
+            _ = NativeMethods.UnregisterPowerSettingNotification(powerSettingHandle);
+        }
+
+        nint suspendResumeHandle = Interlocked.Exchange(ref _suspendResumeNotifyHandle, 0);
+        if (suspendResumeHandle != 0)
+        {
+            _ = NativeMethods.UnregisterSuspendResumeNotification(suspendResumeHandle);
+        }
+    }
+
     private nint WndProc(nint hwnd, uint msg, nint wParam, nint lParam)
     {
         switch (msg)
@@ -351,7 +514,7 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
             case WmPowerBroadcast:
                 try
                 {
-                    if (ProcessPowerBroadcastMessage(wParam))
+                    if (ProcessPowerBroadcastMessage(wParam, lParam))
                     {
                         return 1;
                     }
@@ -364,6 +527,7 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
                 return NativeMethods.DefWindowProcW(hwnd, msg, wParam, lParam);
 
             case WmClose:
+                UnregisterPowerNotifications();
                 _ = NativeMethods.DestroyWindow(hwnd);
                 return 0;
 
@@ -387,6 +551,41 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
             status,
             $"{operation} failed (Win32 error {win32Error}: {detail}).",
             unchecked((uint)win32Error));
+    }
+
+    private sealed class StartAttemptState
+    {
+        private int _readyDisposed;
+
+        public ManualResetEventSlim Ready { get; } = new(false);
+        public int Aborted;
+        public HardwareResult Result = HardwareResult.Fail(
+            HardwareStatus.Unavailable,
+            "Power plan watcher thread failed to initialize.");
+
+        public void TrySetReady()
+        {
+            if (Volatile.Read(ref _readyDisposed) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                Ready.Set();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        public void DisposeReady()
+        {
+            if (Interlocked.Exchange(ref _readyDisposed, 1) == 0)
+            {
+                Ready.Dispose();
+            }
+        }
     }
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -425,6 +624,13 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
         public nint lParam;
         public uint time;
         public POINT pt;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PowerBroadcastSettingHeader
+    {
+        public Guid PowerSetting;
+        public uint DataLength;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -503,5 +709,22 @@ public sealed class WindowsPowerPlanWatcher : IPowerPlanWatcher
 
         [DllImport("user32.dll")]
         public static extern void PostQuitMessage(int nExitCode);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern nint RegisterSuspendResumeNotification(nint hRecipient, uint Flags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool UnregisterSuspendResumeNotification(nint Handle);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern nint RegisterPowerSettingNotification(
+            nint hRecipient,
+            ref Guid PowerSettingGuid,
+            uint Flags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool UnregisterPowerSettingNotification(nint Handle);
     }
 }

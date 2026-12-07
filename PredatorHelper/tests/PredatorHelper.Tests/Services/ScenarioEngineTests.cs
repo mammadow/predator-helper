@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.Gpu;
@@ -13,6 +14,7 @@ public sealed class ScenarioEngineTests
     {
         public List<ThermalMode> SetThermalModeCalls { get; } = [];
         public HardwareResult NextSetThermalModeResult { get; set; } = HardwareResult.Ok();
+        public Action<ThermalMode>? OnSetThermalMode { get; set; }
 
         public HardwareResult<ThermalMode> GetThermalMode() =>
             HardwareResult<ThermalMode>.Ok(SetThermalModeCalls.Count > 0 ? SetThermalModeCalls[^1] : ThermalMode.Balanced);
@@ -20,6 +22,7 @@ public sealed class ScenarioEngineTests
         public HardwareResult SetThermalMode(ThermalMode mode)
         {
             SetThermalModeCalls.Add(mode);
+            OnSetThermalMode?.Invoke(mode);
             return NextSetThermalModeResult;
         }
 
@@ -82,6 +85,7 @@ public sealed class ScenarioEngineTests
             }
 
             SetClockOffsetCalls.Add(offset);
+            OnSetClockOffsets?.Invoke(offset);
             if (!NextSetResult.IsOk)
             {
                 return NextSetResult;
@@ -90,6 +94,8 @@ public sealed class ScenarioEngineTests
             CurrentOffset = offset;
             return HardwareResult.Ok();
         }
+
+        public Action<GpuClockOffset>? OnSetClockOffsets { get; set; }
 
         public HardwareResult ResetClockOffsets()
         {
@@ -233,6 +239,7 @@ public sealed class ScenarioEngineTests
 
         public Task<HardwareResult> ApplyForModeAsync(ThermalMode mode, bool waitSettleDelay, CancellationToken ct = default)
         {
+            ct.ThrowIfCancellationRequested();
             if (!IsEnabled)
             {
                 return Task.FromResult(HardwareResult.Fail(HardwareStatus.Unavailable, "EC unavailable."));
@@ -745,7 +752,7 @@ public sealed class ScenarioEngineTests
     }
 
     [Fact]
-    public void WindowsPowerPlanWatcher_HandlesPowerBroadcastMessages_AndLifecycleSafely()
+    public void WindowsPowerPlanWatcher_HandlesPowerBroadcastMessages_AndRealWindowPumpSafely()
     {
         bool? simulatedAc = true;
         using var watcher = new WindowsPowerPlanWatcher(() => simulatedAc);
@@ -755,52 +762,167 @@ public sealed class ScenarioEngineTests
         int suspendCount = 0;
         int resumeCount = 0;
         bool? acSeenDuringResume = null;
+        using var powerEventSignal = new ManualResetEventSlim(false);
+        using var suspendSignal = new ManualResetEventSlim(false);
+        using var resumeSignal = new ManualResetEventSlim(false);
 
-        watcher.PowerSourceChanged += ac => powerEvents.Add(ac);
-        watcher.SystemSuspending += () => suspendCount++;
+        watcher.PowerSourceChanged += ac =>
+        {
+            powerEvents.Add(ac);
+            powerEventSignal.Set();
+        };
+        watcher.SystemSuspending += () =>
+        {
+            suspendCount++;
+            suspendSignal.Set();
+        };
         watcher.SystemResumed += () =>
         {
             resumeCount++;
             acSeenDuringResume = watcher.IsOnAcPower;
+            resumeSignal.Set();
         };
 
-        // Unchanged AC status must not emit PowerSourceChanged.
-        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmPowerStatusChange));
+        // 1. Direct message parser checks (PBT_APMPOWERSTATUSCHANGE, PBT_APMSUSPEND, PBT_APMRESUMEAUTOMATIC, PBT_POWERSETTINGCHANGE).
+        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmPowerStatusChange, 0));
         Assert.Empty(powerEvents);
 
-        // AC -> DC transition emits PowerSourceChanged(false).
         simulatedAc = false;
-        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmPowerStatusChange));
+        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmPowerStatusChange, 0));
         Assert.False(watcher.IsOnAcPower);
         Assert.Equal([false], powerEvents);
 
-        // Suspend emits SystemSuspending.
-        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmSuspend));
+        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmSuspend, 0));
         Assert.Equal(1, suspendCount);
 
-        // Resume updates IsOnAcPower BEFORE firing SystemResumed and notifies power change if changed while asleep.
         simulatedAc = true;
-        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmResumeAutomatic));
+        Assert.True(watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmResumeAutomatic, 0));
         Assert.Equal(1, resumeCount);
         Assert.True(acSeenDuringResume);
         Assert.Equal([false, true], powerEvents);
 
-        // Unknown wParam is ignored.
-        Assert.False(watcher.ProcessPowerBroadcastMessage(0x9999));
+        Assert.False(watcher.ProcessPowerBroadcastMessage(0x9999, 0));
 
-        // Start/Dispose lifecycle on real HWND_MESSAGE window must succeed cleanly without hanging.
+        // 2. Real Win32 HWND_MESSAGE window + RegisterSuspendResumeNotification + RegisterPowerSettingNotification.
         HardwareResult startRes = watcher.Start();
-        Assert.True(
-            startRes.IsOk || startRes.Status is HardwareStatus.Unavailable or HardwareStatus.AccessDenied,
-            $"Unexpected start result: {startRes.Status} - {startRes.Message}");
-        if (startRes.IsOk)
+        Assert.True(startRes.IsOk, $"WindowsPowerPlanWatcher.Start() failed: {startRes.Status} - {startRes.Message}");
+        Assert.True(watcher.Start().IsOk);
+        Assert.NotEqual(nint.Zero, watcher.WindowHandle);
+
+        int callerThreadId = Environment.CurrentManagedThreadId;
+        int? lastEventThreadId = null;
+        watcher.PowerSourceChanged += _ => lastEventThreadId = Environment.CurrentManagedThreadId;
+
+        // Post PBT_APMSUSPEND through the live Win32 message loop.
+        suspendSignal.Reset();
+        Assert.True(Win32TestNative.PostMessageW(
+            watcher.WindowHandle,
+            WindowsPowerPlanWatcher.WmPowerBroadcast,
+            WindowsPowerPlanWatcher.PbtApmSuspend,
+            0));
+        Assert.True(suspendSignal.Wait(TimeSpan.FromSeconds(2)), "Timed out waiting for PBT_APMSUSPEND dispatch.");
+        Assert.Equal(2, suspendCount);
+
+        // Post PBT_APMRESUMEAUTOMATIC through the live Win32 message loop with AC changed to DC while suspended.
+        simulatedAc = false;
+        resumeSignal.Reset();
+        powerEventSignal.Reset();
+        Assert.True(Win32TestNative.PostMessageW(
+            watcher.WindowHandle,
+            WindowsPowerPlanWatcher.WmPowerBroadcast,
+            WindowsPowerPlanWatcher.PbtApmResumeAutomatic,
+            0));
+        Assert.True(resumeSignal.Wait(TimeSpan.FromSeconds(2)), "Timed out waiting for PBT_APMRESUMEAUTOMATIC dispatch.");
+        Assert.True(powerEventSignal.Wait(TimeSpan.FromSeconds(2)), "Timed out waiting for PowerSourceChanged on resume.");
+        Assert.False(acSeenDuringResume);
+        Assert.False(watcher.IsOnAcPower);
+        Assert.NotEqual(callerThreadId, lastEventThreadId);
+
+        // Send PBT_POWERSETTINGCHANGE (0x8013) with GUID_ACDC_POWER_SOURCE = PoAc (0 => AC true) through live STA message loop
+        // (Win32 requires SendMessage for pointer-bearing WM_POWERBROADCAST payloads).
+        nint acSettingBuffer = AllocPowerSettingBuffer(WindowsPowerPlanWatcher.GuidAcDcPowerSource, 0u);
+        try
         {
-            Assert.True(watcher.Start().IsOk);
+            powerEventSignal.Reset();
+            lastEventThreadId = null;
+            nint res = Win32TestNative.SendMessageW(
+                watcher.WindowHandle,
+                WindowsPowerPlanWatcher.WmPowerBroadcast,
+                WindowsPowerPlanWatcher.PbtPowerSettingChange,
+                acSettingBuffer);
+            Assert.Equal((nint)1, res);
+            Assert.True(powerEventSignal.Wait(TimeSpan.FromSeconds(2)), "Timed out waiting for PBT_POWERSETTINGCHANGE(PoAc) dispatch.");
+            Assert.True(watcher.IsOnAcPower);
+            Assert.True(powerEvents[^1]);
+            Assert.NotEqual(callerThreadId, lastEventThreadId);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(acSettingBuffer);
+        }
+
+        // Send PBT_POWERSETTINGCHANGE (0x8013) with GUID_ACDC_POWER_SOURCE = PoDc (1 => AC false) through live STA message loop.
+        nint dcSettingBuffer = AllocPowerSettingBuffer(WindowsPowerPlanWatcher.GuidAcDcPowerSource, 1u);
+        try
+        {
+            powerEventSignal.Reset();
+            lastEventThreadId = null;
+            nint res = Win32TestNative.SendMessageW(
+                watcher.WindowHandle,
+                WindowsPowerPlanWatcher.WmPowerBroadcast,
+                WindowsPowerPlanWatcher.PbtPowerSettingChange,
+                dcSettingBuffer);
+            Assert.Equal((nint)1, res);
+            Assert.True(powerEventSignal.Wait(TimeSpan.FromSeconds(2)), "Timed out waiting for PBT_POWERSETTINGCHANGE(PoDc) dispatch.");
+            Assert.False(watcher.IsOnAcPower);
+            Assert.False(powerEvents[^1]);
+            Assert.NotEqual(callerThreadId, lastEventThreadId);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(dcSettingBuffer);
+        }
+
+        // Unrelated power setting GUID must not emit PowerSourceChanged.
+        nint otherGuidBuffer = AllocPowerSettingBuffer(Guid.NewGuid(), 0u);
+        try
+        {
+            int countBefore = powerEvents.Count;
+            _ = Win32TestNative.SendMessageW(
+                watcher.WindowHandle,
+                WindowsPowerPlanWatcher.WmPowerBroadcast,
+                WindowsPowerPlanWatcher.PbtPowerSettingChange,
+                otherGuidBuffer);
+            Assert.Equal(countBefore, powerEvents.Count);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(otherGuidBuffer);
         }
 
         watcher.Dispose();
         watcher.Dispose();
         Assert.Throws<ObjectDisposedException>(() => _ = watcher.Start());
+    }
+
+    private static nint AllocPowerSettingBuffer(Guid settingGuid, uint value)
+    {
+        nint buffer = Marshal.AllocHGlobal(24);
+        byte[] guidBytes = settingGuid.ToByteArray();
+        Marshal.Copy(guidBytes, 0, buffer, 16);
+        Marshal.WriteInt32(buffer, 16, 4);
+        Marshal.WriteInt32(buffer, 20, unchecked((int)value));
+        return buffer;
+    }
+
+    private static class Win32TestNative
+    {
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool PostMessageW(nint hWnd, uint msg, nint wParam, nint lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern nint SendMessageW(nint hWnd, uint msg, nint wParam, nint lParam);
     }
 
     [Fact]
@@ -872,5 +994,136 @@ public sealed class ScenarioEngineTests
         Assert.Equal(HardwareStatus.RejectedByFirmware, failOverride.Status);
         Assert.Null(harness.Engine.State.ManualModeOverride);
         Assert.Equal(ThermalMode.Balanced, harness.Engine.State.ActiveMode);
+    }
+
+    [Fact]
+    public async Task PartialHardwareFailures_PreserveActualGpuOcAndRefreshOverrideState()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        harness.Display.CurrentRefreshRate = 60;
+
+        var gameScenario = AppConfig.CreateDefault().Scenarios[1] with
+        {
+            Id = "game-oc",
+            AcMode = ThermalMode.Turbo,
+            GpuOcOverride = new GpuClockOffset(100, 200),
+            RefreshRateOverrideHz = 165,
+            LinkedExecutables = ["game.exe"],
+        };
+
+        var dailyScenario = AppConfig.CreateDefault().Scenarios[0] with
+        {
+            Id = "daily-use",
+            AcMode = ThermalMode.Balanced,
+            RefreshRateOverrideHz = null,
+            LinkedExecutables = [],
+        };
+
+        var config = AppConfig.CreateDefault() with
+        {
+            ActiveBaseScenarioId = dailyScenario.Id,
+            Scenarios = [gameScenario, dailyScenario],
+        };
+
+        // Fail initial refresh rate override while entering game -> _refreshRateOverridden must remain false.
+        harness.Display.NextSetRefreshRateResult = HardwareResult.Fail(HardwareStatus.TransportError, "Display locked");
+        harness.Processes.RunningProcesses.Add("game.exe");
+        HardwareResult initialApply = await harness.Engine.ApplyConfigAsync(config);
+        Assert.Equal(HardwareStatus.TransportError, initialApply.Status);
+        Assert.Equal(new GpuClockOffset(100, 200), harness.Engine.State.AppliedGpuOc);
+
+        // Exit game with working display -> since 165 Hz override never succeeded, no spurious restore SetRefreshRate(60) call occurs.
+        harness.Display.NextSetRefreshRateResult = HardwareResult.Ok();
+        int refreshCallsBeforeExit = harness.Display.SetRefreshRateCalls.Count;
+        harness.Processes.RunningProcesses.Remove("game.exe");
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal(refreshCallsBeforeExit, harness.Display.SetRefreshRateCalls.Count);
+
+        // Enter game with working display (baseline 60 -> 165 Hz, OC +100/+200).
+        harness.Processes.RunningProcesses.Add("game.exe");
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal(165, harness.Display.CurrentRefreshRate);
+        Assert.Equal(new GpuClockOffset(100, 200), harness.Engine.State.AppliedGpuOc);
+
+        // Attempting higher manual OC +200/+300 fails -> AppliedGpuOc must keep prior +100/+200 instead of falsely reporting Stock.
+        var defaultsWithHigherTurbo = new Dictionary<ThermalMode, GpuClockOffset>(config.ModeGpuOcDefaults)
+        {
+            [ThermalMode.Performance] = new GpuClockOffset(150, 250),
+        };
+        var updatedConfig = config with
+        {
+            ModeGpuOcDefaults = defaultsWithHigherTurbo,
+            Scenarios = [gameScenario with { GpuOcOverride = null }, dailyScenario],
+        };
+        Assert.True((await harness.Engine.ApplyConfigAsync(updatedConfig)).IsOk);
+        Assert.Equal(new GpuClockOffset(100, 200), harness.Engine.State.AppliedGpuOc);
+
+        harness.NvApi.NextSetResult = HardwareResult.Fail(HardwareStatus.RejectedByFirmware, "OC rejected");
+        HardwareResult failOcOverride = await harness.Engine.ApplyManualThermalModeOverrideAsync(ThermalMode.Performance);
+        Assert.Equal(HardwareStatus.RejectedByFirmware, failOcOverride.Status);
+        Assert.Equal(new GpuClockOffset(100, 200), harness.Engine.State.AppliedGpuOc);
+
+        // Failing to restore baseline 60 Hz when exiting game keeps _refreshRateOverridden true so next transition retries restore.
+        harness.NvApi.NextSetResult = HardwareResult.Ok();
+        harness.Display.NextSetRefreshRateResult = HardwareResult.Fail(HardwareStatus.TransportError, "Restore failed");
+        harness.Processes.RunningProcesses.Remove("game.exe");
+        HardwareResult exitResult = await harness.Engine.EvaluateRunningProcessesAsync();
+        Assert.Equal(HardwareStatus.TransportError, exitResult.Status);
+        Assert.Equal(165, harness.Display.CurrentRefreshRate);
+
+        // Next transition clears override once SetRefreshRate(60) succeeds.
+        harness.Display.NextSetRefreshRateResult = HardwareResult.Ok();
+        Assert.True((await harness.Engine.SelectBaseScenarioAsync("daily-use")).IsOk);
+        Assert.Equal(60, harness.Display.CurrentRefreshRate);
+    }
+
+    [Fact]
+    public async Task ApplyManualThermalModeOverride_WhenCancelledBeforeModeLed_CommitsModeAndStateConsistently()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var config = AppConfig.CreateDefault();
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+
+        using var cts = new CancellationTokenSource();
+        var stateEvents = new List<ActiveRuntimeState>();
+        harness.Engine.StateChanged += s => stateEvents.Add(s);
+
+        // Cancel caller token right after WMI SetThermalMode succeeds (during GPU OC step before ModeLedDaemon).
+        harness.NvApi.OnSetClockOffsets = _ => cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => harness.Engine.ApplyManualThermalModeOverrideAsync(ThermalMode.Performance, cts.Token));
+
+        Assert.Equal(ThermalMode.Performance, harness.Engine.State.ActiveMode);
+        Assert.Equal(ThermalMode.Performance, harness.Engine.State.ManualModeOverride);
+        Assert.Single(stateEvents);
+        Assert.Equal(ThermalMode.Performance, stateEvents[0].ActiveMode);
+    }
+
+    [Fact]
+    public async Task EvaluateRunningProcesses_WhenSuspendOccursMidTransition_AbortsFanOverrideAndKeepsAuto()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        var gaming = AppConfig.CreateDefault().Scenarios[1] with
+        {
+            FanMode = FanMode.Custom,
+            CustomFanCurve = AppConfig.CreateDefaultFanCurve(),
+            LinkedExecutables = ["game.exe"],
+        };
+        var config = AppConfig.CreateDefault() with
+        {
+            Scenarios = [gaming, AppConfig.CreateDefault().Scenarios[0]],
+        };
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+
+        // Trigger HandleSystemSuspending right inside WMI SetThermalMode during scenario switch.
+        harness.GamingWmi.OnSetThermalMode = _mode => { _ = harness.Engine.HandleSystemSuspending(); };
+        harness.Processes.RunningProcesses.Add("game.exe");
+
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal(1, harness.FanCurve.OnSystemSuspendingCount);
+        Assert.Equal(FanMode.Auto, harness.FanCurve.CurrentState.Mode);
+        Assert.DoesNotContain("CustomCurve", harness.FanCurve.Calls);
     }
 }

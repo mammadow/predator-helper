@@ -41,6 +41,7 @@ public sealed class ScenarioEngine : IDisposable
     private bool _hasAppliedConfig;
     private bool _refreshRateOverridden;
     private int? _baselineRefreshRateHz;
+    private GpuClockOffset _appliedGpuOc = GpuClockOffset.Stock;
     private ActiveRuntimeState _state;
     private int _suspended;
     private int _disposed;
@@ -141,8 +142,11 @@ public sealed class ScenarioEngine : IDisposable
                 linkedCts.Token).ConfigureAwait(false);
 
             RecordFirstFailure(ref firstFailure, applyResult);
-            _hasAppliedConfig = true;
-            changedState = _state;
+            if (Volatile.Read(ref _suspended) == 0)
+            {
+                _hasAppliedConfig = true;
+                changedState = _state;
+            }
             result = firstFailure ?? HardwareResult.Ok();
         }
         finally
@@ -317,73 +321,101 @@ public sealed class ScenarioEngine : IDisposable
         HardwareResult result;
 
         using var linkedCts = CreateLinkedDisposeCts(ct);
-        await WaitOperationLockAsync(linkedCts.Token, ct).ConfigureAwait(false);
+        bool threwOperationCanceled = false;
         try
         {
-            ThrowIfDisposed();
-
-            if (_config is null)
+            await WaitOperationLockAsync(linkedCts.Token, ct).ConfigureAwait(false);
+            try
             {
-                return HardwareResult.Fail(
-                    HardwareStatus.Unavailable,
-                    "ScenarioEngine has not been initialized with an AppConfig.");
-            }
+                ThrowIfDisposed();
 
-            if (!_isOnAcPower && mode == ThermalMode.Turbo)
+                if (_config is null)
+                {
+                    return HardwareResult.Fail(
+                        HardwareStatus.Unavailable,
+                        "ScenarioEngine has not been initialized with an AppConfig.");
+                }
+
+                if (!_isOnAcPower && mode == ThermalMode.Turbo)
+                {
+                    return HardwareResult.Fail(
+                        HardwareStatus.RejectedByFirmware,
+                        "Turbo thermal mode requires AC power.");
+                }
+
+                if (Volatile.Read(ref _suspended) != 0)
+                {
+                    return HardwareResult.Ok();
+                }
+
+                ScenarioProfile activeScenario = GetActiveScenarioLocked(_config);
+                HardwareResult wmiResult = _gamingWmi.SetThermalMode(mode);
+                if (!wmiResult.IsOk)
+                {
+                    return wmiResult;
+                }
+
+                HardwareResult? firstFailure = null;
+                HardwareResult ocResult = ApplyGpuOverclock(
+                    _config,
+                    activeScenario,
+                    mode,
+                    _isOnAcPower,
+                    out GpuClockOffset appliedGpuOc);
+                RecordOptionalFailure(ref firstFailure, ocResult);
+
+                ActiveRuntimeState previousState = _state;
+                _manualModeOverride = mode;
+                ActiveRuntimeState nextState = new(
+                    ActiveScenarioId: activeScenario.Id,
+                    IsAutoMatchedScenario: _isAutoMatchedScenario,
+                    ActiveMode: mode,
+                    ManualModeOverride: mode,
+                    IsOnAcPower: _isOnAcPower,
+                    AppliedGpuOc: appliedGpuOc);
+                Volatile.Write(ref _state, nextState);
+
+                if (nextState != previousState)
+                {
+                    changedState = nextState;
+                }
+
+                if (_config.Global.ShowModeOsd)
+                {
+                    notification = (mode, GetScenarioDisplayName(activeScenario));
+                }
+
+                if (Volatile.Read(ref _suspended) == 0)
+                {
+                    HardwareResult ledResult = await _modeLedDaemon.ApplyForModeAsync(
+                        mode,
+                        waitSettleDelay: false,
+                        linkedCts.Token).ConfigureAwait(false);
+                    RecordOptionalFailure(ref firstFailure, ledResult);
+                }
+
+                result = firstFailure ?? HardwareResult.Ok();
+            }
+            finally
             {
-                return HardwareResult.Fail(
-                    HardwareStatus.RejectedByFirmware,
-                    "Turbo thermal mode requires AC power.");
+                _operationLock.Release();
             }
-
-            ScenarioProfile activeScenario = GetActiveScenarioLocked(_config);
-            HardwareResult wmiResult = _gamingWmi.SetThermalMode(mode);
-            if (!wmiResult.IsOk)
-            {
-                return wmiResult;
-            }
-
-            HardwareResult? firstFailure = null;
-            HardwareResult ocResult = ApplyGpuOverclock(
-                _config,
-                activeScenario,
-                mode,
-                _isOnAcPower,
-                out GpuClockOffset appliedGpuOc);
-            RecordOptionalFailure(ref firstFailure, ocResult);
-
-            HardwareResult ledResult = await _modeLedDaemon.ApplyForModeAsync(
-                mode,
-                waitSettleDelay: false,
-                linkedCts.Token).ConfigureAwait(false);
-            RecordOptionalFailure(ref firstFailure, ledResult);
-
-            ActiveRuntimeState previousState = _state;
-            _manualModeOverride = mode;
-            ActiveRuntimeState nextState = new(
-                ActiveScenarioId: activeScenario.Id,
-                IsAutoMatchedScenario: _isAutoMatchedScenario,
-                ActiveMode: mode,
-                ManualModeOverride: mode,
-                IsOnAcPower: _isOnAcPower,
-                AppliedGpuOc: appliedGpuOc);
-            Volatile.Write(ref _state, nextState);
-
-            if (nextState != previousState)
-            {
-                changedState = nextState;
-            }
-
-            if (_config.Global.ShowModeOsd)
-            {
-                notification = (mode, GetScenarioDisplayName(activeScenario));
-            }
-
-            result = firstFailure ?? HardwareResult.Ok();
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(ScenarioEngine));
+        }
+        catch (OperationCanceledException)
+        {
+            threwOperationCanceled = true;
+            throw;
         }
         finally
         {
-            _operationLock.Release();
+            if (threwOperationCanceled)
+            {
+                RaiseEvents(changedState, notification: null);
+            }
         }
 
         RaiseEvents(changedState, notification);
@@ -654,11 +686,27 @@ public sealed class ScenarioEngine : IDisposable
         ThermalMode? manualOverride,
         CancellationToken ct)
     {
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            return HardwareResult.Ok();
+        }
+
         HardwareResult? firstFailure = null;
         ThermalMode effectiveMode = ResolveEffectiveMode(scenario, isOnAcPower, manualOverride);
 
         RecordFirstFailure(ref firstFailure, _gamingWmi.SetThermalMode(effectiveMode));
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            return HardwareResult.Ok();
+        }
+
         RecordFirstFailure(ref firstFailure, ApplyScenarioFans(scenario));
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            return HardwareResult.Ok();
+        }
 
         HardwareResult ocResult = ApplyGpuOverclock(
             config,
@@ -668,14 +716,35 @@ public sealed class ScenarioEngine : IDisposable
             out GpuClockOffset appliedGpuOc);
         RecordOptionalFailure(ref firstFailure, ocResult);
 
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            return HardwareResult.Ok();
+        }
+
         RecordOptionalFailure(ref firstFailure, ApplyScenarioRefreshRate(config, scenario, isOnAcPower));
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            return HardwareResult.Ok();
+        }
+
         RecordFirstFailure(ref firstFailure, _windowsKeyFilter.SetLocked(scenario.LockWindowsKey));
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            return HardwareResult.Ok();
+        }
 
         HardwareResult ledResult = await _modeLedDaemon.ApplyForModeAsync(
             effectiveMode,
             waitSettleDelay: false,
             ct).ConfigureAwait(false);
         RecordOptionalFailure(ref firstFailure, ledResult);
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            return HardwareResult.Ok();
+        }
 
         _activeScenarioId = scenario.Id;
         _isAutoMatchedScenario = isAutoMatched;
@@ -728,7 +797,12 @@ public sealed class ScenarioEngine : IDisposable
             ? _nvApi.ResetClockOffsets()
             : _nvApi.SetClockOffsets(targetOc);
 
-        appliedGpuOc = result.IsOk ? targetOc : GpuClockOffset.Stock;
+        if (result.IsOk)
+        {
+            _appliedGpuOc = targetOc;
+        }
+
+        appliedGpuOc = _appliedGpuOc;
         return result;
     }
 
@@ -749,25 +823,36 @@ public sealed class ScenarioEngine : IDisposable
 
         if (targetHz.HasValue)
         {
-            if (!_refreshRateOverridden)
+            int? candidateBaseline = _refreshRateOverridden
+                ? _baselineRefreshRateHz
+                : _display.GetCurrentRefreshRate();
+
+            HardwareResult setResult = _display.SetRefreshRate(targetHz.Value);
+            if (setResult.IsOk && !_refreshRateOverridden)
             {
-                _baselineRefreshRateHz = _display.GetCurrentRefreshRate();
+                _baselineRefreshRateHz = candidateBaseline;
                 _refreshRateOverridden = true;
             }
 
-            return _display.SetRefreshRate(targetHz.Value);
+            return setResult;
         }
 
         if (_refreshRateOverridden)
         {
-            int? restoreHz = _baselineRefreshRateHz;
+            if (_baselineRefreshRateHz is int hz && hz > 0)
+            {
+                HardwareResult restoreResult = _display.SetRefreshRate(hz);
+                if (restoreResult.IsOk)
+                {
+                    _refreshRateOverridden = false;
+                    _baselineRefreshRateHz = null;
+                }
+
+                return restoreResult;
+            }
+
             _refreshRateOverridden = false;
             _baselineRefreshRateHz = null;
-
-            if (restoreHz is int hz && hz > 0)
-            {
-                return _display.SetRefreshRate(hz);
-            }
         }
 
         return HardwareResult.Ok();
