@@ -1,0 +1,261 @@
+using System.Windows;
+using PredatorHelper.App.Infrastructure;
+using PredatorHelper.App.ViewModels;
+using PredatorHelper.App.Views;
+using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Services;
+
+namespace PredatorHelper.App.Services;
+
+public sealed class WindowCoordinator : IDisposable
+{
+    private readonly AppRuntimeHost _host;
+    private readonly TrayIconHost _trayIcon;
+    private readonly Action<Action> _marshalToUi;
+
+    private MainPopupViewModel? _popupViewModel;
+    private PopupWindow? _popupWindow;
+    private OsdToastWindow? _osdToastWindow;
+
+    private FansGpuWindow? _fansGpuWindow;
+    private RgbStudioWindow? _rgbStudioWindow;
+    private ScenariosWindow? _scenariosWindow;
+    private MonitoringWindow? _monitoringWindow;
+    private AcerServicesWindow? _acerServicesWindow;
+
+    private bool _disposed;
+
+    public WindowCoordinator(AppRuntimeHost host, TrayIconHost trayIcon, Action<Action>? marshalToUi = null)
+    {
+        _host = host ?? throw new ArgumentNullException(nameof(host));
+        _trayIcon = trayIcon ?? throw new ArgumentNullException(nameof(trayIcon));
+        _marshalToUi = UiMarshal.Resolve(marshalToUi);
+
+        _trayIcon.EnsureContextMenu(_trayIcon.BuildDefaultContextMenu());
+        _trayIcon.LeftClickRequested += TogglePopup;
+        _trayIcon.QuickModeRequested += OnTrayQuickModeRequested;
+        _trayIcon.FansWindowRequested += OpenFansGpu;
+        _trayIcon.RgbWindowRequested += OpenRgbStudio;
+        _trayIcon.ScenariosWindowRequested += OpenScenarios;
+        _trayIcon.MonitoringWindowRequested += OpenMonitoring;
+        _trayIcon.AcerServicesWindowRequested += OpenAcerServices;
+
+        _host.PopupToggleRequested += OnHostPopupToggleRequested;
+        _host.ScenarioEngine.StateChanged += OnScenarioStateChanged;
+        _host.ScenarioEngine.ModeNotificationRequested += OnModeNotificationRequested;
+        _host.TelemetryUpdated += OnTelemetryUpdated;
+
+        UpdateTrayState(_host.ScenarioEngine.State, _host.CurrentTelemetry);
+    }
+
+    public void TogglePopup()
+    {
+        _marshalToUi(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            PopupWindow popup = EnsurePopupWindow();
+            if (popup.IsVisible)
+            {
+                popup.Hide();
+            }
+            else
+            {
+                popup.ShowAnchored();
+            }
+        });
+    }
+
+    public void ShowPopup()
+    {
+        _marshalToUi(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            EnsurePopupWindow().ShowAnchored();
+        });
+    }
+
+    public void OpenFansGpu() =>
+        _marshalToUi(() => OpenOrActivate(() => _fansGpuWindow, v => _fansGpuWindow = v, () => new FansGpuWindow(new FansGpuViewModel(_host))));
+
+    public void OpenRgbStudio() =>
+        _marshalToUi(() => OpenOrActivate(() => _rgbStudioWindow, v => _rgbStudioWindow = v, () => new RgbStudioWindow(new RgbStudioViewModel(_host))));
+
+    public void OpenScenarios() =>
+        _marshalToUi(() => OpenOrActivate(() => _scenariosWindow, v => _scenariosWindow = v, () => new ScenariosWindow(new ScenariosViewModel(_host))));
+
+    public void OpenMonitoring() =>
+        _marshalToUi(() => OpenOrActivate(() => _monitoringWindow, v => _monitoringWindow = v, () => new MonitoringWindow(new MonitoringViewModel(_host))));
+
+    public void OpenAcerServices() =>
+        _marshalToUi(() => OpenOrActivate(() => _acerServicesWindow, v => _acerServicesWindow = v, () => new AcerServicesWindow(new AcerServicesViewModel(_host))));
+
+    public void CloseAll()
+    {
+        _fansGpuWindow?.Close();
+        _fansGpuWindow = null;
+
+        _rgbStudioWindow?.Close();
+        _rgbStudioWindow = null;
+
+        _scenariosWindow?.Close();
+        _scenariosWindow = null;
+
+        _monitoringWindow?.Close();
+        _monitoringWindow = null;
+
+        _acerServicesWindow?.Close();
+        _acerServicesWindow = null;
+
+        if (_osdToastWindow is not null)
+        {
+            _osdToastWindow.Close();
+            _osdToastWindow = null;
+        }
+
+        if (_popupWindow is not null)
+        {
+            _popupWindow.AllowClose = true;
+            _popupWindow.Close();
+            _popupWindow = null;
+        }
+
+        _popupViewModel?.Dispose();
+        _popupViewModel = null;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _trayIcon.LeftClickRequested -= TogglePopup;
+        _trayIcon.QuickModeRequested -= OnTrayQuickModeRequested;
+        _trayIcon.FansWindowRequested -= OpenFansGpu;
+        _trayIcon.RgbWindowRequested -= OpenRgbStudio;
+        _trayIcon.ScenariosWindowRequested -= OpenScenarios;
+        _trayIcon.MonitoringWindowRequested -= OpenMonitoring;
+        _trayIcon.AcerServicesWindowRequested -= OpenAcerServices;
+
+        _host.PopupToggleRequested -= OnHostPopupToggleRequested;
+        _host.ScenarioEngine.StateChanged -= OnScenarioStateChanged;
+        _host.ScenarioEngine.ModeNotificationRequested -= OnModeNotificationRequested;
+        _host.TelemetryUpdated -= OnTelemetryUpdated;
+
+        CloseAll();
+    }
+
+    private PopupWindow EnsurePopupWindow()
+    {
+        if (_popupWindow is not null)
+        {
+            return _popupWindow;
+        }
+
+        _popupViewModel = new MainPopupViewModel(
+            _host,
+            openFansGpu: OpenFansGpu,
+            openRgbStudio: OpenRgbStudio,
+            openScenarios: OpenScenarios,
+            openMonitoring: OpenMonitoring,
+            openAcerServices: OpenAcerServices);
+
+        _popupWindow = new PopupWindow(_popupViewModel);
+        return _popupWindow;
+    }
+
+    private void OpenOrActivate<TWindow>(Func<TWindow?> getter, Action<TWindow?> setter, Func<TWindow> factory)
+        where TWindow : Window
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        TWindow? existing = getter();
+        if (existing is not null)
+        {
+            if (existing.WindowState == WindowState.Minimized)
+            {
+                existing.WindowState = WindowState.Normal;
+            }
+
+            existing.Activate();
+            return;
+        }
+
+        TWindow created = factory();
+        created.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(getter(), created))
+            {
+                setter(null);
+            }
+        };
+        setter(created);
+        created.Show();
+        created.Activate();
+    }
+
+    private void OnTrayQuickModeRequested(ThermalMode mode)
+    {
+        _ = Task.Run(async () =>
+        {
+            HardwareResult res = await _host.ScenarioEngine.ApplyManualThermalModeOverrideAsync(mode).ConfigureAwait(false);
+            if (!res.IsOk)
+            {
+                _marshalToUi(() =>
+                {
+                    if (!_disposed && _host.CurrentConfig.Global.ShowModeOsd)
+                    {
+                        _osdToastWindow ??= new OsdToastWindow();
+                        _osdToastWindow.ShowModeToast(mode, res.Message ?? "Mode rejected");
+                    }
+                });
+            }
+        });
+    }
+
+    private void OnHostPopupToggleRequested() => TogglePopup();
+
+    private void OnScenarioStateChanged(ActiveRuntimeState state) =>
+        _marshalToUi(() => UpdateTrayState(state, _host.CurrentTelemetry));
+
+    private void OnTelemetryUpdated(LiveHardwareSnapshot snap) =>
+        _marshalToUi(() => UpdateTrayState(_host.ScenarioEngine.State, snap));
+
+    private void OnModeNotificationRequested(ThermalMode mode, string scenarioName) =>
+        _marshalToUi(() =>
+        {
+            if (_disposed || !_host.CurrentConfig.Global.ShowModeOsd)
+            {
+                return;
+            }
+
+            _osdToastWindow ??= new OsdToastWindow();
+            _osdToastWindow.ShowModeToast(mode, scenarioName);
+        });
+
+    private void UpdateTrayState(ActiveRuntimeState state, LiveHardwareSnapshot snap)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        string cpu = snap.Thermal?.CpuTempC is int ct ? $"CPU {ct}C" : "CPU --";
+        string gpu = snap.Gpu?.TemperatureC is int gt ? $"GPU {gt}C" : snap.Thermal?.GpuTempC is int gt2 ? $"GPU {gt2}C" : "GPU --";
+        string tip = $"PredatorHelper · {state.ActiveMode} · {cpu} / {gpu}";
+        _trayIcon.SetModeState(state.ActiveMode, tip);
+    }
+}

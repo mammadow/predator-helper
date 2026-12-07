@@ -334,17 +334,28 @@ internal sealed class AppTestRig : IDisposable
 
         public HardwareResult CopyFile(string source, string destination)
         {
-            if (Files.TryGetValue(source, out byte[]? data))
+            byte[]? data = Files.TryGetValue(source, out byte[]? mem)
+                ? mem
+                : (File.Exists(source) ? File.ReadAllBytes(source) : null);
+
+            if (data is null)
             {
-                Files[destination] = data;
-                return HardwareResult.Ok();
+                return HardwareResult.Fail(HardwareStatus.Unavailable, $"Missing source {source}");
             }
-            if (File.Exists(source))
+
+            Files[destination] = data;
+            if (!destination.StartsWith(@"C:\Windows", StringComparison.OrdinalIgnoreCase))
             {
-                Files[destination] = File.ReadAllBytes(source);
-                return HardwareResult.Ok();
+                string? dir = Path.GetDirectoryName(destination);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                File.WriteAllBytes(destination, data);
             }
-            return HardwareResult.Fail(HardwareStatus.Unavailable, $"Missing source {source}");
+
+            return HardwareResult.Ok();
         }
 
         public HardwareResult RegisterKernelDriverService(string serviceName, string driverPath)

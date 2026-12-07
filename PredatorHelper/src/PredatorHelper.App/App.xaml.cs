@@ -10,6 +10,7 @@ public partial class App : Application
     private SingleInstanceGuard? _singleInstanceGuard;
     private AppRuntimeHost? _runtimeHost;
     private TrayIconHost? _trayIconHost;
+    private WindowCoordinator? _windowCoordinator;
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -25,15 +26,25 @@ public partial class App : Application
 
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
         SessionEnding += OnSessionEnding;
 
         _runtimeHost = new AppRuntimeHost();
         _trayIconHost = new TrayIconHost();
         _trayIconHost.ExitRequested += () => Shutdown(0);
-        _singleInstanceGuard.WakeupRequested += () => Dispatcher.BeginInvoke(() => _ = _runtimeHost);
+        _windowCoordinator = new WindowCoordinator(_runtimeHost, _trayIconHost);
 
+        _singleInstanceGuard.WakeupRequested += () => Dispatcher.BeginInvoke(() => _windowCoordinator?.ShowPopup());
         _singleInstanceGuard.StartListeningForWakeups();
+
         _ = await _runtimeHost.InitializeAsync();
+
+        bool startMinimized = e.Args.Any(a =>
+            string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
+        if (!startMinimized)
+        {
+            _windowCoordinator.ShowPopup();
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -48,12 +59,22 @@ public partial class App : Application
 
     private void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e) => CleanupRuntime();
 
+    private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        e.SetObserved();
+    }
+
     private void CleanupRuntime()
     {
+        _windowCoordinator?.Dispose();
+        _windowCoordinator = null;
+
         _trayIconHost?.Dispose();
         _trayIconHost = null;
+
         _runtimeHost?.Dispose();
         _runtimeHost = null;
+
         _singleInstanceGuard?.Dispose();
         _singleInstanceGuard = null;
     }
