@@ -93,23 +93,13 @@ public sealed class WindowCoordinator : IDisposable
         });
     }
 
-    /// <summary>Service/Task Scheduler checks run after the popup has painted, not before.</summary>
+    /// <summary>Service/Task Scheduler checks run on a worker thread so the popup opens instantly.</summary>
     private void RefreshPopupSystemStateSoon()
     {
-        Dispatcher? dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher is null)
+        if (!_disposed)
         {
-            _popupViewModel?.RefreshSystemState();
-            return;
+            _ = _popupViewModel?.RefreshSystemStateInBackgroundAsync();
         }
-
-        _ = dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
-        {
-            if (!_disposed)
-            {
-                _popupViewModel?.RefreshSystemState();
-            }
-        });
     }
 
     public void OpenFansGpu() =>
@@ -233,6 +223,63 @@ public sealed class WindowCoordinator : IDisposable
 
         _popupWindow = new PopupWindow(_popupViewModel);
         return _popupWindow;
+    }
+
+    /// <summary>
+    /// Called before the app exits. If any editor holds unsaved edits, asks once whether to save them,
+    /// exit without saving, or stay. Returns true when exiting may proceed.
+    /// </summary>
+    public async Task<bool> ConfirmExitAsync()
+    {
+        List<(Window Window, EditorViewModelBase Editor)> dirty = new[] { (Window?)_fansGpuWindow, _rgbStudioWindow, _scenariosWindow }
+            .Where(w => w is not null)
+            .Select(w => (Window: w!, Editor: w!.DataContext as EditorViewModelBase))
+            .Where(t => t.Editor is { HasUnsavedChanges: true })
+            .Select(t => (t.Window, t.Editor!))
+            .ToList();
+
+        if (dirty.Count == 0)
+        {
+            WindowChromeHelper.IsAppExiting = true;
+            return true;
+        }
+
+        Window owner = dirty[0].Window;
+        if (owner.WindowState == WindowState.Minimized)
+        {
+            owner.WindowState = WindowState.Normal;
+        }
+
+        owner.Activate();
+        string names = string.Join(", ", dirty.Select(d => d.Window.Title.Split(" · ")[0]));
+        ConfirmDialogResult choice = ConfirmDialog.Show(
+            owner,
+            "Save changes before exiting?",
+            $"These windows have edits that haven't been applied yet: {names}.",
+            primaryLabel: "Save & Exit",
+            cancelLabel: "Don't Exit",
+            secondaryLabel: "Exit Without Saving");
+
+        switch (choice)
+        {
+            case ConfirmDialogResult.Primary:
+                foreach ((Window _, EditorViewModelBase editor) in dirty)
+                {
+                    if (!await editor.SaveAllAsync())
+                    {
+                        // Leave the app running so the user can see the error and decide.
+                        return false;
+                    }
+                }
+
+                WindowChromeHelper.IsAppExiting = true;
+                return true;
+            case ConfirmDialogResult.Secondary:
+                WindowChromeHelper.IsAppExiting = true;
+                return true;
+            default:
+                return false;
+        }
     }
 
     private void OpenOrActivate<TWindow>(Func<TWindow?> getter, Action<TWindow?> setter, Func<TWindow> factory)

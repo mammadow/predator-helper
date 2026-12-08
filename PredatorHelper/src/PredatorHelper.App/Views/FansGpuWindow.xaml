@@ -90,7 +90,7 @@
                                     <TextBlock DockPanel.Dock="Right" Text="{Binding ManualCpuPercent, StringFormat={}{0}%}" Style="{StaticResource ValueText}" />
                                     <TextBlock Text="CPU fan speed" Style="{StaticResource LabelText}" Margin="0" />
                                 </DockPanel>
-                                <Slider Minimum="0" Maximum="100" Value="{Binding ManualCpuPercent}" SmallChange="5" LargeChange="10"
+                                <Slider Minimum="20" Maximum="100" Value="{Binding ManualCpuPercent}" SmallChange="5" LargeChange="10"
                                         TickFrequency="5" IsSnapToTickEnabled="True" infra:SliderBehaviors.EnableMouseWheel="True" />
                             </StackPanel>
                             <StackPanel Grid.Column="2">
@@ -98,7 +98,7 @@
                                     <TextBlock DockPanel.Dock="Right" Text="{Binding ManualGpuPercent, StringFormat={}{0}%}" Style="{StaticResource ValueText}" />
                                     <TextBlock Text="GPU fan speed" Style="{StaticResource LabelText}" Margin="0" />
                                 </DockPanel>
-                                <Slider Minimum="0" Maximum="100" Value="{Binding ManualGpuPercent}" SmallChange="5" LargeChange="10"
+                                <Slider Minimum="20" Maximum="100" Value="{Binding ManualGpuPercent}" SmallChange="5" LargeChange="10"
                                         TickFrequency="5" IsSnapToTickEnabled="True" infra:SliderBehaviors.EnableMouseWheel="True" />
                             </StackPanel>
                         </Grid>

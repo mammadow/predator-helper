@@ -33,6 +33,14 @@ public sealed class FanCurveEngine : IFanCurveEngine
     private readonly TimeSpan _pollInterval;
     private readonly object _sync = new();
 
+    /// <summary>Lowest fixed fan speed the app will apply; below this the fans can stall under load.</summary>
+    public const int MinFixedFanPercent = 20;
+
+    /// <summary>Overheat limits used while fixed (manual) speeds are active; same as the default curve.</summary>
+    public const int ManualEmergencyCpuTempC = 95;
+    public const int ManualEmergencyGpuTempC = 86;
+    public const int ManualEmergencyRecoveryC = 5;
+
     private FanControlState _currentState = new(FanMode.Auto, null, null, EmergencyOverrideActive: false);
     private FanMode _desiredMode = FanMode.Auto;
     private FanCurveConfig? _activeCurve;
@@ -154,9 +162,14 @@ public sealed class FanCurveEngine : IFanCurveEngine
 
     private HardwareResult TickOnceCore()
     {
-        if (_suspended || _desiredMode != FanMode.Custom || _activeCurve is null)
+        if (_suspended || _desiredMode != FanMode.Custom)
         {
             return HardwareResult.Ok();
+        }
+
+        if (_activeCurve is null)
+        {
+            return TickManualCore();
         }
 
         FanCurveConfig curve = _activeCurve;
@@ -257,6 +270,80 @@ public sealed class FanCurveEngine : IFanCurveEngine
 
         UpdateCurrentState(FanMode.Custom, _lastCpuPercent, _lastGpuPercent, emergencyOverrideActive: false);
         return gpuRes;
+    }
+
+    /// <summary>
+    /// Fixed (manual) speeds get the same overheat protection as curves: at the default emergency
+    /// temperatures both fans go to Max, and the fixed speeds come back once temperatures drop.
+    /// </summary>
+    private HardwareResult TickManualCore()
+    {
+        if (_manualCpuPercent is not int manualCpu || _manualGpuPercent is not int manualGpu)
+        {
+            return HardwareResult.Ok();
+        }
+
+        HardwareResult<ThermalSnapshot> snapshotRes = _wmi.ReadThermalSnapshot();
+        if (!snapshotRes.IsOk)
+        {
+            return HardwareResult.Fail(snapshotRes.Status, snapshotRes.Message, snapshotRes.FirmwareCode);
+        }
+
+        ThermalSnapshot snapshot = snapshotRes.Value;
+        bool cpuAtEmergency = snapshot.CpuTempC is int ct && ct >= ManualEmergencyCpuTempC;
+        bool gpuAtEmergency = snapshot.GpuTempC is int gt && gt >= ManualEmergencyGpuTempC;
+
+        if (!_emergencyOverrideActive)
+        {
+            if (!cpuAtEmergency && !gpuAtEmergency)
+            {
+                return HardwareResult.Ok();
+            }
+
+            HardwareResult maxRes = _wmi.SetFanBehavior(FanChannel.Both, FanMode.Max, FanMode.Max);
+            if (!maxRes.IsOk)
+            {
+                return maxRes;
+            }
+
+            _emergencyOverrideActive = true;
+            _cpuEmergencyLatched = cpuAtEmergency;
+            _gpuEmergencyLatched = gpuAtEmergency;
+            UpdateCurrentState(FanMode.Max, null, null, emergencyOverrideActive: true);
+            return HardwareResult.Ok();
+        }
+
+        if (cpuAtEmergency)
+        {
+            _cpuEmergencyLatched = true;
+        }
+        else if (snapshot.CpuTempC is int cpuNow && cpuNow < ManualEmergencyCpuTempC - ManualEmergencyRecoveryC)
+        {
+            _cpuEmergencyLatched = false;
+        }
+
+        if (gpuAtEmergency)
+        {
+            _gpuEmergencyLatched = true;
+        }
+        else if (snapshot.GpuTempC is int gpuNow && gpuNow < ManualEmergencyGpuTempC - ManualEmergencyRecoveryC)
+        {
+            _gpuEmergencyLatched = false;
+        }
+
+        if (_cpuEmergencyLatched || _gpuEmergencyLatched)
+        {
+            return HardwareResult.Ok();
+        }
+
+        // Cooled down: go back to the user's fixed speeds.
+        HardwareResult restoreRes = SetManualCore(manualCpu, manualGpu);
+        if (restoreRes.IsOk)
+        {
+            _emergencyOverrideActive = false;
+        }
+
+        return restoreRes;
     }
 
     public HardwareResult OnSystemSuspending()

@@ -24,6 +24,12 @@ public static class WindowChromeHelper
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaUseImmersiveDarkModeBefore20H1 = 19;
 
+    /// <summary>
+    /// Set once the app is shutting down (after the exit prompt, on logoff, or after a crash). Closing
+    /// windows then skip the per-window save prompt, which can't stop the shutdown anyway.
+    /// </summary>
+    public static bool IsAppExiting { get; set; }
+
     public static void AttachSecondaryWindow(Window window, object viewModel)
     {
         ArgumentNullException.ThrowIfNull(window);
@@ -61,7 +67,7 @@ public static class WindowChromeHelper
 
         window.Closing += async (_, e) =>
         {
-            if (closeConfirmed || viewModel is not EditorViewModelBase { HasUnsavedChanges: true } editor)
+            if (closeConfirmed || IsAppExiting || viewModel is not EditorViewModelBase { HasUnsavedChanges: true } editor)
             {
                 return;
             }

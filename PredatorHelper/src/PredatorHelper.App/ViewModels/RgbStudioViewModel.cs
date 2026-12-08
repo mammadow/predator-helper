@@ -116,6 +116,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
     private KeyboardZones _previewZones;
     private bool _isEcAvailable;
     private string _editingScenarioName = string.Empty;
+    private string _editingScenarioId = string.Empty;
 
     public RgbStudioViewModel(AppRuntimeHost host, Action<Action>? marshalToUi = null)
         : base(Tracked)
@@ -179,6 +180,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
 
         _host.RgbAnimationEngine.FrameRendered += OnEngineFrameRendered;
         _host.RgbAnimationEngine.StateChanged += OnEngineStateChanged;
+        _host.ScenarioEngine.StateChanged += OnScenarioStateChanged;
         _host.ConfigChanged += OnHostConfigChanged;
 
         // Open the Mode LED editor on the mode the laptop is in right now; that's the color the user can see.
@@ -492,7 +494,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
 
         HardwareResult res = await _host.UpdateAndApplyConfigAsync(cfg =>
         {
-            ScenarioProfile active = ResolveActiveScenario(cfg);
+            ScenarioProfile active = ResolveEditingScenario(cfg);
             var staticZones = new KeyboardZones(
                 ParseOrDefault(z1, active.Lighting.StaticZones.Zone1),
                 ParseOrDefault(z2, active.Lighting.StaticZones.Zone2),
@@ -562,6 +564,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         _disposed = true;
         _host.RgbAnimationEngine.FrameRendered -= OnEngineFrameRendered;
         _host.RgbAnimationEngine.StateChanged -= OnEngineStateChanged;
+        _host.ScenarioEngine.StateChanged -= OnScenarioStateChanged;
         _host.ConfigChanged -= OnHostConfigChanged;
     }
 
@@ -624,7 +627,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
 
     private void OnEngineFrameRendered(KeyboardZones zones) => _marshalToUi(() =>
     {
-        if (!_disposed)
+        if (!_disposed && !IsPreviewingEdits)
         {
             PreviewZones = zones;
         }
@@ -635,11 +638,71 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         if (!_disposed)
         {
             IsEcAvailable = _host.EcClient.IsAvailable;
-            PreviewZones = state.CurrentZones;
+            if (!IsPreviewingEdits)
+            {
+                PreviewZones = state.CurrentZones;
+            }
         }
     });
 
+    /// <summary>
+    /// True while the preview shows unsaved hardware-layer edits instead of what the keyboard is showing.
+    /// Software effects always preview live from the engine.
+    /// </summary>
+    public bool IsPreviewingEdits => HasUnsavedChanges && SelectedLayer != KeyboardLightingLayer.SoftwareEffect;
+
+    private static readonly HashSet<string> EditPreviewSources =
+    [
+        nameof(SelectedLayer),
+        nameof(StaticZone1Hex),
+        nameof(StaticZone2Hex),
+        nameof(StaticZone3Hex),
+        nameof(StaticZone4Hex),
+        nameof(StaticBrightness),
+        nameof(PulsarColorHex),
+        nameof(PulsarBrightness),
+        nameof(HasUnsavedChanges),
+    ];
+
+    protected override void OnPropertyChanged([System.Runtime.CompilerServices.CallerMemberName] string? propertyName = null)
+    {
+        base.OnPropertyChanged(propertyName);
+        if (propertyName is not null && !IsLoading && EditPreviewSources.Contains(propertyName))
+        {
+            if (propertyName is nameof(HasUnsavedChanges) or nameof(SelectedLayer))
+            {
+                base.OnPropertyChanged(nameof(IsPreviewingEdits));
+            }
+
+            UpdateEditPreview();
+        }
+    }
+
+    /// <summary>Shows the colors being edited so changes are visible before Save &amp; Apply.</summary>
+    private void UpdateEditPreview()
+    {
+        if (!IsPreviewingEdits)
+        {
+            return;
+        }
+
+        PreviewZones = SelectedLayer switch
+        {
+            KeyboardLightingLayer.HardwareStatic => new KeyboardZones(
+                ParseOrDefault(StaticZone1Hex, _previewZones.Zone1),
+                ParseOrDefault(StaticZone2Hex, _previewZones.Zone2),
+                ParseOrDefault(StaticZone3Hex, _previewZones.Zone3),
+                ParseOrDefault(StaticZone4Hex, _previewZones.Zone4),
+                StaticBrightness),
+            KeyboardLightingLayer.HardwarePulsar when ParseOrDefault(PulsarColorHex, _previewZones.Zone1) is RgbColor c =>
+                new KeyboardZones(c, c, c, c, PulsarBrightness),
+            _ => _previewZones,
+        };
+    }
+
     private void OnHostConfigChanged(AppConfig _) => _marshalToUi(OnExternalConfigChanged);
+
+    private void OnScenarioStateChanged(ActiveRuntimeState _) => _marshalToUi(OnActiveScenarioMaybeChanged);
 
     protected override void ReloadFromRuntime()
     {
@@ -654,6 +717,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
             ScenarioProfile active = ResolveActiveScenario(cfg);
             KeyboardLightingConfig l = active.Lighting;
             EditingScenarioName = active.Name;
+            _editingScenarioId = active.Id;
 
             IsEcAvailable = _host.EcClient.IsAvailable;
             SelectedLayer = l.ActiveLayer;
@@ -730,6 +794,24 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         return cfg.Scenarios.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase))
             ?? cfg.Scenarios.FirstOrDefault(s => string.Equals(s.Id, cfg.ActiveBaseScenarioId, StringComparison.OrdinalIgnoreCase))
             ?? cfg.Scenarios[0];
+    }
+
+    /// <summary>
+    /// The scenario shown in the editor. Saves go to it even if a game switches the active scenario
+    /// while edits are pending; only if it was deleted meanwhile do they fall back to the active one.
+    /// </summary>
+    private ScenarioProfile ResolveEditingScenario(AppConfig cfg) =>
+        cfg.Scenarios.FirstOrDefault(s => string.Equals(s.Id, _editingScenarioId, StringComparison.OrdinalIgnoreCase))
+            ?? ResolveActiveScenario(cfg);
+
+    private void OnActiveScenarioMaybeChanged()
+    {
+        // Follow the active scenario while there is nothing to lose; keep pending edits on their scenario.
+        if (!_disposed && !HasUnsavedChanges &&
+            !string.Equals(_host.ScenarioEngine.State.ActiveScenarioId, _editingScenarioId, StringComparison.OrdinalIgnoreCase))
+        {
+            ReloadFromRuntime();
+        }
     }
 
     private static string ToHex(RgbColor c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";

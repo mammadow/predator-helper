@@ -310,6 +310,26 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
                 ? current.ActiveBaseScenarioId
                 : scenarios[0].Id;
 
+            // Only merge the fields this editor owns into the latest records, so fan, lighting and OC
+            // changes made in other windows (or the popup) while this editor was dirty survive the save.
+            List<ScenarioProfile> merged = scenarios
+                .Select(edited =>
+                {
+                    ScenarioProfile? latest = current.Scenarios.FirstOrDefault(s => string.Equals(s.Id, edited.Id, StringComparison.OrdinalIgnoreCase));
+                    return latest is null
+                        ? edited
+                        : latest with
+                        {
+                            Name = edited.Name,
+                            AcMode = edited.AcMode,
+                            DcMode = edited.DcMode,
+                            RefreshRateOverrideHz = edited.RefreshRateOverrideHz,
+                            LockWindowsKey = edited.LockWindowsKey,
+                            LinkedExecutables = [.. edited.LinkedExecutables],
+                        };
+                })
+                .ToList();
+
             return current with
             {
                 ActiveBaseScenarioId = activeBaseId,
@@ -322,7 +342,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
                     KeyboardTimeout30s = kbTimeout,
                     LcdOverdrive = overdrive,
                 },
-                Scenarios = scenarios,
+                Scenarios = merged,
             };
         }, ct);
 
@@ -380,7 +400,23 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
             }
         }
 
-        _marshalToUi(() => SetStatus(res, $"\"{target.Name}\" is now the active scenario."));
+        ActiveRuntimeState state = _host.ScenarioEngine.State;
+        bool overriddenByApp = res.IsOk && state.IsAutoMatchedScenario &&
+            !string.Equals(state.ActiveScenarioId, target.Id, StringComparison.OrdinalIgnoreCase);
+        _marshalToUi(() =>
+        {
+            if (overriddenByApp)
+            {
+                // A running linked app keeps its own scenario active; the new base applies once it closes.
+                string appScenario = Scenarios.FirstOrDefault(s => string.Equals(s.Id, state.ActiveScenarioId, StringComparison.OrdinalIgnoreCase))?.Name
+                    ?? state.ActiveScenarioId;
+                SetStatus($"\"{target.Name}\" is now the default. \"{appScenario}\" stays active while its linked app is running.", StatusKind.Warning);
+            }
+            else
+            {
+                SetStatus(res, $"\"{target.Name}\" is now the active scenario.");
+            }
+        });
         return res;
     }
 
