@@ -1008,7 +1008,7 @@ public sealed class ScenarioEngine : IDisposable
         {
             FanMode.Auto => _fanCurveEngine.SetAuto(),
             FanMode.Max => _fanCurveEngine.SetMax(),
-            FanMode.Custom when scenario.CustomFanCurve is not null =>
+            FanMode.Custom when !scenario.UseFixedFanSpeed && scenario.CustomFanCurve is not null =>
                 _fanCurveEngine.SetCustomCurve(scenario.CustomFanCurve),
             FanMode.Custom =>
                 _fanCurveEngine.SetManual(scenario.ManualCpuFanPercent, scenario.ManualGpuFanPercent),

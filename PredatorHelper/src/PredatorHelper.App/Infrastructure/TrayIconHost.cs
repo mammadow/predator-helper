@@ -2,6 +2,8 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Shapes;
 using PredatorHelper.Core.Hardware;
 
 namespace PredatorHelper.App.Infrastructure;
@@ -21,30 +23,51 @@ public sealed class TrayIconHost : IDisposable
     private const uint NifIcon = 0x00000002;
     private const uint NifTip = 0x00000004;
 
+    private const int WsPopup = unchecked((int)0x80000000);
+    private const int WsExToolWindow = 0x00000080;
+    private const int SmCxSmIcon = 49;
+    private const uint MsgFltAllow = 1;
+
     private readonly HwndSource _hwndSource;
     private readonly uint _iconId = 1;
+    private readonly string _appTitle;
+    private readonly int _taskbarCreatedMessage;
+    private readonly Dictionary<ThermalMode, nint> _iconCache = [];
+    private readonly Dictionary<ThermalMode, MenuItem> _modeMenuItems = [];
 
     private nint _currentIconHandle;
-    private string _tooltip = "PredatorHelper";
+    private string _tooltip;
     private ThermalMode _currentMode = ThermalMode.Balanced;
     private ContextMenu? _contextMenu;
     private bool _iconAdded;
     private int _disposed;
 
-    public TrayIconHost()
+    public TrayIconHost(string appTitle = "PredatorHelper")
     {
+        _appTitle = string.IsNullOrWhiteSpace(appTitle) ? "PredatorHelper" : appTitle;
+        _tooltip = _appTitle;
+
+        // A hidden top-level tool window (instead of HWND_MESSAGE) so we receive the broadcast
+        // "TaskbarCreated" message and can re-add the icon after Explorer restarts.
         var parameters = new HwndSourceParameters("PredatorHelper_TraySink")
         {
             Width = 0,
             Height = 0,
-            WindowStyle = 0,
-            ParentWindow = new nint(-3), // HWND_MESSAGE
+            WindowStyle = WsPopup,
+            ExtendedWindowStyle = WsExToolWindow,
         };
 
         _hwndSource = new HwndSource(parameters);
         _hwndSource.AddHook(WndProc);
 
-        _currentIconHandle = CreateModeIconHandle(_currentMode);
+        _taskbarCreatedMessage = Win32TrayNative.RegisterWindowMessageW("TaskbarCreated");
+        if (_taskbarCreatedMessage != 0)
+        {
+            // The app runs elevated; let the (non-elevated) shell's broadcast through UIPI.
+            _ = Win32TrayNative.ChangeWindowMessageFilterEx(_hwndSource.Handle, (uint)_taskbarCreatedMessage, MsgFltAllow, 0);
+        }
+
+        _currentIconHandle = GetOrCreateModeIcon(_currentMode);
         UpdateNotifyIcon(NimAdd);
         _iconAdded = true;
     }
@@ -58,6 +81,8 @@ public sealed class TrayIconHost : IDisposable
     public event Action? AcerServicesWindowRequested;
     public event Action? ExitRequested;
 
+    public ThermalMode CurrentMode => _currentMode;
+
     public void SetModeState(ThermalMode mode, string tooltipText)
     {
         if (Volatile.Read(ref _disposed) != 0)
@@ -65,20 +90,24 @@ public sealed class TrayIconHost : IDisposable
             return;
         }
 
-        _currentMode = mode;
-        _tooltip = TruncateTooltip(tooltipText);
+        string nextTooltip = TruncateTooltip(tooltipText);
+        bool modeChanged = mode != _currentMode || _currentIconHandle == 0;
+        bool tooltipChanged = !string.Equals(nextTooltip, _tooltip, StringComparison.Ordinal);
+        if (!modeChanged && !tooltipChanged && _iconAdded)
+        {
+            return;
+        }
 
-        nint nextIcon = CreateModeIconHandle(mode);
-        nint prevIcon = _currentIconHandle;
-        _currentIconHandle = nextIcon;
+        _currentMode = mode;
+        _tooltip = nextTooltip;
+        if (modeChanged)
+        {
+            _currentIconHandle = GetOrCreateModeIcon(mode);
+            UpdateModeChecks();
+        }
 
         UpdateNotifyIcon(_iconAdded ? NimModify : NimAdd);
         _iconAdded = true;
-
-        if (prevIcon != 0)
-        {
-            _ = Win32TrayNative.DestroyIcon(prevIcon);
-        }
     }
 
     public void EnsureContextMenu(ContextMenu menu)
@@ -89,24 +118,35 @@ public sealed class TrayIconHost : IDisposable
     public ContextMenu BuildDefaultContextMenu()
     {
         var menu = new ContextMenu();
-        menu.Items.Add(CreateMenuItem("Open PredatorHelper", () => LeftClickRequested?.Invoke()));
+        menu.Items.Add(CreateMenuItem($"Open {_appTitle}", () => LeftClickRequested?.Invoke(), isDefault: true));
         menu.Items.Add(new Separator());
 
-        var modeItem = new MenuItem { Header = "Performance Mode" };
+        _modeMenuItems.Clear();
         foreach (ThermalMode mode in Enum.GetValues<ThermalMode>())
         {
             ThermalMode captured = mode;
-            modeItem.Items.Add(CreateMenuItem(mode.ToString(), () => QuickModeRequested?.Invoke(captured)));
+            MenuItem item = CreateMenuItem(ModeVisuals.GetDisplayName(mode), () => QuickModeRequested?.Invoke(captured));
+            item.Icon = new Ellipse
+            {
+                Width = 10,
+                Height = 10,
+                Fill = ModeVisuals.GetBrush(mode),
+            };
+            item.InputGestureText = ModeVisuals.GetShortcutDigit(mode).ToString();
+            _modeMenuItems[mode] = item;
+            menu.Items.Add(item);
         }
 
-        menu.Items.Add(modeItem);
-        menu.Items.Add(CreateMenuItem("Fans & GPU OC...", () => FansWindowRequested?.Invoke()));
-        menu.Items.Add(CreateMenuItem("RGB Studio...", () => RgbWindowRequested?.Invoke()));
-        menu.Items.Add(CreateMenuItem("Scenarios & Hotkeys...", () => ScenariosWindowRequested?.Invoke()));
-        menu.Items.Add(CreateMenuItem("Monitoring & Health...", () => MonitoringWindowRequested?.Invoke()));
-        menu.Items.Add(CreateMenuItem("Acer Services & Bloatware...", () => AcerServicesWindowRequested?.Invoke()));
+        UpdateModeChecks();
+
         menu.Items.Add(new Separator());
-        menu.Items.Add(CreateMenuItem("Exit PredatorHelper", () => ExitRequested?.Invoke()));
+        menu.Items.Add(CreateMenuItem("Fans & GPU Overclock…", () => FansWindowRequested?.Invoke()));
+        menu.Items.Add(CreateMenuItem("RGB Studio…", () => RgbWindowRequested?.Invoke()));
+        menu.Items.Add(CreateMenuItem("Scenarios & Hotkeys…", () => ScenariosWindowRequested?.Invoke()));
+        menu.Items.Add(CreateMenuItem("Monitoring & Health…", () => MonitoringWindowRequested?.Invoke()));
+        menu.Items.Add(CreateMenuItem("Acer Services & Driver…", () => AcerServicesWindowRequested?.Invoke()));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(CreateMenuItem($"Exit {_appTitle}", () => ExitRequested?.Invoke()));
 
         _contextMenu = menu;
         return menu;
@@ -131,11 +171,16 @@ public sealed class TrayIconHost : IDisposable
             _ = Win32TrayNative.Shell_NotifyIconW(NimDelete, ref data);
         }
 
-        if (_currentIconHandle != 0)
+        foreach (nint icon in _iconCache.Values)
         {
-            _ = Win32TrayNative.DestroyIcon(_currentIconHandle);
-            _currentIconHandle = 0;
+            if (icon != 0)
+            {
+                _ = Win32TrayNative.DestroyIcon(icon);
+            }
         }
+
+        _iconCache.Clear();
+        _currentIconHandle = 0;
 
         try
         {
@@ -155,16 +200,42 @@ public sealed class TrayIconHost : IDisposable
         }
     }
 
-    private static MenuItem CreateMenuItem(string header, Action clickHandler)
+    private static MenuItem CreateMenuItem(string header, Action clickHandler, bool isDefault = false)
     {
         var item = new MenuItem { Header = header };
+        if (isDefault)
+        {
+            item.FontWeight = FontWeights.SemiBold;
+        }
+
         item.Click += (_, _) => clickHandler();
         return item;
     }
 
+    private void UpdateModeChecks()
+    {
+        foreach ((ThermalMode mode, MenuItem item) in _modeMenuItems)
+        {
+            item.IsChecked = mode == _currentMode;
+        }
+    }
+
     private nint WndProc(nint hwnd, int msg, nint wParam, nint lParam, ref bool handled)
     {
-        if (msg == CallbackMessageId && Volatile.Read(ref _disposed) == 0)
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return 0;
+        }
+
+        if (_taskbarCreatedMessage != 0 && msg == _taskbarCreatedMessage)
+        {
+            // Explorer restarted: the old icon is gone, add it again.
+            UpdateNotifyIcon(NimAdd);
+            _iconAdded = true;
+            return 0;
+        }
+
+        if (msg == CallbackMessageId)
         {
             int mouseMsg = (int)(lParam.ToInt64() & 0xFFFF);
             if (mouseMsg == WmLButtonUp)
@@ -199,30 +270,113 @@ public sealed class TrayIconHost : IDisposable
         _ = Win32TrayNative.Shell_NotifyIconW(message, ref data);
     }
 
-    private static string TruncateTooltip(string? text)
+    private string TruncateTooltip(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
-            return "PredatorHelper";
+            return _appTitle;
         }
 
         return text.Length <= 120 ? text : text[..120];
     }
 
-    private static unsafe nint CreateModeIconHandle(ThermalMode mode)
+    private nint GetOrCreateModeIcon(ThermalMode mode)
     {
-        const int size = 16;
-        uint bgraColor = mode switch
+        if (_iconCache.TryGetValue(mode, out nint cached) && cached != 0)
         {
-            ThermalMode.Eco => 0xFF22C55Eu,
-            ThermalMode.Quiet => 0xFF14B8A6u,
-            ThermalMode.Balanced => 0xFF00AEC7u,
-            ThermalMode.Performance => 0xFFF59E0Bu,
-            ThermalMode.Turbo => 0xFFEF4444u,
-            _ => 0xFF00AEC7u,
-        };
-        const uint centerWhite = 0xFFF8FAFCu;
+            return cached;
+        }
 
+        nint created = CreateModeIconHandle(mode, ResolveTrayIconSize());
+        if (created != 0)
+        {
+            _iconCache[mode] = created;
+        }
+
+        return created;
+    }
+
+    private static int ResolveTrayIconSize()
+    {
+        try
+        {
+            uint dpi = Win32TrayNative.GetDpiForSystem();
+            int size = Win32TrayNative.GetSystemMetricsForDpi(SmCxSmIcon, dpi);
+            if (size >= 16 && size <= 64)
+            {
+                return size;
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Pre-1607 Windows: fall back to the system metric below.
+        }
+
+        int fallback = Win32TrayNative.GetSystemMetrics(SmCxSmIcon);
+        return fallback is >= 16 and <= 64 ? fallback : 16;
+    }
+
+    /// <summary>
+    /// Draws an anti-aliased mode-colored disc with a white center diamond at the exact tray size,
+    /// so the icon stays crisp at 125/150/200% scaling instead of being upscaled from 16 px.
+    /// </summary>
+    internal static uint[] RenderModeIconPixels(ThermalMode mode, int size)
+    {
+        uint modeArgb = ModeVisuals.GetArgb(mode);
+        byte mr = (byte)(modeArgb >> 16);
+        byte mg = (byte)(modeArgb >> 8);
+        byte mb = (byte)modeArgb;
+
+        var pixels = new uint[size * size];
+        double center = size / 2.0;
+        double radius = (size / 2.0) - 0.5;
+        double diamond = size * 0.22;
+        const int samples = 4;
+
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                int discHits = 0;
+                int diamondHits = 0;
+                for (int sy = 0; sy < samples; sy++)
+                {
+                    for (int sx = 0; sx < samples; sx++)
+                    {
+                        double px = x + ((sx + 0.5) / samples) - center;
+                        double py = y + ((sy + 0.5) / samples) - center;
+                        if ((px * px) + (py * py) <= radius * radius)
+                        {
+                            discHits++;
+                            if (Math.Abs(px) + Math.Abs(py) <= diamond)
+                            {
+                                diamondHits++;
+                            }
+                        }
+                    }
+                }
+
+                const int total = samples * samples;
+                if (discHits == 0)
+                {
+                    pixels[(y * size) + x] = 0;
+                    continue;
+                }
+
+                double whiteShare = diamondHits / (double)discHits;
+                byte r = (byte)Math.Round((mr * (1 - whiteShare)) + (0xF8 * whiteShare));
+                byte g = (byte)Math.Round((mg * (1 - whiteShare)) + (0xFA * whiteShare));
+                byte b = (byte)Math.Round((mb * (1 - whiteShare)) + (0xFC * whiteShare));
+                byte a = (byte)Math.Round(255.0 * discHits / total);
+                pixels[(y * size) + x] = ((uint)a << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
+            }
+        }
+
+        return pixels;
+    }
+
+    private static unsafe nint CreateModeIconHandle(ThermalMode mode, int size)
+    {
         var bmi = new BITMAPINFOHEADER
         {
             biSize = (uint)Marshal.SizeOf<BITMAPINFOHEADER>(),
@@ -248,29 +402,11 @@ public sealed class TrayIconHost : IDisposable
 
         try
         {
+            uint[] rendered = RenderModeIconPixels(mode, size);
             uint* pixels = (uint*)bitsPtr;
-            for (int y = 0; y < size; y++)
+            for (int i = 0; i < rendered.Length; i++)
             {
-                for (int x = 0; x < size; x++)
-                {
-                    int dx = Math.Abs(x - 7) + (x > 7 ? 0 : 1);
-                    int dy = Math.Abs(y - 7) + (y > 7 ? 0 : 1);
-                    int manhattan = Math.Abs((x * 2) - 15) + Math.Abs((y * 2) - 15);
-                    if (manhattan <= 4)
-                    {
-                        pixels[(y * size) + x] = centerWhite;
-                    }
-                    else if (x >= 2 && x <= 13 && y >= 2 && y <= 13 && manhattan <= 18)
-                    {
-                        pixels[(y * size) + x] = bgraColor;
-                    }
-                    else
-                    {
-                        pixels[(y * size) + x] = 0x00000000u;
-                    }
-
-                    _ = dx + dy;
-                }
+                pixels[i] = rendered[i];
             }
 
             var iconInfo = new ICONINFO
@@ -365,5 +501,20 @@ public sealed class TrayIconHost : IDisposable
 
         [DllImport("user32.dll")]
         internal static extern bool SetForegroundWindow(nint hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        internal static extern int RegisterWindowMessageW(string lpString);
+
+        [DllImport("user32.dll")]
+        internal static extern bool ChangeWindowMessageFilterEx(nint hwnd, uint message, uint action, nint pChangeFilterStruct);
+
+        [DllImport("user32.dll")]
+        internal static extern int GetSystemMetrics(int nIndex);
+
+        [DllImport("user32.dll")]
+        internal static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
+
+        [DllImport("user32.dll")]
+        internal static extern uint GetDpiForSystem();
     }
 }

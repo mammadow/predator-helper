@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using PredatorHelper.App.ViewModels;
 
@@ -21,10 +22,8 @@ public partial class PopupWindow : Window
 
     public void ShowAnchored()
     {
-        if (DataContext is MainPopupViewModel vm)
-        {
-            vm.RefreshServiceConflictBanner();
-        }
+        // Keep the whole panel on screen on small/scaled displays; the body scrolls instead.
+        MaxHeight = Math.Max(360, SystemParameters.WorkArea.Height - 16);
 
         if (!IsVisible)
         {
@@ -52,8 +51,10 @@ public partial class PopupWindow : Window
         Rect workArea = SystemParameters.WorkArea;
         double w = ActualWidth > 0 ? ActualWidth : Width;
         double h = ActualHeight > 0 ? ActualHeight : Math.Min(640, workArea.Height - 24);
-        Left = Math.Max(workArea.Left + 8, workArea.Right - w - 12);
-        Top = Math.Max(workArea.Top + 8, workArea.Bottom - h - 12);
+
+        // The window has a 10px transparent margin for the drop shadow, so hug the corner a bit tighter.
+        Left = Math.Max(workArea.Left, workArea.Right - w - 2);
+        Top = Math.Max(workArea.Top, workArea.Bottom - h - 2);
     }
 
     private void OnWindowKeyDown(object sender, KeyEventArgs e)
@@ -62,8 +63,33 @@ public partial class PopupWindow : Window
         {
             Hide();
             e.Handled = true;
+            return;
+        }
+
+        // 1..5 switch Eco..Turbo, unless the user is typing into or navigating a drop-down.
+        if (Keyboard.Modifiers != ModifierKeys.None ||
+            e.OriginalSource is TextBox ||
+            e.OriginalSource is ComboBox { IsDropDownOpen: true } ||
+            e.OriginalSource is ComboBoxItem ||
+            DataContext is not MainPopupViewModel vm)
+        {
+            return;
+        }
+
+        int digit = e.Key switch
+        {
+            >= Key.D1 and <= Key.D5 => e.Key - Key.D0,
+            >= Key.NumPad1 and <= Key.NumPad5 => e.Key - Key.NumPad0,
+            _ => 0,
+        };
+
+        if (digit > 0 && vm.TrySelectModeByShortcut(digit))
+        {
+            e.Handled = true;
         }
     }
+
+    private void OnCloseClick(object sender, RoutedEventArgs e) => Hide();
 
     private void OnWindowDeactivated(object? sender, EventArgs e)
     {
@@ -71,31 +97,6 @@ public partial class PopupWindow : Window
         if (!AllowClose && IsVisible)
         {
             Hide();
-        }
-    }
-
-    private void OnBrightnessSliderCommit(object sender, MouseButtonEventArgs e)
-    {
-        if (DataContext is MainPopupViewModel vm)
-        {
-            vm.CommitLightingBrightness();
-        }
-    }
-
-    private void OnBrightnessSliderWheelCommit(object sender, MouseWheelEventArgs e)
-    {
-        if (DataContext is MainPopupViewModel vm)
-        {
-            Dispatcher.BeginInvoke(() => vm.CommitLightingBrightness());
-        }
-    }
-
-    private void OnBrightnessSliderKeyUp(object sender, KeyEventArgs e)
-    {
-        if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.PageUp or Key.PageDown or Key.Home or Key.End &&
-            DataContext is MainPopupViewModel vm)
-        {
-            vm.CommitLightingBrightness();
         }
     }
 }

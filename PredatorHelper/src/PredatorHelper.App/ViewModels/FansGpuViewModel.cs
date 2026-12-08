@@ -3,17 +3,28 @@ using PredatorHelper.App.Services;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.Gpu;
+using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.App.ViewModels;
 
-public sealed class FansGpuViewModel : ViewModelBase, IDisposable
+public sealed class FansGpuViewModel : EditorViewModelBase, IDisposable
 {
+    private static readonly string[] Tracked =
+    [
+        nameof(SelectedFanChoice),
+        nameof(ManualCpuPercent),
+        nameof(ManualGpuPercent),
+        nameof(HysteresisC),
+        nameof(OcCoreOffsetMhz),
+        nameof(OcMemoryOffsetMhz),
+    ];
+
     private readonly AppRuntimeHost _host;
     private readonly Action<Action> _marshalToUi;
-    private bool _isSyncing;
+    private readonly Dictionary<ThermalMode, GpuClockOffset> _workingOc = [];
     private bool _disposed;
 
-    private FanMode _selectedFanMode = FanMode.Auto;
+    private FanChoice _selectedFanChoice = FanChoice.Auto;
     private int _manualCpuPercent = 50;
     private int _manualGpuPercent = 50;
     private int _hysteresisC = 2;
@@ -21,27 +32,44 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
     private int _gpuEmergencyTempC = 86;
     private List<FanCurvePoint> _cpuPoints = [.. AppConfig.CreateDefaultFanCurve().CpuPoints];
     private List<FanCurvePoint> _gpuPoints = [.. AppConfig.CreateDefaultFanCurve().GpuPoints];
+    private string _editingScenarioName = string.Empty;
 
     private int? _liveCpuTempC;
     private int? _liveGpuTempC;
     private int? _liveCpuFanRpm;
     private int? _liveGpuFanRpm;
     private bool _emergencyOverrideActive;
+    private string _appliedOcText = "Stock clocks";
 
     private ThermalMode _selectedOcMode = ThermalMode.Turbo;
     private int _ocCoreOffsetMhz;
     private int _ocMemoryOffsetMhz;
     private bool _nvApiAvailable = true;
-    private string _statusMessage = string.Empty;
 
     public FansGpuViewModel(AppRuntimeHost host, Action<Action>? marshalToUi = null)
+        : base(Tracked)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _marshalToUi = UiMarshal.Resolve(marshalToUi);
 
         OcEditableModes = [ThermalMode.Balanced, ThermalMode.Performance, ThermalMode.Turbo];
 
+        // Open on the mode the laptop is running now, so edits affect what the user is looking at.
+        ThermalMode activeMode = _host.ScenarioEngine.State.ActiveMode;
+        if (OcEditableModes.Contains(activeMode))
+        {
+            _selectedOcMode = activeMode;
+        }
+
+        SaveAllCommand = new RelayCommand(() => _ = SaveAllAsync());
         SaveFansCommand = new RelayCommand(() => _ = SaveFansAsync());
+        SelectFanChoiceCommand = new RelayCommand(p =>
+        {
+            if (FanChoiceMap.TryParse(p, out FanChoice choice))
+            {
+                SelectedFanChoice = choice;
+            }
+        });
         ResetCurvesDefaultCommand = new RelayCommand(ResetCurvesToDefault);
         AddCpuPointCommand = new RelayCommand(() => AddPoint(isCpu: true));
         RemoveCpuPointCommand = new RelayCommand(() => RemoveLastInteriorPoint(isCpu: true));
@@ -54,15 +82,18 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
 
         _host.TelemetryUpdated += OnTelemetryUpdated;
         _host.ConfigChanged += OnConfigChanged;
+        _host.ScenarioEngine.StateChanged += OnScenarioStateChanged;
 
-        LoadFromConfig();
+        ReloadFromRuntime();
         SyncTelemetry(_host.CurrentTelemetry);
     }
 
     public IReadOnlyList<ThermalMode> OcEditableModes { get; }
     public event Action? CurvesChanged;
 
+    public RelayCommand SaveAllCommand { get; }
     public RelayCommand SaveFansCommand { get; }
+    public RelayCommand SelectFanChoiceCommand { get; }
     public RelayCommand ResetCurvesDefaultCommand { get; }
     public RelayCommand AddCpuPointCommand { get; }
     public RelayCommand RemoveCpuPointCommand { get; }
@@ -72,37 +103,61 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
     public RelayCommand ApplyPredatorTurboPresetCommand { get; }
     public RelayCommand ResetOcStockCommand { get; }
 
-    public FanMode SelectedFanMode
+    public string EditingScenarioName
     {
-        get => _selectedFanMode;
+        get => _editingScenarioName;
+        private set => SetProperty(ref _editingScenarioName, value);
+    }
+
+    public FanChoice SelectedFanChoice
+    {
+        get => _selectedFanChoice;
         set
         {
-            if (SetProperty(ref _selectedFanMode, value))
+            if (SetProperty(ref _selectedFanChoice, value))
             {
+                OnPropertyChanged(nameof(SelectedFanMode));
                 OnPropertyChanged(nameof(IsAutoMode));
                 OnPropertyChanged(nameof(IsMaxMode));
                 OnPropertyChanged(nameof(IsCustomMode));
+                OnPropertyChanged(nameof(IsFixedMode));
+                OnPropertyChanged(nameof(FanChoiceDescription));
             }
         }
     }
 
+    /// <summary>Firmware-level mode; setting Custom selects the curve editor.</summary>
+    public FanMode SelectedFanMode
+    {
+        get => FanChoiceMap.ToFanMode(_selectedFanChoice);
+        set => SelectedFanChoice = FanChoiceMap.FromFanMode(value);
+    }
+
     public bool IsAutoMode
     {
-        get => _selectedFanMode == FanMode.Auto;
-        set { if (value) SelectedFanMode = FanMode.Auto; }
+        get => _selectedFanChoice == FanChoice.Auto;
+        set { if (value) SelectedFanChoice = FanChoice.Auto; }
     }
 
     public bool IsMaxMode
     {
-        get => _selectedFanMode == FanMode.Max;
-        set { if (value) SelectedFanMode = FanMode.Max; }
+        get => _selectedFanChoice == FanChoice.Max;
+        set { if (value) SelectedFanChoice = FanChoice.Max; }
     }
 
     public bool IsCustomMode
     {
-        get => _selectedFanMode == FanMode.Custom;
-        set { if (value) SelectedFanMode = FanMode.Custom; }
+        get => _selectedFanChoice == FanChoice.Curve;
+        set { if (value) SelectedFanChoice = FanChoice.Curve; }
     }
+
+    public bool IsFixedMode
+    {
+        get => _selectedFanChoice == FanChoice.Fixed;
+        set { if (value) SelectedFanChoice = FanChoice.Fixed; }
+    }
+
+    public string FanChoiceDescription => FanChoiceMap.Describe(_selectedFanChoice);
 
     public int ManualCpuPercent
     {
@@ -139,31 +194,56 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
     public int? LiveGpuFanRpm { get => _liveGpuFanRpm; private set => SetProperty(ref _liveGpuFanRpm, value); }
     public bool EmergencyOverrideActive { get => _emergencyOverrideActive; private set => SetProperty(ref _emergencyOverrideActive, value); }
 
+    public string LiveCpuText => $"{FormatTemp(_liveCpuTempC)} · {FormatRpm(_liveCpuFanRpm)}";
+    public string LiveGpuText => $"{FormatTemp(_liveGpuTempC)} · {FormatRpm(_liveGpuFanRpm)}";
+
     public string SafetyBannerText =>
-        $"Safety floor active: firmware/loop forces 100% fans whenever CPU >= {CpuEmergencyTempC} °C or GPU >= {GpuEmergencyTempC} °C.";
+        $"Safety floor: fans are forced to 100% whenever the CPU reaches {CpuEmergencyTempC} °C or the GPU reaches {GpuEmergencyTempC} °C, and return to firmware Auto on sleep, exit or crash.";
 
     public ThermalMode SelectedOcMode
     {
         get => _selectedOcMode;
         set
         {
-            if (SetProperty(ref _selectedOcMode, value) && !_isSyncing)
+            if (SetProperty(ref _selectedOcMode, value))
             {
                 LoadOcForSelectedMode();
+                OnPropertyChanged(nameof(OcTargetDescription));
             }
         }
     }
 
+    public string OcTargetDescription =>
+        $"These offsets are applied automatically whenever {ModeVisuals.GetDisplayName(_selectedOcMode)} mode is active; other modes run at stock clocks unless set.";
+
     public int OcCoreOffsetMhz
     {
         get => _ocCoreOffsetMhz;
-        set => SetProperty(ref _ocCoreOffsetMhz, Math.Clamp(value, INvApiController.MinCoreOffsetMhz, INvApiController.MaxCoreOffsetMhz));
+        set
+        {
+            if (SetProperty(ref _ocCoreOffsetMhz, Math.Clamp(value, INvApiController.MinCoreOffsetMhz, INvApiController.MaxCoreOffsetMhz)) && !IsLoading)
+            {
+                StoreWorkingOc();
+            }
+        }
     }
 
     public int OcMemoryOffsetMhz
     {
         get => _ocMemoryOffsetMhz;
-        set => SetProperty(ref _ocMemoryOffsetMhz, Math.Clamp(value, INvApiController.MinMemOffsetMhz, INvApiController.MaxMemOffsetMhz));
+        set
+        {
+            if (SetProperty(ref _ocMemoryOffsetMhz, Math.Clamp(value, INvApiController.MinMemOffsetMhz, INvApiController.MaxMemOffsetMhz)) && !IsLoading)
+            {
+                StoreWorkingOc();
+            }
+        }
+    }
+
+    public string AppliedOcText
+    {
+        get => _appliedOcText;
+        private set => SetProperty(ref _appliedOcText, value);
     }
 
     public bool NvApiAvailable
@@ -172,16 +252,11 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
         private set => SetProperty(ref _nvApiAvailable, value);
     }
 
-    public string StatusMessage
-    {
-        get => _statusMessage;
-        private set => SetProperty(ref _statusMessage, value);
-    }
-
     public void MoveCpuPoint(int index, int tempC, int speedPercent)
     {
         _cpuPoints = FanCurveEditorLogic.MovePoint(_cpuPoints, index, tempC, speedPercent);
         OnPropertyChanged(nameof(CpuPoints));
+        MarkDirty();
         CurvesChanged?.Invoke();
     }
 
@@ -189,12 +264,85 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
     {
         _gpuPoints = FanCurveEditorLogic.MovePoint(_gpuPoints, index, tempC, speedPercent);
         OnPropertyChanged(nameof(GpuPoints));
+        MarkDirty();
         CurvesChanged?.Invoke();
     }
 
-    public async Task<HardwareResult> SaveFansAsync(CancellationToken ct = default)
+    public override async Task<bool> SaveAllAsync() => (await SaveCoreAsync(statusOverride: null)).IsOk;
+
+    public Task<HardwareResult> SaveFansAsync(CancellationToken ct = default) =>
+        SaveCoreAsync($"Fan settings saved ({_selectedFanChoice}).", ct);
+
+    public Task<HardwareResult> SaveGpuOcAsync(CancellationToken ct = default)
     {
-        FanMode mode = _selectedFanMode;
+        GpuClockOffset offset = new(OcCoreOffsetMhz, OcMemoryOffsetMhz);
+        return SaveCoreAsync(
+            $"GPU overclock saved for {ModeVisuals.GetDisplayName(_selectedOcMode)}: {offset.CoreMhz:+#;-#;0} / {offset.MemoryMhz:+#;-#;0} MHz.",
+            ct);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _host.TelemetryUpdated -= OnTelemetryUpdated;
+        _host.ConfigChanged -= OnConfigChanged;
+        _host.ScenarioEngine.StateChanged -= OnScenarioStateChanged;
+    }
+
+    protected override void ReloadFromRuntime()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        using (BeginLoad())
+        {
+            AppConfig cfg = _host.CurrentConfig;
+            ScenarioProfile active = ResolveActiveScenario(cfg);
+            EditingScenarioName = active.Name;
+            SelectedFanChoice = FanChoiceMap.FromScenario(active);
+            ManualCpuPercent = active.ManualCpuFanPercent;
+            ManualGpuPercent = active.ManualGpuFanPercent;
+
+            FanCurveConfig curve = active.CustomFanCurve ?? AppConfig.CreateDefaultFanCurve();
+            _cpuPoints = FanCurveEditorLogic.NormalizeAndSort(curve.CpuPoints);
+            _gpuPoints = FanCurveEditorLogic.NormalizeAndSort(curve.GpuPoints);
+            HysteresisC = curve.HysteresisC;
+            _cpuEmergencyTempC = curve.CpuEmergencyTempC;
+            _gpuEmergencyTempC = curve.GpuEmergencyTempC;
+
+            _workingOc.Clear();
+            foreach ((ThermalMode mode, GpuClockOffset offset) in cfg.ModeGpuOcDefaults)
+            {
+                _workingOc[mode] = offset;
+            }
+
+            NvApiAvailable = _host.NvApiController.IsAvailable;
+            LoadOcForSelectedMode();
+
+            OnPropertyChanged(nameof(CpuPoints));
+            OnPropertyChanged(nameof(GpuPoints));
+            OnPropertyChanged(nameof(CanAddCpuPoint));
+            OnPropertyChanged(nameof(CanRemoveCpuPoint));
+            OnPropertyChanged(nameof(CanAddGpuPoint));
+            OnPropertyChanged(nameof(CanRemoveGpuPoint));
+            OnPropertyChanged(nameof(SafetyBannerText));
+        }
+
+        MarkClean();
+        UpdateAppliedOcText();
+        CurvesChanged?.Invoke();
+    }
+
+    private async Task<HardwareResult> SaveCoreAsync(string? statusOverride, CancellationToken ct = default)
+    {
+        FanChoice choice = _selectedFanChoice;
         int manualCpu = _manualCpuPercent;
         int manualGpu = _manualGpuPercent;
         int hyst = _hysteresisC;
@@ -202,6 +350,11 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
         int gpuEmerg = _gpuEmergencyTempC;
         List<FanCurvePoint> cpuPts = [.. _cpuPoints];
         List<FanCurvePoint> gpuPts = [.. _gpuPoints];
+        Dictionary<ThermalMode, GpuClockOffset> ocSnapshot = new(_workingOc);
+
+        // Clear the dirty flag up front so the ConfigChanged raised by this save reloads normally;
+        // edits made while the save is in flight re-mark the editor dirty.
+        MarkClean();
 
         HardwareResult res = await _host.UpdateAndApplyConfigAsync(cfg =>
         {
@@ -216,53 +369,40 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
 
             List<ScenarioProfile> nextScenarios = cfg.Scenarios
                 .Select(s => string.Equals(s.Id, active.Id, StringComparison.OrdinalIgnoreCase)
-                    ? s with
-                    {
-                        FanMode = mode,
-                        ManualCpuFanPercent = manualCpu,
-                        ManualGpuFanPercent = manualGpu,
-                        CustomFanCurve = nextCurve,
-                    }
+                    ? FanChoiceMap.Apply(
+                        s with
+                        {
+                            ManualCpuFanPercent = manualCpu,
+                            ManualGpuFanPercent = manualGpu,
+                            CustomFanCurve = nextCurve,
+                        },
+                        choice)
                     : s)
                 .ToList();
-            return cfg with { Scenarios = nextScenarios };
-        }, ct);
 
-        _marshalToUi(() => StatusMessage = res.IsOk ? $"Fan settings saved ({mode})." : (res.Message ?? "Failed saving fan settings."));
-        return res;
-    }
-
-    public async Task<HardwareResult> SaveGpuOcAsync(CancellationToken ct = default)
-    {
-        ThermalMode targetMode = _selectedOcMode;
-        var offset = new GpuClockOffset(OcCoreOffsetMhz, OcMemoryOffsetMhz);
-
-        HardwareResult res = await _host.UpdateAndApplyConfigAsync(cfg =>
-        {
-            var nextDefaults = new Dictionary<ThermalMode, GpuClockOffset>(cfg.ModeGpuOcDefaults)
+            var nextOc = new Dictionary<ThermalMode, GpuClockOffset>(cfg.ModeGpuOcDefaults);
+            foreach ((ThermalMode mode, GpuClockOffset offset) in ocSnapshot)
             {
-                [targetMode] = offset,
-            };
-            return cfg with { ModeGpuOcDefaults = nextDefaults };
+                nextOc[mode] = offset;
+            }
+
+            return cfg with { Scenarios = nextScenarios, ModeGpuOcDefaults = nextOc };
         }, ct);
 
-        _marshalToUi(() => StatusMessage = res.IsOk
-            ? $"GPU OC saved for {targetMode}: {offset.CoreMhz:+#;-#;0} / {offset.MemoryMhz:+#;-#;0} MHz."
-            : (res.Message ?? "Failed saving GPU OC."));
+        _marshalToUi(() =>
+        {
+            if (!res.IsOk)
+            {
+                MarkDirty();
+            }
+
+            SetStatus(res, statusOverride ?? "Fan and GPU settings saved and applied.", "Failed saving fan/GPU settings.");
+            UpdateAppliedOcText();
+        });
         return res;
     }
 
-    public void Dispose()
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        _disposed = true;
-        _host.TelemetryUpdated -= OnTelemetryUpdated;
-        _host.ConfigChanged -= OnConfigChanged;
-    }
+    private void StoreWorkingOc() => _workingOc[_selectedOcMode] = new GpuClockOffset(_ocCoreOffsetMhz, _ocMemoryOffsetMhz);
 
     private void AddPoint(bool isCpu)
     {
@@ -271,26 +411,11 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
         int midSpeed = src.Count >= 2 ? (src[^2].SpeedPercent + src[^1].SpeedPercent) / 2 : 60;
         if (!FanCurveEditorLogic.TryAddPoint(src, midTemp, midSpeed, out List<FanCurvePoint> updated))
         {
-            StatusMessage = $"Maximum {FanCurveEditorLogic.MaxPoints} curve points reached.";
+            SetStatus($"Maximum {FanCurveEditorLogic.MaxPoints} curve points reached.", StatusKind.Warning);
             return;
         }
 
-        if (isCpu)
-        {
-            _cpuPoints = updated;
-            OnPropertyChanged(nameof(CpuPoints));
-            OnPropertyChanged(nameof(CanAddCpuPoint));
-            OnPropertyChanged(nameof(CanRemoveCpuPoint));
-        }
-        else
-        {
-            _gpuPoints = updated;
-            OnPropertyChanged(nameof(GpuPoints));
-            OnPropertyChanged(nameof(CanAddGpuPoint));
-            OnPropertyChanged(nameof(CanRemoveGpuPoint));
-        }
-
-        CurvesChanged?.Invoke();
+        ReplacePoints(isCpu, updated);
     }
 
     private void RemoveLastInteriorPoint(bool isCpu)
@@ -299,10 +424,15 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
         int removeIdx = Math.Max(0, src.Count - 2);
         if (!FanCurveEditorLogic.TryRemovePoint(src, removeIdx, out List<FanCurvePoint> updated))
         {
-            StatusMessage = $"Minimum {FanCurveEditorLogic.MinPoints} curve points required.";
+            SetStatus($"Minimum {FanCurveEditorLogic.MinPoints} curve points required.", StatusKind.Warning);
             return;
         }
 
+        ReplacePoints(isCpu, updated);
+    }
+
+    private void ReplacePoints(bool isCpu, List<FanCurvePoint> updated)
+    {
         if (isCpu)
         {
             _cpuPoints = updated;
@@ -318,6 +448,7 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
             OnPropertyChanged(nameof(CanRemoveGpuPoint));
         }
 
+        MarkDirty();
         CurvesChanged?.Invoke();
     }
 
@@ -333,8 +464,9 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(CanRemoveCpuPoint));
         OnPropertyChanged(nameof(CanAddGpuPoint));
         OnPropertyChanged(nameof(CanRemoveGpuPoint));
+        MarkDirty();
         CurvesChanged?.Invoke();
-        StatusMessage = "Curves reset to PHN16-71 balanced defaults (click Apply to save).";
+        SetStatus("Curves reset to PHN16-71 balanced defaults. Click Save & Apply to use them.", StatusKind.Info);
     }
 
     private void ApplyPredatorTurboPreset()
@@ -350,57 +482,33 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
     }
 
     private void OnTelemetryUpdated(LiveHardwareSnapshot snapshot) => _marshalToUi(() => SyncTelemetry(snapshot));
-    private void OnConfigChanged(AppConfig _) => _marshalToUi(LoadFromConfig);
+    private void OnConfigChanged(AppConfig _) => _marshalToUi(OnExternalConfigChanged);
+    private void OnScenarioStateChanged(ActiveRuntimeState _) => _marshalToUi(UpdateAppliedOcText);
 
-    private void LoadFromConfig()
+    private void LoadOcForSelectedMode()
+    {
+        GpuClockOffset oc = _workingOc.TryGetValue(_selectedOcMode, out GpuClockOffset found)
+            ? found
+            : GpuClockOffset.Stock;
+
+        using (BeginLoad())
+        {
+            OcCoreOffsetMhz = oc.CoreMhz;
+            OcMemoryOffsetMhz = oc.MemoryMhz;
+        }
+    }
+
+    private void UpdateAppliedOcText()
     {
         if (_disposed)
         {
             return;
         }
 
-        _isSyncing = true;
-        try
-        {
-            AppConfig cfg = _host.CurrentConfig;
-            ScenarioProfile active = ResolveActiveScenario(cfg);
-            SelectedFanMode = active.FanMode;
-            ManualCpuPercent = active.ManualCpuFanPercent;
-            ManualGpuPercent = active.ManualGpuFanPercent;
-
-            FanCurveConfig curve = active.CustomFanCurve ?? AppConfig.CreateDefaultFanCurve();
-            _cpuPoints = FanCurveEditorLogic.NormalizeAndSort(curve.CpuPoints);
-            _gpuPoints = FanCurveEditorLogic.NormalizeAndSort(curve.GpuPoints);
-            _hysteresisC = curve.HysteresisC;
-            _cpuEmergencyTempC = curve.CpuEmergencyTempC;
-            _gpuEmergencyTempC = curve.GpuEmergencyTempC;
-
-            NvApiAvailable = _host.NvApiController.IsAvailable;
-            LoadOcForSelectedMode();
-
-            OnPropertyChanged(nameof(HysteresisC));
-            OnPropertyChanged(nameof(CpuPoints));
-            OnPropertyChanged(nameof(GpuPoints));
-            OnPropertyChanged(nameof(CanAddCpuPoint));
-            OnPropertyChanged(nameof(CanRemoveCpuPoint));
-            OnPropertyChanged(nameof(CanAddGpuPoint));
-            OnPropertyChanged(nameof(CanRemoveGpuPoint));
-            OnPropertyChanged(nameof(SafetyBannerText));
-            CurvesChanged?.Invoke();
-        }
-        finally
-        {
-            _isSyncing = false;
-        }
-    }
-
-    private void LoadOcForSelectedMode()
-    {
-        GpuClockOffset oc = _host.CurrentConfig.ModeGpuOcDefaults.TryGetValue(_selectedOcMode, out GpuClockOffset found)
-            ? found
-            : GpuClockOffset.Stock;
-        OcCoreOffsetMhz = oc.CoreMhz;
-        OcMemoryOffsetMhz = oc.MemoryMhz;
+        ActiveRuntimeState state = _host.ScenarioEngine.State;
+        AppliedOcText = state.AppliedGpuOc == GpuClockOffset.Stock
+            ? $"Now running: stock clocks ({ModeVisuals.GetDisplayName(state.ActiveMode)} mode)"
+            : $"Now running: {state.AppliedGpuOc.CoreMhz:+#;-#;0} / {state.AppliedGpuOc.MemoryMhz:+#;-#;0} MHz ({ModeVisuals.GetDisplayName(state.ActiveMode)} mode)";
     }
 
     private void SyncTelemetry(LiveHardwareSnapshot snap)
@@ -414,6 +522,8 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
         LiveGpuTempC = snap.Gpu?.TemperatureC ?? snap.Thermal?.GpuTempC;
         LiveCpuFanRpm = snap.Thermal?.CpuFanRpm;
         LiveGpuFanRpm = snap.Thermal?.GpuFanRpm;
+        OnPropertyChanged(nameof(LiveCpuText));
+        OnPropertyChanged(nameof(LiveGpuText));
         EmergencyOverrideActive = _host.FanCurveEngine.CurrentState.EmergencyOverrideActive;
         CurvesChanged?.Invoke();
     }
@@ -425,4 +535,7 @@ public sealed class FansGpuViewModel : ViewModelBase, IDisposable
             ?? cfg.Scenarios.FirstOrDefault(s => string.Equals(s.Id, cfg.ActiveBaseScenarioId, StringComparison.OrdinalIgnoreCase))
             ?? cfg.Scenarios[0];
     }
+
+    private static string FormatTemp(int? tempC) => tempC is int t ? $"{t} °C" : "-- °C";
+    private static string FormatRpm(int? rpm) => rpm is int r ? $"{r:N0} RPM" : "-- RPM";
 }
