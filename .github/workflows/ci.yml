@@ -26,3 +26,46 @@ jobs:
 
       - name: Compile predator_i2ec.exe
         run: mingw32-make
+
+  predatorhelper:
+    name: PredatorHelper (.NET build + tests)
+    runs-on: windows-latest
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore
+        run: dotnet restore PredatorHelper/PredatorHelper.sln
+
+      # The codebase builds with zero warnings; keep it that way.
+      - name: Build (Release, warnings as errors)
+        run: dotnet build PredatorHelper/PredatorHelper.sln -c Release --no-restore -warnaserror
+
+      # Tests use fakes and simulated hardware; nothing touches WMI, the EC, NVAPI or services.
+      - name: Test
+        run: dotnet test PredatorHelper/PredatorHelper.sln -c Release --no-build --blame-hang-timeout 60s --logger "trx;LogFileName=PredatorHelper.trx" --results-directory TestResults
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: predatorhelper-test-results
+          path: TestResults
+
+      - name: Publish (framework-dependent, win-x64)
+        run: dotnet publish PredatorHelper/src/PredatorHelper.App/PredatorHelper.App.csproj -c Release -r win-x64 --no-self-contained -o publish
+
+      - name: Upload PredatorHelper build
+        uses: actions/upload-artifact@v4
+        with:
+          name: PredatorHelper-win-x64
+          path: publish
+          if-no-files-found: error
