@@ -2,7 +2,7 @@
 
 Lightweight `.NET 10` WPF system-tray utility built for the **Acer Predator Helios Neo 16 (PHN16-71)** (BIOS V1.20, Intel Core i9-13900HX, NVIDIA RTX 4070 Laptop GPU + Intel UHD, ITE `IT5570E` EC `0x5570`). It replaces Acer's background stack (PredatorSense, Care Center, Quick Access) with direct BIOS WMI, NVAPI, Windows APIs, and `inpoutx64` SMBus-D EC control derived from `predator_i2ec.c` (GPL-2.0).
 
-> Note: Root [README.md](../README.md) documents the original Linux/Windows EC reverse-engineering notes and `predator_i2ec` CLI tool.
+> Downloads, screenshots and the compatibility table are in the [repo README](../README.md). The EC findings this app is built on are in [docs/ec-research.md](../docs/ec-research.md), and the Linux/Windows command-line tool is documented in [docs/predator_i2ec.md](../docs/predator_i2ec.md).
 
 ## Features & PHN16-71 Parity
 
@@ -26,6 +26,7 @@ Left-click the tray icon (its color matches the active mode) to open the quick p
 - **Scenarios:** per-game profiles. Pick a game from **running apps** or **Browse…** for its `.exe`; the list order is the priority when several games run. **Use now** activates a scenario immediately.
 - **Monitor:** sensors with 60 s history, battery health and calibration, SSD health.
 - **Services:** the three-step PredatorSense migration described below.
+- **Updates:** **Check for Updates…** in the tray menu (or **Check for updates** under *Scenarios & settings → Global preferences*) asks GitHub for the latest release. If there's a newer one, **Update now** downloads the zip that matches your copy, checks it against the release's `SHA256SUMS.txt`, swaps the files in place and restarts PredatorHelper. Settings live in `%LocalAppData%\PredatorHelper`, so they're kept. A failed download or checksum changes nothing, and if a file can't be replaced the old ones are put back. Development builds and `--simulate` only link to the release page. PredatorHelper only contacts GitHub when you click it; the request carries nothing but the app version.
 
 Editor windows share the same behavior: changes are held until **Save & Apply** (or **Ctrl+S**), an *Unsaved* badge and **Revert** show pending edits, **Esc** closes, and closing with pending edits asks to save, discard or keep editing. Changes made elsewhere (tray, Mode key) never overwrite edits in progress, and saving only writes what that window edits. Edits stay with the scenario shown in the window even if a game switches scenarios meanwhile. Exiting from the tray with unsaved edits asks whether to save them first. Destructive actions such as deleting a scenario, disabling services or starting calibration ask for confirmation first.
 
@@ -50,7 +51,12 @@ dotnet test .\PredatorHelper\PredatorHelper.sln -c Release --no-build --blame-ha
 
 # Framework-dependent Release publish
 dotnet publish .\PredatorHelper\src\PredatorHelper.App\PredatorHelper.App.csproj -c Release -r win-x64 --no-self-contained
+
+# Self-contained single-file publish (no .NET runtime needed on the target PC)
+dotnet publish .\PredatorHelper\src\PredatorHelper.App\PredatorHelper.App.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
 ```
+
+The version comes from `PredatorHelper/Directory.Build.props`; local builds are tagged `-dev`. Pass `-p:Version=1.2.3` to override it. Pushing a `v*` tag runs the release workflow, which builds, tests and publishes both packages plus the `predator_i2ec` binaries to a GitHub release.
 
 Published binaries land under `PredatorHelper\src\PredatorHelper.App\bin\Release\net10.0-windows\win-x64\publish\PredatorHelper.exe` (and `...\net10.0-windows\PredatorHelper.exe` for standard Release builds). Launching with `--minimized` starts directly in the system tray (used by the elevated `ONLOGON` scheduled task).
 
@@ -68,3 +74,18 @@ Published binaries land under `PredatorHelper\src\PredatorHelper.App\bin\Release
 - Optional backed-up EC driver: `%ProgramData%\PredatorHelper\drivers\inpoutx64.sys`
 - Diagnostic and crash log: `%LocalAppData%\PredatorHelper\logs\PredatorHelper.log` (rotated to `PredatorHelper.previous.log` when it grows large). Attach it when reporting a problem.
 - Simulation sandbox: `%TEMP%\PredatorHelper-Simulated` (config, backups, and `logs\`)
+
+## Troubleshooting
+
+- **Nothing happens when I start it.** The small `win-x64` package needs the [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0); the `self-contained` package doesn't. Only one copy runs at a time: starting it again opens the quick panel of the copy already in the tray.
+- **The mode, fans or Mode LED change back on their own.** PredatorSense's services are still running and override PredatorHelper. The quick panel then shows *Acer services are fighting for control*; click **Fix…** and follow the [migration steps](#safe-reversible-migration-from-predatorsense).
+- **The keyboard or Mode LED shows the wrong colour.** Switch the performance mode once; the firmware re-sends its preset. If the keyboard stays dark, pick a static colour in **RGB Studio**.
+- **My settings were reset.** If `config.json` can't be read, PredatorHelper renames it to `config.json.corrupt` (same folder) and starts with defaults, so the old file is still there to compare.
+- **Anything else.** The log at `%LocalAppData%\PredatorHelper\logs\PredatorHelper.log` records crashes and startup errors, and each run starts with a line giving the app version and Windows build. Attach it to a [bug report](https://github.com/mammadow/predator-helper/issues/new/choose).
+
+## Uninstall
+
+1. In the quick panel, turn off **Start with Windows**. This removes the `\PredatorHelper\PredatorHelperAutoStart` scheduled task.
+2. If you disabled Acer's services, open **Services** and click **Restore Acer services…**.
+3. Exit from the tray menu. The fans return to firmware Auto.
+4. Delete the app folder, `%LocalAppData%\PredatorHelper` (settings and logs) and `%ProgramData%\PredatorHelper` (driver backup).

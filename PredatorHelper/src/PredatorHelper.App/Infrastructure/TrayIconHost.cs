@@ -72,6 +72,9 @@ public sealed class TrayIconHost : IDisposable
         _iconAdded = true;
     }
 
+    /// <summary>The hidden tray window. It lives as long as the app, so app-level dialogs can use it as their owner.</summary>
+    public IntPtr Handle => _hwndSource.Handle;
+
     public event Action? LeftClickRequested;
     public event Action<ThermalMode>? QuickModeRequested;
     public event Action? FansWindowRequested;
@@ -79,6 +82,7 @@ public sealed class TrayIconHost : IDisposable
     public event Action? MonitoringWindowRequested;
     public event Action? ScenariosWindowRequested;
     public event Action? AcerServicesWindowRequested;
+    public event Action? CheckForUpdatesRequested;
     public event Action? ExitRequested;
 
     public ThermalMode CurrentMode => _currentMode;
@@ -146,6 +150,8 @@ public sealed class TrayIconHost : IDisposable
         menu.Items.Add(CreateMenuItem("Monitoring & Health…", () => MonitoringWindowRequested?.Invoke()));
         menu.Items.Add(CreateMenuItem("Acer Services & Driver…", () => AcerServicesWindowRequested?.Invoke()));
         menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = $"Version {AppInfo.DisplayVersion}", IsEnabled = false });
+        menu.Items.Add(CreateMenuItem("Check for Updates…", () => CheckForUpdatesRequested?.Invoke()));
         menu.Items.Add(CreateMenuItem($"Exit {_appTitle}", () => ExitRequested?.Invoke()));
 
         _contextMenu = menu;

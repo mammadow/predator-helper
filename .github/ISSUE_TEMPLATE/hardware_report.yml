@@ -1,0 +1,48 @@
+name: Hardware test report
+description: Share results from a laptop model or BIOS version that hasn't been tested yet
+labels: [hardware-report]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Only the PHN16-71 with BIOS V1.20 has been tested. Results from other machines help, but read the warning in the README first: on other models the EC layout may differ.
+        `predator_i2ec --probe` and `PredatorHelper.Probe readonly` only read; please don't run write tests on an untested model.
+  - type: input
+    id: model
+    attributes:
+      label: Laptop model and BIOS version
+      placeholder: "PHN16-72, BIOS V1.05"
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: CPU and GPU
+      placeholder: "i9-14900HX, RTX 4080 Laptop"
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What did you try, and what worked?
+      description: Tick what worked as expected and describe the rest below.
+      options:
+        - label: Reading the current mode
+        - label: Switching modes
+        - label: Fan control
+        - label: Keyboard RGB
+        - label: Mode-button LED
+        - label: GPU overclock
+        - label: Battery charge limit
+  - type: textarea
+    id: output
+    attributes:
+      label: Probe output and notes
+      description: Output of `predator_i2ec --probe` or `PredatorHelper.Probe readonly --json probe.json`, plus anything that didn't work.
+      render: text
+    validations:
+      required: true

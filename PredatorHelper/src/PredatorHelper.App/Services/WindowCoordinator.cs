@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using PredatorHelper.App.Infrastructure;
@@ -24,7 +25,12 @@ public sealed class WindowCoordinator : IDisposable
     private MonitoringWindow? _monitoringWindow;
     private AcerServicesWindow? _acerServicesWindow;
 
+    private readonly UpdateChecker _updateChecker = new();
+    private bool _updateCheckRunning;
     private bool _disposed;
+
+    /// <summary>The app's command line, passed on to the new copy after an update.</summary>
+    public IReadOnlyList<string> StartupArguments { get; init; } = [];
 
     public WindowCoordinator(AppRuntimeHost host, TrayIconHost trayIcon, Action<Action>? marshalToUi = null)
     {
@@ -40,6 +46,7 @@ public sealed class WindowCoordinator : IDisposable
         _trayIcon.ScenariosWindowRequested += OpenScenarios;
         _trayIcon.MonitoringWindowRequested += OpenMonitoring;
         _trayIcon.AcerServicesWindowRequested += OpenAcerServices;
+        _trayIcon.CheckForUpdatesRequested += OnTrayCheckForUpdatesRequested;
 
         _host.PopupToggleRequested += OnHostPopupToggleRequested;
         _host.ScenarioEngine.StateChanged += OnScenarioStateChanged;
@@ -109,7 +116,7 @@ public sealed class WindowCoordinator : IDisposable
         _marshalToUi(() => OpenOrActivate(() => _rgbStudioWindow, v => _rgbStudioWindow = v, () => new RgbStudioWindow(new RgbStudioViewModel(_host))));
 
     public void OpenScenarios() =>
-        _marshalToUi(() => OpenOrActivate(() => _scenariosWindow, v => _scenariosWindow = v, () => new ScenariosWindow(new ScenariosViewModel(_host))));
+        _marshalToUi(() => OpenOrActivate(() => _scenariosWindow, v => _scenariosWindow = v, () => new ScenariosWindow(new ScenariosViewModel(_host, checkForUpdates: () => _ = CheckForUpdatesAsync(_scenariosWindow)))));
 
     public void OpenMonitoring() =>
         _marshalToUi(() => OpenOrActivate(() => _monitoringWindow, v => _monitoringWindow = v, () => new MonitoringWindow(new MonitoringViewModel(_host))));
@@ -196,6 +203,7 @@ public sealed class WindowCoordinator : IDisposable
         _trayIcon.ScenariosWindowRequested -= OpenScenarios;
         _trayIcon.MonitoringWindowRequested -= OpenMonitoring;
         _trayIcon.AcerServicesWindowRequested -= OpenAcerServices;
+        _trayIcon.CheckForUpdatesRequested -= OnTrayCheckForUpdatesRequested;
 
         _host.PopupToggleRequested -= OnHostPopupToggleRequested;
         _host.ScenarioEngine.StateChanged -= OnScenarioStateChanged;
@@ -203,6 +211,211 @@ public sealed class WindowCoordinator : IDisposable
         _host.TelemetryUpdated -= OnTelemetryUpdated;
 
         CloseAll();
+        _updateChecker.Dispose();
+    }
+
+    private void OnTrayCheckForUpdatesRequested() => _marshalToUi(() => _ = CheckForUpdatesAsync(owner: null));
+
+    /// <summary>
+    /// Asks GitHub for the latest release (only when the user clicks Check for Updates) and
+    /// reports the result. A newer release offers to open its download page.
+    /// </summary>
+    public async Task CheckForUpdatesAsync(Window? owner)
+    {
+        if (_updateCheckRunning || _disposed)
+        {
+            return;
+        }
+
+        _updateCheckRunning = true;
+        try
+        {
+            UpdateCheckResult result = await _updateChecker.CheckAsync();
+            if (_disposed)
+            {
+                return;
+            }
+
+            Window? dialogOwner = owner is { IsVisible: true } ? owner : null;
+            switch (result.Status)
+            {
+                case UpdateCheckStatus.UpdateAvailable:
+                    await OfferUpdateAsync(result, dialogOwner);
+                    break;
+                case UpdateCheckStatus.UpToDate:
+                    _ = ConfirmDialog.Show(
+                        dialogOwner,
+                        "You're up to date",
+                        result.LatestVersion is null || result.LatestVersion == result.CurrentVersion
+                            ? $"PredatorHelper {result.CurrentVersion} is the latest version."
+                            : $"You have PredatorHelper {result.CurrentVersion}. The latest release is {result.LatestVersion}.",
+                        primaryLabel: "OK",
+                        cancelLabel: string.Empty,
+                        fallbackOwnerHandle: _trayIcon.Handle);
+                    break;
+                case UpdateCheckStatus.NoReleases:
+                    _ = ConfirmDialog.Show(
+                        dialogOwner,
+                        "No releases yet",
+                        $"No PredatorHelper release has been published yet. You have {result.CurrentVersion}.",
+                        primaryLabel: "OK",
+                        cancelLabel: string.Empty,
+                        fallbackOwnerHandle: _trayIcon.Handle);
+                    break;
+                default:
+                    if (ConfirmDialog.Show(
+                            dialogOwner,
+                            "Couldn't check for updates",
+                            $"{result.Error}{Environment.NewLine}{Environment.NewLine}You can also look for a newer version on the releases page.",
+                            primaryLabel: "Open releases page",
+                            cancelLabel: "Close",
+                            fallbackOwnerHandle: _trayIcon.Handle) == ConfirmDialogResult.Primary)
+                    {
+                        _ = ShellLauncher.TryOpenUrl(result.ReleaseUrl);
+                    }
+
+                    break;
+            }
+        }
+        catch (ObjectDisposedException) when (_disposed)
+        {
+            // The app exited while the check was still running.
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("Update check", ex, "Checking for updates failed");
+        }
+        finally
+        {
+            _updateCheckRunning = false;
+        }
+    }
+
+    /// <summary>Shown by the new copy right after an update restarted it.</summary>
+    public void ShowUpdateCompleted(string previousVersion) => _marshalToUi(() =>
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = ConfirmDialog.Show(
+            null,
+            "Update complete",
+            $"PredatorHelper is now {AppInfo.DisplayVersion}. You were on {previousVersion}.",
+            primaryLabel: "OK",
+            cancelLabel: string.Empty,
+            fallbackOwnerHandle: _trayIcon.Handle);
+    });
+
+    private async Task OfferUpdateAsync(UpdateCheckResult result, Window? owner)
+    {
+        string intro = $"PredatorHelper {result.LatestVersion} is available. You have {result.CurrentVersion}.";
+        UpdatePackage? package = UpdateInstaller.SelectPackage(result, UpdateInstaller.DetectFlavor());
+        string? cannotInstall =
+            _host.IsSimulated ? "Simulation mode doesn't install updates." :
+            UpdateInstaller.IsDevelopmentBuild(result.CurrentVersion) ? "This is a development build, so it doesn't update itself." :
+            package is null ? "This release has no package PredatorHelper can install by itself." :
+            null;
+
+        if (cannotInstall is not null)
+        {
+            if (ConfirmDialog.Show(
+                    owner,
+                    "Update available",
+                    $"{intro}{Environment.NewLine}{Environment.NewLine}{cannotInstall} You can download it from the release page.",
+                    primaryLabel: "Open release page",
+                    cancelLabel: "Later",
+                    fallbackOwnerHandle: _trayIcon.Handle) == ConfirmDialogResult.Primary)
+            {
+                _ = ShellLauncher.TryOpenUrl(result.ReleaseUrl);
+            }
+
+            return;
+        }
+
+        ConfirmDialogResult choice = ConfirmDialog.Show(
+            owner,
+            "Update available",
+            $"{intro}{Environment.NewLine}{Environment.NewLine}Update now? PredatorHelper downloads the update, checks it, and restarts. Your settings are kept.",
+            primaryLabel: "Update now",
+            cancelLabel: "Later",
+            secondaryLabel: "What's new",
+            fallbackOwnerHandle: _trayIcon.Handle);
+        if (choice == ConfirmDialogResult.Secondary)
+        {
+            _ = ShellLauncher.TryOpenUrl(result.ReleaseUrl);
+        }
+        else if (choice == ConfirmDialogResult.Primary)
+        {
+            await InstallUpdateAsync(package!, result, owner);
+        }
+    }
+
+    private async Task InstallUpdateAsync(UpdatePackage package, UpdateCheckResult result, Window? owner)
+    {
+        string installDirectory = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
+        using var installer = new UpdateInstaller(installDirectory, UpdateInstaller.StagingRootFor(installDirectory));
+
+        string prepared;
+        var progressWindow = new UpdateProgressWindow(package.Version, owner, _trayIcon.Handle);
+        try
+        {
+            progressWindow.Show();
+            prepared = await installer.PrepareAsync(package, new Progress<double>(progressWindow.SetProgress), progressWindow.CancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (UpdateException ex)
+        {
+            ShowUpdateFailed(owner, ex.Message, result.ReleaseUrl);
+            return;
+        }
+        finally
+        {
+            progressWindow.CloseWithoutCancelling();
+        }
+
+        // Same path as Exit in the tray menu: unsaved edits get a chance to be saved first.
+        if (!await ConfirmExitAsync())
+        {
+            installer.DiscardPrepared(prepared);
+            return;
+        }
+
+        try
+        {
+            installer.Apply(prepared);
+            installer.StartNewVersion(
+                result.CurrentVersion,
+                UpdateInstaller.PassThroughArguments(StartupArguments)
+                    .Where(a => !string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase)));
+        }
+        catch (UpdateException ex)
+        {
+            WindowChromeHelper.IsAppExiting = false;
+            ShowUpdateFailed(owner, ex.Message, result.ReleaseUrl);
+            return;
+        }
+
+        CrashLog.Write("Update", null, $"Installed {package.Version}; restarting");
+        Application.Current?.Shutdown(0);
+    }
+
+    private void ShowUpdateFailed(Window? owner, string message, string releaseUrl)
+    {
+        if (ConfirmDialog.Show(
+                owner is { IsVisible: true } ? owner : null,
+                "Update didn't finish",
+                $"{message}{Environment.NewLine}{Environment.NewLine}You can also download the new version from the release page.",
+                primaryLabel: "Open release page",
+                cancelLabel: "Close",
+                fallbackOwnerHandle: _trayIcon.Handle) == ConfirmDialogResult.Primary)
+        {
+            _ = ShellLauncher.TryOpenUrl(releaseUrl);
+        }
     }
 
     private PopupWindow EnsurePopupWindow()

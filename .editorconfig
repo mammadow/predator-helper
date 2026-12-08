@@ -1,0 +1,25 @@
+# Formatting basics shared by editors. Code-analysis severities are left to the SDK defaults,
+# so this file can't turn new warnings into CI failures.
+root = true
+
+[*]
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{yml,yaml,json,xml,props,targets,csproj,xaml}]
+indent_size = 2
+
+[*.xaml]
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = false
+
+[Makefile]
+indent_style = tab
+
+[*.{c,h}]
+end_of_line = lf

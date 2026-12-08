@@ -30,3 +30,10 @@ modules.order
 # PredatorHelper .NET build outputs
 PredatorHelper/**/bin/
 PredatorHelper/**/obj/
+
+# test results and local release/publish staging (CI writes these at the repo root)
+TestResults/
+*.trx
+/out/
+/dist/
+/publish/

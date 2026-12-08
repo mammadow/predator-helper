@@ -31,6 +31,11 @@ public partial class App : Application
 
         bool simulate = e.Args.Any(IsSimulateArg);
         bool startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
+        string? updatedFrom = UpdateInstaller.ReadUpdatedFrom(e.Args);
+
+        // Started by an update: let the previous copy finish shutting down (it hands the fans back to
+        // firmware Auto and releases the EC) before this one takes over the hardware.
+        UpdateInstaller.WaitForPreviousInstance(e.Args, TimeSpan.FromSeconds(30));
 
         _singleInstanceGuard = simulate
             ? new SingleInstanceGuard(SimulatedMutexName, SimulatedWakeupEventName)
@@ -58,9 +63,20 @@ public partial class App : Application
             _runtimeHost = new AppRuntimeHost();
         }
 
+        CrashLog.Write(
+            "Startup",
+            null,
+            $"PredatorHelper {AppInfo.DisplayVersion}{(simulate ? " (simulated)" : string.Empty)} on Windows {Environment.OSVersion.Version}, .NET {Environment.Version}");
+
+        if (updatedFrom is not null && !simulate && Path.GetDirectoryName(Environment.ProcessPath) is { } installDirectory)
+        {
+            CrashLog.Write("Update", null, $"Updated from {updatedFrom}");
+            UpdateInstaller.CleanUpAfterUpdate(installDirectory, UpdateInstaller.StagingRootFor(installDirectory));
+        }
+
         _trayIconHost = new TrayIconHost(simulate ? "PredatorHelper (Simulated)" : "PredatorHelper");
         _trayIconHost.ExitRequested += OnExitRequested;
-        _windowCoordinator = new WindowCoordinator(_runtimeHost, _trayIconHost);
+        _windowCoordinator = new WindowCoordinator(_runtimeHost, _trayIconHost) { StartupArguments = e.Args };
 
         _singleInstanceGuard.WakeupRequested += () => Dispatcher.BeginInvoke(() => _windowCoordinator?.ShowPopup());
         _singleInstanceGuard.StartListeningForWakeups();
@@ -74,7 +90,13 @@ public partial class App : Application
             CrashLog.Write("Startup", ex, "Runtime initialization failed");
         }
 
-        if (!startMinimized)
+        if (updatedFrom is not null)
+        {
+            // Just the confirmation: the popup hides itself as soon as another window takes focus, so
+            // opening both would only flash the popup.
+            _windowCoordinator.ShowUpdateCompleted(updatedFrom);
+        }
+        else if (!startMinimized)
         {
             _windowCoordinator.ShowPopup();
         }

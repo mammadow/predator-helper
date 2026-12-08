@@ -1,0 +1,167 @@
+name: Release
+
+# Push a tag such as v1.2.0 (or v1.2.0-beta.1 for a pre-release) to build, test and publish
+# a GitHub release. Re-run for an existing tag from the Actions tab if a run failed.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and release, for example v1.2.0
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  windows:
+    name: Windows packages
+    runs-on: windows-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Read version from tag
+        shell: pwsh
+        run: |
+          if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$') {
+            throw "Tag '$env:TAG' must look like v1.2.0 or v1.2.0-beta.1"
+          }
+          "VERSION=$($Matches[1])" >> $env:GITHUB_ENV
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore
+        run: dotnet restore PredatorHelper/PredatorHelper.sln
+
+      - name: Build (Release, warnings as errors)
+        run: dotnet build PredatorHelper/PredatorHelper.sln -c Release --no-restore -warnaserror -p:Version=${{ env.VERSION }}
+
+      - name: Test
+        run: dotnet test PredatorHelper/PredatorHelper.sln -c Release --no-build --blame-hang-timeout 60s
+
+      - name: Publish PredatorHelper (framework-dependent)
+        run: dotnet publish PredatorHelper/src/PredatorHelper.App/PredatorHelper.App.csproj -c Release -r win-x64 --no-self-contained -p:Version=${{ env.VERSION }} -o out/app
+
+      - name: Publish PredatorHelper (self-contained single file)
+        run: dotnet publish PredatorHelper/src/PredatorHelper.App/PredatorHelper.App.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:Version=${{ env.VERSION }} -o out/app-sc
+
+      - name: Publish PredatorHelper.Probe
+        run: dotnet publish PredatorHelper/src/PredatorHelper.Probe/PredatorHelper.Probe.csproj -c Release -r win-x64 --no-self-contained -p:Version=${{ env.VERSION }} -o out/probe
+
+      - name: Build predator_i2ec.exe
+        run: mingw32-make CFLAGS="-O2 -Wall -Wextra -Werror"
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = $env:VERSION
+          New-Item -ItemType Directory -Force dist, out/i2ec | Out-Null
+          Copy-Item predator_i2ec.exe, docs/predator_i2ec.md out/i2ec/
+          foreach ($dir in 'out/app', 'out/app-sc', 'out/probe', 'out/i2ec') { Copy-Item LICENSE $dir/ }
+          Compress-Archive -Path out/app/*    -DestinationPath "dist/PredatorHelper-$v-win-x64.zip"
+          Compress-Archive -Path out/app-sc/* -DestinationPath "dist/PredatorHelper-$v-win-x64-self-contained.zip"
+          Compress-Archive -Path out/probe/*  -DestinationPath "dist/PredatorHelper.Probe-$v-win-x64.zip"
+          Compress-Archive -Path out/i2ec/*   -DestinationPath "dist/predator_i2ec-$v-windows-x64.zip"
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows
+          path: dist
+          if-no-files-found: error
+
+  linux:
+    name: Linux predator_i2ec
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - name: Build and package
+        run: |
+          version="${TAG#v}"
+          make CFLAGS="-O2 -Wall -Wextra -Werror"
+          mkdir -p dist
+          tar -czf "dist/predator_i2ec-${version}-linux-x64.tar.gz" predator_i2ec LICENSE docs/predator_i2ec.md
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+
+      # Lets anyone check that a download was built by this workflow from this repo:
+      #   gh attestation verify <file> --repo mammadow/predator-helper
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${TAG#v}"
+          cat > notes.md <<EOF
+          ## Downloads
+
+          | File | What it is |
+          |---|---|
+          | \`PredatorHelper-${version}-win-x64.zip\` | PredatorHelper. Needs the [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0). |
+          | \`PredatorHelper-${version}-win-x64-self-contained.zip\` | PredatorHelper as one \`.exe\`, no runtime needed. |
+          | \`PredatorHelper.Probe-${version}-win-x64.zip\` | Hardware check tool (\`readonly\` by default). |
+          | \`predator_i2ec-${version}-windows-x64.zip\`, \`predator_i2ec-${version}-linux-x64.tar.gz\` | The command-line tool. |
+          | \`SHA256SUMS.txt\` | Checksums. Builds are also attested: \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\` |
+
+          Tested on the Acer Predator Helios Neo 16 PHN16-71, BIOS V1.20. See the [README](https://github.com/${GITHUB_REPOSITORY}#readme) before using it on anything else.
+
+          EOF
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            prerelease=()
+            if [[ "$version" == *-* ]]; then prerelease=(--prerelease); fi
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "PredatorHelper ${version}" --notes-file notes.md --generate-notes "${prerelease[@]}"
+          fi
