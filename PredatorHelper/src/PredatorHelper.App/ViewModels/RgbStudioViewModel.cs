@@ -47,11 +47,38 @@ public sealed class TimelineKeyframeItem
     private static string ToHex(RgbColor c) => $"#{c.R:X2}{c.G:X2}{c.B:X2}";
 }
 
-public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
+public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
 {
+    private static readonly string[] Tracked =
+    [
+        nameof(SelectedLayer),
+        nameof(StaticZone1Hex),
+        nameof(StaticZone2Hex),
+        nameof(StaticZone3Hex),
+        nameof(StaticZone4Hex),
+        nameof(StaticBrightness),
+        nameof(SelectedPulsarEffect),
+        nameof(PulsarSpeed),
+        nameof(PulsarBrightness),
+        nameof(PulsarDirection),
+        nameof(PulsarColorHex),
+        nameof(SelectedSoftwareEffectId),
+        nameof(SoftwareBrightness),
+        nameof(SoftwareFpsCap),
+        nameof(PauseSoftwareOnBattery),
+        nameof(SoftwareSpeed),
+        nameof(SoftwareReversed),
+        nameof(SoftwarePrimaryHex),
+        nameof(SoftwareSecondaryHex),
+        nameof(ModeLedCode),
+        nameof(SelectedModeLedEffect),
+        nameof(ModeLedEffectSpeed),
+        nameof(RestoreStockModeLedOnExit),
+    ];
+
     private readonly AppRuntimeHost _host;
     private readonly Action<Action> _marshalToUi;
-    private bool _isSyncing;
+    private readonly Dictionary<ThermalMode, ModeLedRule> _workingModeLedRules = [];
     private bool _disposed;
 
     private KeyboardLightingLayer _selectedLayer = KeyboardLightingLayer.HardwareStatic;
@@ -88,9 +115,10 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
 
     private KeyboardZones _previewZones;
     private bool _isEcAvailable;
-    private string _statusMessage = string.Empty;
+    private string _editingScenarioName = string.Empty;
 
     public RgbStudioViewModel(AppRuntimeHost host, Action<Action>? marshalToUi = null)
+        : base(Tracked)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _marshalToUi = UiMarshal.Resolve(marshalToUi);
@@ -114,8 +142,25 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
             .Select(kv => new ModeLedPresetItem(kv.Key, kv.Value))
             .ToArray();
 
+        SaveAllCommand = new RelayCommand(() => _ = SaveAllAsync());
         SaveLightingCommand = new RelayCommand(() => _ = SaveLightingAsync());
         SaveModeLedRulesCommand = new RelayCommand(() => _ = SaveModeLedRulesAsync());
+        SetAllStaticZonesCommand = new RelayCommand(p =>
+        {
+            if (p is string hex && RgbColor.TryParseHex(hex, out _))
+            {
+                StaticZone1Hex = hex;
+                StaticZone2Hex = hex;
+                StaticZone3Hex = hex;
+                StaticZone4Hex = hex;
+            }
+        });
+        CopyZone1ToAllCommand = new RelayCommand(() =>
+        {
+            StaticZone2Hex = StaticZone1Hex;
+            StaticZone3Hex = StaticZone1Hex;
+            StaticZone4Hex = StaticZone1Hex;
+        });
         AddTimelineKeyframeCommand = new RelayCommand(AddTimelineKeyframe);
         RemoveTimelineKeyframeCommand = new RelayCommand(RemoveSelectedKeyframe);
         MoveKeyframeUpCommand = new RelayCommand(MoveSelectedKeyframeUp);
@@ -136,7 +181,14 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
         _host.RgbAnimationEngine.StateChanged += OnEngineStateChanged;
         _host.ConfigChanged += OnHostConfigChanged;
 
-        LoadFromRuntime();
+        // Open the Mode LED editor on the mode the laptop is in right now; that's the color the user can see.
+        ThermalMode activeMode = _host.ScenarioEngine.State.ActiveMode;
+        if (ModeLedTargets.Contains(activeMode))
+        {
+            _selectedModeLedTarget = activeMode;
+        }
+
+        ReloadFromRuntime();
     }
 
     public IReadOnlyList<PulsarEffect> PulsarEffects { get; }
@@ -147,6 +199,9 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
     public IReadOnlyList<ModeLedPresetItem> NamedModeLedPresets { get; }
     public ObservableCollection<TimelineKeyframeItem> TimelineKeyframes { get; } = [];
 
+    public RelayCommand SaveAllCommand { get; }
+    public RelayCommand SetAllStaticZonesCommand { get; }
+    public RelayCommand CopyZone1ToAllCommand { get; }
     public RelayCommand SaveLightingCommand { get; }
     public RelayCommand SaveModeLedRulesCommand { get; }
     public RelayCommand AddTimelineKeyframeCommand { get; }
@@ -187,8 +242,25 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(IsHardwareStatic));
                 OnPropertyChanged(nameof(IsHardwarePulsar));
                 OnPropertyChanged(nameof(IsSoftwareEffect));
+                OnPropertyChanged(nameof(SelectedTabIndex));
+                OnPropertyChanged(nameof(SelectedLayerDescription));
             }
         }
+    }
+
+    public string SelectedLayerDescription => _selectedLayer switch
+    {
+        KeyboardLightingLayer.HardwareStatic => "Fixed colors per zone, stored by the keyboard firmware. Zero CPU cost.",
+        KeyboardLightingLayer.HardwarePulsar => "Built-in firmware animations (breathing, wave, neon...). Zero CPU cost.",
+        KeyboardLightingLayer.SoftwareEffect => "Animated by PredatorHelper through the EC at up to 30 FPS. Uses a little CPU.",
+        _ => string.Empty,
+    };
+
+    /// <summary>Who is being edited, so it's clear lighting is saved per scenario.</summary>
+    public string EditingScenarioName
+    {
+        get => _editingScenarioName;
+        private set => SetProperty(ref _editingScenarioName, value);
     }
 
     public bool IsHardwareStatic { get => _selectedLayer == KeyboardLightingLayer.HardwareStatic; set { if (value) SelectedLayer = KeyboardLightingLayer.HardwareStatic; } }
@@ -204,7 +276,21 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
     public PulsarEffect SelectedPulsarEffect { get => _selectedPulsarEffect; set => SetProperty(ref _selectedPulsarEffect, value); }
     public byte PulsarSpeed { get => _pulsarSpeed; set => SetProperty(ref _pulsarSpeed, Math.Clamp(value, (byte)1, (byte)9)); }
     public byte PulsarBrightness { get => _pulsarBrightness; set => SetProperty(ref _pulsarBrightness, Math.Clamp(value, (byte)0, (byte)100)); }
-    public byte PulsarDirection { get => _pulsarDirection; set => SetProperty(ref _pulsarDirection, Math.Clamp(value, (byte)1, (byte)2)); }
+    public byte PulsarDirection
+    {
+        get => _pulsarDirection;
+        set
+        {
+            if (SetProperty(ref _pulsarDirection, Math.Clamp(value, (byte)1, (byte)2)))
+            {
+                OnPropertyChanged(nameof(IsPulsarDirectionRight));
+                OnPropertyChanged(nameof(IsPulsarDirectionLeft));
+            }
+        }
+    }
+
+    public bool IsPulsarDirectionRight { get => _pulsarDirection == 1; set { if (value) PulsarDirection = 1; } }
+    public bool IsPulsarDirectionLeft { get => _pulsarDirection == 2; set { if (value) PulsarDirection = 2; } }
     public string PulsarColorHex { get => _pulsarColorHex; set => SetProperty(ref _pulsarColorHex, value); }
 
     public string SelectedSoftwareEffectId
@@ -215,7 +301,43 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
             if (SetProperty(ref _selectedSoftwareEffectId, value))
             {
                 OnPropertyChanged(nameof(IsCustomTimelineSelected));
+                OnPropertyChanged(nameof(SelectedSoftwareEffectNote));
             }
+        }
+    }
+
+    /// <summary>Plain-language note about what the selected software effect needs/reads.</summary>
+    public string SelectedSoftwareEffectNote
+    {
+        get
+        {
+            SoftwareEffectOption? opt = SoftwareEffects.FirstOrDefault(e =>
+                string.Equals(e.Id, _selectedSoftwareEffectId, StringComparison.OrdinalIgnoreCase));
+            if (opt is null)
+            {
+                return string.Empty;
+            }
+
+            if (opt.RequiresAudio)
+            {
+                return "Reacts to whatever is playing through your speakers (WASAPI loopback, nothing is recorded).";
+            }
+
+            if (opt.RequiresTypingHook)
+            {
+                return "Reacts to typing rhythm only. Key identities are never read or stored.";
+            }
+
+            if (opt.RequiresScreenCapture)
+            {
+                return "Samples average screen colors locally via DXGI desktop duplication.";
+            }
+
+            return opt.Id switch
+            {
+                "custom-timeline" => "Plays your own keyframes in a loop. Add frames below.",
+                _ => string.Empty,
+            };
         }
     }
 
@@ -238,7 +360,7 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
         get => _selectedModeLedTarget;
         set
         {
-            if (SetProperty(ref _selectedModeLedTarget, value) && !_isSyncing)
+            if (SetProperty(ref _selectedModeLedTarget, value))
             {
                 LoadModeLedForTarget();
             }
@@ -255,13 +377,35 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
             {
                 OnPropertyChanged(nameof(ModeLedPresetName));
                 OnPropertyChanged(nameof(ModeLedPreviewColor));
+                StoreWorkingModeLedRule();
             }
         }
     }
 
     public string ModeLedPresetName => ModeLedPalette.GetName(_modeLedCode) ?? $"Palette #{_modeLedCode}";
-    public ModeLedEffect SelectedModeLedEffect { get => _selectedModeLedEffect; set => SetProperty(ref _selectedModeLedEffect, value); }
-    public byte ModeLedEffectSpeed { get => _modeLedEffectSpeed; set => SetProperty(ref _modeLedEffectSpeed, Math.Clamp(value, (byte)0, (byte)9)); }
+    public ModeLedEffect SelectedModeLedEffect
+    {
+        get => _selectedModeLedEffect;
+        set
+        {
+            if (SetProperty(ref _selectedModeLedEffect, value))
+            {
+                StoreWorkingModeLedRule();
+            }
+        }
+    }
+
+    public byte ModeLedEffectSpeed
+    {
+        get => _modeLedEffectSpeed;
+        set
+        {
+            if (SetProperty(ref _modeLedEffectSpeed, Math.Clamp(value, (byte)0, (byte)9)))
+            {
+                StoreWorkingModeLedRule();
+            }
+        }
+    }
     public bool RestoreStockModeLedOnExit { get => _restoreStockModeLedOnExit; set => SetProperty(ref _restoreStockModeLedOnExit, value); }
 
     public KeyboardZones PreviewZones
@@ -300,10 +444,8 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
 
     public bool ShowEcUnavailableBadge => !_isEcAvailable;
     public string EcStatusText => _isEcAvailable
-        ? "IT5570E EC Active (Software 30 Hz + Mode LED enabled)"
-        : "EC Unavailable — Hardware WMI lighting active; Software RGB & Mode-LED paused";
-
-    public string StatusMessage { get => _statusMessage; private set => SetProperty(ref _statusMessage, value); }
+        ? "EC connected: software effects and Mode LED available"
+        : "EC unavailable: hardware lighting only (software effects and Mode LED paused)";
 
     public void ApplyNamedModeLedPreset(string presetName)
     {
@@ -313,25 +455,17 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
         }
     }
 
-    public async Task<HardwareResult> SaveLightingAsync(CancellationToken ct = default)
+    public override async Task<bool> SaveAllAsync() => (await SaveCoreAsync(statusOverride: null)).IsOk;
+
+    public Task<HardwareResult> SaveLightingAsync(CancellationToken ct = default) =>
+        SaveCoreAsync($"Keyboard lighting saved ({_selectedLayer}).", ct);
+
+    public Task<HardwareResult> SaveModeLedRulesAsync(CancellationToken ct = default) =>
+        SaveCoreAsync($"Mode LED saved for {ModeVisuals.GetDisplayName(_selectedModeLedTarget)}.", ct);
+
+    /// <summary>Saves keyboard lighting (active scenario) and all five Mode-LED rules in one config write.</summary>
+    private async Task<HardwareResult> SaveCoreAsync(string? statusOverride, CancellationToken ct = default)
     {
-        AppConfig current = _host.CurrentConfig;
-        ScenarioProfile active = ResolveActiveScenario(current);
-
-        var staticZones = new KeyboardZones(
-            ParseOrDefault(StaticZone1Hex, active.Lighting.StaticZones.Zone1),
-            ParseOrDefault(StaticZone2Hex, active.Lighting.StaticZones.Zone2),
-            ParseOrDefault(StaticZone3Hex, active.Lighting.StaticZones.Zone3),
-            ParseOrDefault(StaticZone4Hex, active.Lighting.StaticZones.Zone4),
-            StaticBrightness);
-
-        var pulsar = new PulsarEffectConfig(
-            SelectedPulsarEffect,
-            PulsarSpeed,
-            PulsarBrightness,
-            PulsarDirection,
-            ParseOrDefault(PulsarColorHex, active.Lighting.Pulsar.Color));
-
         List<RgbTimelineKeyframe> keyframes = TimelineKeyframes.Select(k => k.ToCore()).ToList();
         var swParams = new SoftwareEffectParameters(
             SoftwareSpeed,
@@ -350,6 +484,11 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
         byte swBri = SoftwareBrightness;
         int swFps = SoftwareFpsCap;
         bool pauseOnBat = PauseSoftwareOnBattery;
+        bool restoreOnExit = RestoreStockModeLedOnExit;
+        StoreWorkingModeLedRule();
+        Dictionary<ThermalMode, ModeLedRule> ledRules = new(_workingModeLedRules);
+
+        MarkClean();
 
         HardwareResult res = await _host.UpdateAndApplyConfigAsync(cfg =>
         {
@@ -384,28 +523,15 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
                     : s)
                 .ToList();
 
-            return cfg with { Scenarios = nextScenarios };
-        }, ct);
-
-        _marshalToUi(() => StatusMessage = res.IsOk ? $"Keyboard lighting saved ({layer})." : (res.Message ?? "Failed saving lighting."));
-        return res;
-    }
-
-    public async Task<HardwareResult> SaveModeLedRulesAsync(CancellationToken ct = default)
-    {
-        ThermalMode targetMode = SelectedModeLedTarget;
-        var rule = new ModeLedRule(ModeLedCode, SelectedModeLedEffect, ModeLedEffectSpeed);
-        bool restoreOnExit = RestoreStockModeLedOnExit;
-
-        HardwareResult res = await _host.UpdateAndApplyConfigAsync(cfg =>
-        {
-            var nextRules = new Dictionary<ThermalMode, ModeLedRule>(cfg.Global.ModeLedRules)
+            var nextRules = new Dictionary<ThermalMode, ModeLedRule>(cfg.Global.ModeLedRules);
+            foreach ((ThermalMode mode, ModeLedRule rule) in ledRules)
             {
-                [targetMode] = rule,
-            };
+                nextRules[mode] = rule;
+            }
 
             return cfg with
             {
+                Scenarios = nextScenarios,
                 Global = cfg.Global with
                 {
                     ModeLedRules = nextRules,
@@ -414,7 +540,15 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
             };
         }, ct);
 
-        _marshalToUi(() => StatusMessage = res.IsOk ? $"Mode LED saved for {targetMode}." : (res.Message ?? "Failed saving Mode LED."));
+        _marshalToUi(() =>
+        {
+            if (!res.IsOk)
+            {
+                MarkDirty();
+            }
+
+            SetStatus(res, statusOverride ?? "Lighting and Mode LED saved and applied.", "Failed saving lighting.");
+        });
         return res;
     }
 
@@ -431,6 +565,14 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
         _host.ConfigChanged -= OnHostConfigChanged;
     }
 
+    private void StoreWorkingModeLedRule()
+    {
+        if (!IsLoading)
+        {
+            _workingModeLedRules[_selectedModeLedTarget] = new ModeLedRule(_modeLedCode, _selectedModeLedEffect, _modeLedEffectSpeed);
+        }
+    }
+
     private void AddTimelineKeyframe()
     {
         string hex = RgbColor.TryParseHex(NewKeyframeColorHex, out _) ? NewKeyframeColorHex : "#00AEC7";
@@ -444,6 +586,7 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
             SmoothTransition = NewKeyframeSmooth,
         });
         SelectedKeyframeIndex = TimelineKeyframes.Count - 1;
+        MarkDirty();
     }
 
     private void RemoveSelectedKeyframe()
@@ -453,6 +596,7 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
             int idx = SelectedKeyframeIndex;
             TimelineKeyframes.RemoveAt(idx);
             SelectedKeyframeIndex = TimelineKeyframes.Count == 0 ? -1 : Math.Clamp(idx, 0, TimelineKeyframes.Count - 1);
+            MarkDirty();
         }
     }
 
@@ -463,6 +607,7 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
             int idx = SelectedKeyframeIndex;
             TimelineKeyframes.Move(idx, idx - 1);
             SelectedKeyframeIndex = idx - 1;
+            MarkDirty();
         }
     }
 
@@ -473,6 +618,7 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
             int idx = SelectedKeyframeIndex;
             TimelineKeyframes.Move(idx, idx + 1);
             SelectedKeyframeIndex = idx + 1;
+            MarkDirty();
         }
     }
 
@@ -493,21 +639,21 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
         }
     });
 
-    private void OnHostConfigChanged(AppConfig _) => _marshalToUi(LoadFromRuntime);
+    private void OnHostConfigChanged(AppConfig _) => _marshalToUi(OnExternalConfigChanged);
 
-    private void LoadFromRuntime()
+    protected override void ReloadFromRuntime()
     {
         if (_disposed)
         {
             return;
         }
 
-        _isSyncing = true;
-        try
+        using (BeginLoad())
         {
             AppConfig cfg = _host.CurrentConfig;
             ScenarioProfile active = ResolveActiveScenario(cfg);
             KeyboardLightingConfig l = active.Lighting;
+            EditingScenarioName = active.Name;
 
             IsEcAvailable = _host.EcClient.IsAvailable;
             SelectedLayer = l.ActiveLayer;
@@ -544,31 +690,37 @@ public sealed class RgbStudioViewModel : ViewModelBase, IDisposable
             }
 
             RestoreStockModeLedOnExit = cfg.Global.RestoreStockModeLedOnExit;
+            _workingModeLedRules.Clear();
+            foreach ((ThermalMode mode, ModeLedRule rule) in cfg.Global.ModeLedRules)
+            {
+                _workingModeLedRules[mode] = rule;
+            }
+
             LoadModeLedForTarget();
 
             RgbEngineState state = _host.RgbAnimationEngine.CurrentState;
             PreviewZones = state.CurrentZones.Brightness > 0 ? state.CurrentZones : l.StaticZones;
         }
-        finally
-        {
-            _isSyncing = false;
-        }
+
+        MarkClean();
     }
 
     private void LoadModeLedForTarget()
     {
-        AppConfig cfg = _host.CurrentConfig;
-        if (cfg.Global.ModeLedRules.TryGetValue(SelectedModeLedTarget, out ModeLedRule? rule))
+        using (BeginLoad())
         {
-            ModeLedCode = rule.PresetCode;
-            SelectedModeLedEffect = rule.Effect;
-            ModeLedEffectSpeed = rule.EffectSpeed;
-        }
-        else
-        {
-            ModeLedCode = 3;
-            SelectedModeLedEffect = ModeLedEffect.Static;
-            ModeLedEffectSpeed = 0;
+            if (_workingModeLedRules.TryGetValue(SelectedModeLedTarget, out ModeLedRule? rule))
+            {
+                ModeLedCode = rule.PresetCode;
+                SelectedModeLedEffect = rule.Effect;
+                ModeLedEffectSpeed = rule.EffectSpeed;
+            }
+            else
+            {
+                ModeLedCode = ThermalModeMap.ToStockLedCode(SelectedModeLedTarget);
+                SelectedModeLedEffect = ModeLedEffect.Static;
+                ModeLedEffectSpeed = 0;
+            }
         }
     }
 

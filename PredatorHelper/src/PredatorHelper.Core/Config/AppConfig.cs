@@ -139,7 +139,8 @@ public sealed record ScenarioProfile(
     KeyboardLightingConfig Lighting,
     int? RefreshRateOverrideHz,
     bool LockWindowsKey,
-    List<string> LinkedExecutables);
+    List<string> LinkedExecutables,
+    bool UseFixedFanSpeed = false);
 
 public sealed record GlobalHardwareConfig(
     bool BatteryChargeLimit80,

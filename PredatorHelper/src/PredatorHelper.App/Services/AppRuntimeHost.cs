@@ -201,6 +201,46 @@ public sealed class AppRuntimeHost : IDisposable
     public AcerServiceManager ServiceManager { get; }
     public TaskSchedulerHelper TaskScheduler { get; }
 
+    /// <summary>True when running with in-memory simulated hardware (<c>--simulate</c>).</summary>
+    public bool IsSimulated { get; private init; }
+
+    /// <summary>Where Acer service startup types are backed up before the kill-switch runs.</summary>
+    public string ServiceBackupJsonPath { get; private init; } = AcerServiceManager.DefaultBackupJsonPath;
+
+    /// <summary>Where the inpoutx64.sys EC driver backup lives.</summary>
+    public string InpoutBackupPath { get; private init; } = AcerServiceManager.DefaultInpoutBackupPath;
+
+    /// <summary>
+    /// Builds a runtime backed entirely by <see cref="Simulation.SimulatedHardware"/> with config and
+    /// backups redirected into <paramref name="sandboxDirectory"/>. Never touches real hardware or services.
+    /// </summary>
+    public static AppRuntimeHost CreateSimulated(string sandboxDirectory)
+    {
+        var sim = new Simulation.SimulatedHardware(sandboxDirectory);
+        return new AppRuntimeHost(
+            new AppConfigStore(sim.ConfigPath),
+            sim.GamingWmi,
+            sim.BatteryWmi,
+            sim.EcClient,
+            sim.NvApi,
+            sim.Display,
+            sim.PowerWatcher,
+            sim.SessionWatcher,
+            sim.RawInput,
+            sim.WinKey,
+            sim.ProcessProvider,
+            sim.ServiceBackend,
+            sim.TaskSchedulerBackend,
+            sim.ReadBatteryTelemetry,
+            sim.ReadCpuTelemetry,
+            sim.ReadNvmeSmart)
+        {
+            IsSimulated = true,
+            ServiceBackupJsonPath = sim.ServiceBackupJsonPath,
+            InpoutBackupPath = sim.InpoutBackupPath,
+        };
+    }
+
     public event Action<LiveHardwareSnapshot>? TelemetryUpdated;
     public event Action<AppConfig>? ConfigChanged;
     public event Action? PopupToggleRequested;

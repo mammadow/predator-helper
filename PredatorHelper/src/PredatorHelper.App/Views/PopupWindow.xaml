@@ -3,301 +3,427 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:infra="clr-namespace:PredatorHelper.App.Infrastructure"
         Title="PredatorHelper"
-        Width="436"
+        Width="424"
         SizeToContent="Height"
-        MaxHeight="720"
+        MaxHeight="760"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
         ResizeMode="NoResize"
         ShowInTaskbar="False"
         Topmost="True"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
         KeyDown="OnWindowKeyDown"
         Deactivated="OnWindowDeactivated">
     <Window.Resources>
         <infra:BoolToVisibilityConverter x:Key="BoolToVis" />
         <infra:InverseBoolConverter x:Key="InvBool" />
+        <infra:ModeToBrushConverter x:Key="ModeBrush" />
+        <infra:TemperatureToBrushConverter x:Key="TempBrush" />
+        <infra:HexToBrushConverter x:Key="HexBrush" />
+        <infra:EmptyToCollapsedConverter x:Key="EmptyToCollapsed" />
+
+        <Style x:Key="ModeSegment" TargetType="RadioButton" BasedOn="{StaticResource SegmentedRadioStyle}">
+            <Setter Property="GroupName" Value="PerfModes" />
+            <Setter Property="Padding" Value="2,8" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Command" Value="{Binding SelectModeCommand}" />
+        </Style>
+        <Style x:Key="FanSegment" TargetType="ToggleButton" BasedOn="{StaticResource SegmentedToggleStyle}">
+            <Setter Property="Padding" Value="2,6" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Command" Value="{Binding SelectFanModeCommand}" />
+        </Style>
+        <Style x:Key="StatValue" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+            <Setter Property="FontSize" Value="18" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Margin" Value="0,1,0,0" />
+        </Style>
+        <Style x:Key="StatDetail" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="Foreground" Value="{StaticResource TextMutedBrush}" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style x:Key="StatLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="10.5" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="{StaticResource TextSubtleBrush}" />
+        </Style>
     </Window.Resources>
 
-    <Border Background="{StaticResource BgBaseBrush}"
-            BorderBrush="{StaticResource BorderSubtleBrush}"
-            BorderThickness="1"
-            CornerRadius="12"
-            Padding="14">
-        <StackPanel>
-            <!-- Conflict / InpOut Recovery Banner -->
-            <Border Visibility="{Binding HasConflictingAcerServices, Converter={StaticResource BoolToVis}}"
-                    Background="#33F59E0B"
-                    BorderBrush="{StaticResource AccentAmberBrush}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="10,8"
-                    Margin="0,0,0,10">
-                <DockPanel LastChildFill="True">
-                    <Button DockPanel.Dock="Right"
-                            Content="Disable Now..."
-                            Command="{Binding OpenAcerServicesCommand}"
-                            Style="{StaticResource AccentButtonStyle}"
-                            Margin="8,0,0,0"
-                            Padding="10,4" />
-                    <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="Conflicting Acer Services Running" FontWeight="SemiBold" Foreground="{StaticResource AccentAmberBrush}" />
-                        <TextBlock Text="PredatorSense / AASSvc can override modes, fans, or Mode LED." FontSize="11" TextWrapping="Wrap" Foreground="{StaticResource TextPrimaryBrush}" />
-                    </StackPanel>
-                </DockPanel>
-            </Border>
+    <Grid Margin="10">
+        <!-- Shadow lives on a sibling so text inside the card keeps crisp ClearType rendering. -->
+        <Border Background="{StaticResource BgBaseBrush}" CornerRadius="12">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="18" ShadowDepth="3" Opacity="0.55" Color="Black" />
+            </Border.Effect>
+        </Border>
 
-            <Border Visibility="{Binding ShowInpoutRecoveryNotice, Converter={StaticResource BoolToVis}}"
-                    Background="#33EF4444"
-                    BorderBrush="{StaticResource AccentRedBrush}"
-                    BorderThickness="1"
-                    CornerRadius="8"
-                    Padding="10,8"
-                    Margin="0,0,0,10">
-                <DockPanel>
-                    <Button DockPanel.Dock="Right"
-                            Content="Recover EC"
-                            Command="{Binding OpenAcerServicesCommand}"
-                            Margin="8,0,0,0" />
-                    <TextBlock Text="inpoutx64 EC driver not active — open Acer Services to re-register backup." TextWrapping="Wrap" VerticalAlignment="Center" />
-                </DockPanel>
-            </Border>
+        <Border Background="{StaticResource BgBaseBrush}"
+                BorderBrush="{StaticResource BorderStrongBrush}"
+                BorderThickness="1"
+                CornerRadius="12">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
 
-            <!-- Header -->
-            <DockPanel Margin="0,0,0,10">
-                <Border DockPanel.Dock="Right"
-                        Background="{StaticResource BgSurfaceBrush}"
-                        CornerRadius="6"
-                        Padding="8,4"
-                        VerticalAlignment="Center">
-                    <TextBlock Text="{Binding PowerBadgeText}" FontSize="11" Foreground="{StaticResource AccentCyanBrush}" FontWeight="SemiBold" />
-                </Border>
-                <StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="PredatorHelper" FontSize="16" FontWeight="Bold" />
-                        <Border Visibility="{Binding IsAutoMatchedScenario, Converter={StaticResource BoolToVis}}"
-                                Background="#2600AEC7"
-                                BorderBrush="{StaticResource AccentCyanBrush}"
-                                BorderThickness="1"
-                                CornerRadius="4"
-                                Padding="5,1"
-                                Margin="8,0,0,0"
-                                VerticalAlignment="Center">
-                            <TextBlock Text="AUTO" FontSize="10" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" />
-                        </Border>
-                    </StackPanel>
-                    <ComboBox ItemsSource="{Binding Scenarios}"
-                              SelectedItem="{Binding SelectedBaseScenario}"
-                              DisplayMemberPath="Name"
-                              IsEnabled="{Binding IsAutoMatchedScenario, Converter={StaticResource InvBool}}"
-                              Margin="0,4,10,0"
-                              Height="26"
-                              Background="{StaticResource BgSurfaceBrush}"
-                              Foreground="{StaticResource TextPrimaryBrush}" />
-                </StackPanel>
-            </DockPanel>
+                <!-- ===================== Header ===================== -->
+                <StackPanel Grid.Row="0" Margin="14,12,14,8">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Style="{StaticResource PillBorderStyle}" ToolTip="Power source">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Style="{StaticResource IconText}" FontSize="11" Margin="0,0,5,0" Foreground="{StaticResource AccentGreenBrush}" Text="&#xE945;"
+                                               Visibility="{Binding IsOnAcPower, Converter={StaticResource BoolToVis}}" />
+                                    <TextBlock Style="{StaticResource IconText}" FontSize="11" Margin="0,0,5,0" Foreground="{StaticResource AccentAmberBrush}" Text="&#xE859;"
+                                               Visibility="{Binding IsOnAcPower, Converter={StaticResource BoolToVis}, ConverterParameter=Invert}" />
+                                    <TextBlock Text="{Binding PowerBadgeText}" FontSize="11" FontWeight="SemiBold" />
+                                </StackPanel>
+                            </Border>
+                            <Button Style="{StaticResource IconButtonStyle}"
+                                    Tag="&#xE711;"
+                                    Margin="6,0,0,0"
+                                    ToolTip="Close (Esc)"
+                                    Click="OnCloseClick" />
+                        </StackPanel>
 
-            <!-- Telemetry Summary -->
-            <Border Style="{StaticResource CardBorderStyle}">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                    </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding CpuSummaryText}" FontWeight="SemiBold" Margin="0,0,6,4" />
-                    <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding GpuSummaryText}" FontWeight="SemiBold" Margin="6,0,0,4" />
-                    <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding FanRpmSummaryText}" Foreground="{StaticResource TextMutedBrush}" FontSize="11" />
-                    <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding PowerBatteryText}" Foreground="{StaticResource TextMutedBrush}" FontSize="11" />
-                </Grid>
-            </Border>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="10" Height="10" Margin="0,0,8,0" VerticalAlignment="Center"
+                                     Fill="{Binding SelectedMode, Converter={StaticResource ModeBrush}}" />
+                            <TextBlock Text="PredatorHelper" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <Border Style="{StaticResource PillBorderStyle}"
+                                    Margin="8,0,0,0"
+                                    Padding="6,1"
+                                    Background="{StaticResource AccentAmberSoftBrush}"
+                                    BorderBrush="{StaticResource AccentAmberBrush}"
+                                    Visibility="{Binding IsSimulated, Converter={StaticResource BoolToVis}}"
+                                    ToolTip="Preview mode: no hardware is touched. Settings live in a temporary sandbox.">
+                                <TextBlock Text="SIMULATED" FontSize="9.5" FontWeight="Bold" Foreground="{StaticResource AccentAmberBrush}" />
+                            </Border>
+                        </StackPanel>
+                    </DockPanel>
 
-            <!-- Mode Selector -->
-            <Border Style="{StaticResource CardBorderStyle}">
-                <StackPanel>
-                    <DockPanel Margin="0,0,0,6">
+                    <!-- Scenario picker -->
+                    <DockPanel Margin="0,10,0,0">
+                        <TextBlock Text="Scenario" Style="{StaticResource LabelText}" Width="58" Margin="0" VerticalAlignment="Center" />
                         <Border DockPanel.Dock="Right"
-                                Background="{StaticResource BgSurfaceBrush}"
-                                BorderBrush="{StaticResource BorderSubtleBrush}"
-                                BorderThickness="1"
-                                CornerRadius="4"
-                                Padding="6,2"
-                                VerticalAlignment="Center">
-                            <TextBlock Text="{Binding AppliedGpuOcBadgeText, StringFormat=GPU OC: {0}}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource AccentAmberBrush}" />
+                                Style="{StaticResource PillBorderStyle}"
+                                Margin="8,0,0,0"
+                                Padding="6,1"
+                                Background="{StaticResource AccentCyanSoftBrush}"
+                                BorderBrush="{StaticResource AccentCyanBrush}"
+                                Visibility="{Binding IsAutoMatchedScenario, Converter={StaticResource BoolToVis}}"
+                                ToolTip="{Binding AutoMatchedTooltip}">
+                            <TextBlock Text="AUTO" FontSize="9.5" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" />
                         </Border>
-                        <TextBlock Text="Performance Mode" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
+                        <ComboBox ItemsSource="{Binding Scenarios}"
+                                  SelectedItem="{Binding SelectedBaseScenario}"
+                                  DisplayMemberPath="Name"
+                                  IsEnabled="{Binding IsAutoMatchedScenario, Converter={StaticResource InvBool}}"
+                                  ToolTip="Scenarios bundle a mode, fans, lighting and display settings. Linked games switch them automatically." />
                     </DockPanel>
-                    <UniformGrid Columns="5" Margin="0,0,0,2">
-                        <RadioButton GroupName="PerfModes"
-                                     Content="Eco"
-                                     Style="{StaticResource SegmentedRadioStyle}"
-                                     IsChecked="{Binding IsEcoMode, Mode=OneWay}"
-                                     Command="{Binding SelectModeCommand}"
-                                     CommandParameter="Eco"
-                                     Padding="4,6"
-                                     Margin="0,0,3,0" />
-                        <RadioButton GroupName="PerfModes"
-                                     Content="Quiet"
-                                     Style="{StaticResource SegmentedRadioStyle}"
-                                     IsChecked="{Binding IsQuietMode, Mode=OneWay}"
-                                     Command="{Binding SelectModeCommand}"
-                                     CommandParameter="Quiet"
-                                     Padding="4,6"
-                                     Margin="2,0,3,0" />
-                        <RadioButton GroupName="PerfModes"
-                                     Content="Balanced"
-                                     Style="{StaticResource SegmentedRadioStyle}"
-                                     IsChecked="{Binding IsBalancedMode, Mode=OneWay}"
-                                     Command="{Binding SelectModeCommand}"
-                                     CommandParameter="Balanced"
-                                     Padding="4,6"
-                                     Margin="2,0,3,0" />
-                        <RadioButton GroupName="PerfModes"
-                                     Content="Perf"
-                                     ToolTip="Performance"
-                                     Style="{StaticResource SegmentedRadioStyle}"
-                                     IsChecked="{Binding IsPerformanceMode, Mode=OneWay}"
-                                     Command="{Binding SelectModeCommand}"
-                                     CommandParameter="Performance"
-                                     Padding="4,6"
-                                     Margin="2,0,3,0" />
-                        <RadioButton GroupName="PerfModes"
-                                     Content="Turbo"
-                                     Style="{StaticResource SegmentedRadioStyle}"
-                                     IsChecked="{Binding IsTurboMode, Mode=OneWay}"
-                                     IsEnabled="{Binding IsTurboAllowed}"
-                                     ToolTip="AC power required for Turbo mode"
-                                     ToolTipService.ShowOnDisabled="True"
-                                     Command="{Binding SelectModeCommand}"
-                                     CommandParameter="Turbo"
-                                     Padding="4,6"
-                                     Margin="3,0,0,0" />
-                    </UniformGrid>
                 </StackPanel>
-            </Border>
 
-            <!-- Fan Mode -->
-            <Border Style="{StaticResource CardBorderStyle}">
-                <StackPanel>
-                    <DockPanel Margin="0,0,0,6">
-                        <Button DockPanel.Dock="Right" Content="Fans &amp; GPU OC..." Command="{Binding OpenFansGpuCommand}" Padding="8,2" FontSize="11" />
-                        <TextBlock Text="Fans" FontSize="11" Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
-                    </DockPanel>
-                    <UniformGrid Columns="3">
-                        <ToggleButton Content="Auto"
-                                      Style="{StaticResource SegmentedToggleStyle}"
-                                      IsChecked="{Binding IsAutoFanMode, Mode=OneWay}"
-                                      Command="{Binding SelectFanModeCommand}"
-                                      CommandParameter="Auto"
-                                      Margin="0,0,4,0" />
-                        <ToggleButton Content="Max"
-                                      Style="{StaticResource SegmentedToggleStyle}"
-                                      IsChecked="{Binding IsMaxFanMode, Mode=OneWay}"
-                                      Command="{Binding SelectFanModeCommand}"
-                                      CommandParameter="Max"
-                                      Margin="2,0,2,0" />
-                        <ToggleButton Content="Custom Curve"
-                                      Style="{StaticResource SegmentedToggleStyle}"
-                                      IsChecked="{Binding IsCustomFanMode, Mode=OneWay}"
-                                      Command="{Binding SelectFanModeCommand}"
-                                      CommandParameter="Custom"
-                                      Margin="4,0,0,0" />
-                    </UniformGrid>
-                </StackPanel>
-            </Border>
-
-            <!-- Display, Battery & Lighting Quick Toggles -->
-            <Border Style="{StaticResource CardBorderStyle}">
-                <StackPanel>
-                    <Grid Margin="0,0,0,8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="12" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0">
-                            <TextBlock Text="Refresh Rate" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,3" />
-                            <ComboBox ItemsSource="{Binding RefreshRateOptions}"
-                                      SelectedItem="{Binding SelectedRefreshOption}"
-                                      DisplayMemberPath="Label"
-                                      Height="26" />
-                        </StackPanel>
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Text="Blue Light Filter" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,3" />
-                            <ComboBox ItemsSource="{Binding BlueLightLevels}"
-                                      SelectedItem="{Binding SelectedBlueLight}"
-                                      Height="26" />
-                        </StackPanel>
-                    </Grid>
-
-                    <DockPanel Margin="0,0,0,6">
-                        <TextBlock DockPanel.Dock="Right" Text="{Binding GpuModeText, StringFormat=MUX: {0}}" FontSize="11" Foreground="{StaticResource AccentCyanBrush}" VerticalAlignment="Center" />
-                        <CheckBox Content="80% Battery Charge Limit"
-                                  IsChecked="{Binding BatteryChargeLimit80}"
-                                  IsEnabled="{Binding CanToggleChargeLimit}" />
-                    </DockPanel>
-
-                    <Border Background="{StaticResource BgBaseBrush}" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Padding="8" Margin="0,0,0,6">
-                        <StackPanel>
-                            <DockPanel Margin="0,0,0,4">
-                                <Button DockPanel.Dock="Right" Content="RGB Studio..." Command="{Binding OpenRgbStudioCommand}" Padding="8,2" FontSize="11" />
-                                <CheckBox Content="Keyboard Lighting" IsChecked="{Binding KeyboardLightingEnabled}" VerticalAlignment="Center" />
-                            </DockPanel>
-                            <DockPanel Margin="0,2,0,4">
-                                <TextBlock DockPanel.Dock="Right" Text="{Binding LightingBrightness, StringFormat={}{0}%}" FontSize="11" Margin="8,0,0,0" VerticalAlignment="Center" />
-                                <Slider Minimum="0"
-                                        Maximum="100"
-                                        TickFrequency="5"
-                                        Value="{Binding LightingBrightness, Mode=TwoWay}"
-                                        MouseLeftButtonUp="OnBrightnessSliderCommit"
-                                        MouseWheel="OnBrightnessSliderWheelCommit"
-                                        PreviewKeyUp="OnBrightnessSliderKeyUp" />
-                            </DockPanel>
+                <!-- ===================== Body ===================== -->
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="14,0,14,0">
+                    <StackPanel>
+                        <!-- Banners -->
+                        <Border Style="{StaticResource WarningBannerStyle}"
+                                Visibility="{Binding HasConflictingAcerServices, Converter={StaticResource BoolToVis}}">
                             <DockPanel>
-                                <Border DockPanel.Dock="Right" Background="{StaticResource BgSurfaceBrush}" CornerRadius="4" Padding="6,2" VerticalAlignment="Center" MaxWidth="195">
-                                    <TextBlock Text="{Binding ModeLedStatusText}" FontSize="10" Foreground="{StaticResource TextMutedBrush}" TextTrimming="CharacterEllipsis" />
-                                </Border>
-                                <ItemsControl ItemsSource="{Binding QuickColorSwatches}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <StackPanel Orientation="Horizontal" />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Button ToolTip="{Binding Name}"
-                                                    Command="{Binding DataContext.ApplyQuickColorCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                    CommandParameter="{Binding}"
-                                                    Width="20"
-                                                    Height="20"
-                                                    Margin="0,0,5,0"
-                                                    Padding="0">
-                                                <Border CornerRadius="10" Width="14" Height="14" Background="{Binding Hex}" />
-                                            </Button>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
+                                <Button DockPanel.Dock="Right"
+                                        Content="Fix…"
+                                        Command="{Binding OpenAcerServicesCommand}"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        Padding="12,4"
+                                        Margin="10,0,0,0"
+                                        VerticalAlignment="Center" />
+                                <TextBlock DockPanel.Dock="Left" Style="{StaticResource IconText}" Text="&#xE7BA;" Foreground="{StaticResource AccentAmberBrush}" Margin="0,0,10,0" VerticalAlignment="Top" />
+                                <StackPanel>
+                                    <TextBlock Text="Acer services are fighting for control" FontWeight="SemiBold" Foreground="{StaticResource AccentAmberBrush}" />
+                                    <TextBlock Style="{StaticResource HintText}" Foreground="{StaticResource TextPrimaryBrush}"
+                                               Text="PredatorSense services can override your mode, fans and Mode LED." />
+                                </StackPanel>
                             </DockPanel>
-                        </StackPanel>
-                    </Border>
-                    <CheckBox Content="Start with Windows (--minimized)" IsChecked="{Binding AutoStartEnabled}" />
-                </StackPanel>
-            </Border>
+                        </Border>
 
-            <!-- Secondary Windows Navigation -->
-            <UniformGrid Columns="3" Margin="0,2,0,6">
-                <Button Content="Scenarios" Command="{Binding OpenScenariosCommand}" Margin="0,0,4,0" />
-                <Button Content="Monitoring" Command="{Binding OpenMonitoringCommand}" Margin="2,0,2,0" />
-                <Button Content="Acer Services" Command="{Binding OpenAcerServicesCommand}" Margin="4,0,0,0" />
-            </UniformGrid>
+                        <Border Style="{StaticResource ErrorBannerStyle}"
+                                Visibility="{Binding ShowInpoutRecoveryNotice, Converter={StaticResource BoolToVis}}">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right"
+                                        Content="Recover…"
+                                        Command="{Binding OpenAcerServicesCommand}"
+                                        Padding="12,4"
+                                        Margin="10,0,0,0"
+                                        VerticalAlignment="Center" />
+                                <TextBlock DockPanel.Dock="Left" Style="{StaticResource IconText}" Text="&#xEA39;" Foreground="{StaticResource AccentRedBrush}" Margin="0,0,10,0" VerticalAlignment="Top" />
+                                <StackPanel>
+                                    <TextBlock Text="EC driver not running" FontWeight="SemiBold" Foreground="#FFFCA5A5" />
+                                    <TextBlock Style="{StaticResource HintText}" Foreground="{StaticResource TextPrimaryBrush}"
+                                               Text="Software RGB and Mode LED are paused. A driver backup is available to restore." />
+                                </StackPanel>
+                            </DockPanel>
+                        </Border>
 
-            <TextBlock Text="{Binding StatusMessage}"
-                       Foreground="{StaticResource TextMutedBrush}"
-                       FontSize="11"
-                       TextTrimming="CharacterEllipsis" />
-        </StackPanel>
-    </Border>
+                        <!-- Live stats -->
+                        <UniformGrid Columns="4" Margin="0,0,0,10">
+                            <Border Style="{StaticResource StatTileStyle}" Margin="0,0,4,0" ToolTip="CPU package temperature, clock and load">
+                                <StackPanel>
+                                    <TextBlock Text="CPU" Style="{StaticResource StatLabel}" />
+                                    <TextBlock Text="{Binding CpuTempText}" Style="{StaticResource StatValue}"
+                                               Foreground="{Binding CpuTempC, Converter={StaticResource TempBrush}}" />
+                                    <TextBlock Text="{Binding CpuDetailText}" Style="{StaticResource StatDetail}" />
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource StatTileStyle}" Margin="2,0,2,0" ToolTip="GPU temperature, clock and load">
+                                <StackPanel>
+                                    <TextBlock Text="GPU" Style="{StaticResource StatLabel}" />
+                                    <TextBlock Text="{Binding GpuTempText}" Style="{StaticResource StatValue}"
+                                               Foreground="{Binding GpuTempC, Converter={StaticResource TempBrush}}" />
+                                    <TextBlock Text="{Binding GpuDetailText}" Style="{StaticResource StatDetail}" />
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource StatTileStyle}" Margin="2,0,2,0" ToolTip="Fan speeds in RPM">
+                                <StackPanel>
+                                    <TextBlock Text="FANS (RPM)" Style="{StaticResource StatLabel}" />
+                                    <DockPanel Margin="0,3,0,0">
+                                        <TextBlock Text="CPU" Style="{StaticResource StatDetail}" Width="26" />
+                                        <TextBlock Text="{Binding CpuFanRpmText}" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                    </DockPanel>
+                                    <DockPanel Margin="0,1,0,0">
+                                        <TextBlock Text="GPU" Style="{StaticResource StatDetail}" Width="26" />
+                                        <TextBlock Text="{Binding GpuFanRpmText}" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource StatTileStyle}" Margin="4,0,0,0" ToolTip="Battery charge and power draw">
+                                <StackPanel>
+                                    <TextBlock Text="BATTERY" Style="{StaticResource StatLabel}" />
+                                    <TextBlock Text="{Binding BatteryPercentText}" Style="{StaticResource StatValue}" />
+                                    <TextBlock Text="{Binding BatteryDetailText}" Style="{StaticResource StatDetail}" />
+                                </StackPanel>
+                            </Border>
+                        </UniformGrid>
+
+                        <!-- Performance mode -->
+                        <Border Style="{StaticResource CardBorderStyle}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <Border DockPanel.Dock="Right"
+                                            Style="{StaticResource PillBorderStyle}"
+                                            Padding="6,1"
+                                            Visibility="{Binding HasActiveGpuOc, Converter={StaticResource BoolToVis}}"
+                                            ToolTip="GPU overclock applied by the active mode. Edit it in Fans &amp; GPU.">
+                                        <TextBlock Text="{Binding AppliedGpuOcBadgeText, StringFormat=GPU OC {0}}" FontSize="10" FontWeight="SemiBold" Foreground="{StaticResource AccentAmberBrush}" />
+                                    </Border>
+                                    <TextBlock Text="Performance mode" Style="{StaticResource SectionTitleText}" />
+                                    <TextBlock Text="  1–5" Style="{StaticResource HintText}" Foreground="{StaticResource TextSubtleBrush}" VerticalAlignment="Bottom"
+                                               ToolTip="Press 1–5 while this panel is open to switch modes" />
+                                </DockPanel>
+                                <UniformGrid Columns="5">
+                                    <RadioButton Content="Eco" Style="{StaticResource ModeSegment}" CommandParameter="Eco"
+                                                 IsChecked="{Binding IsEcoMode, Mode=OneWay}"
+                                                 Tag="{Binding Converter={StaticResource ModeBrush}, ConverterParameter=Eco}"
+                                                 ToolTip="Eco (1): lowest power and quietest fans for long battery life." />
+                                    <RadioButton Content="Quiet" Style="{StaticResource ModeSegment}" CommandParameter="Quiet"
+                                                 IsChecked="{Binding IsQuietMode, Mode=OneWay}"
+                                                 Tag="{Binding Converter={StaticResource ModeBrush}, ConverterParameter=Quiet}"
+                                                 ToolTip="Quiet (2): reduced power limits with quiet fans." />
+                                    <RadioButton Content="Balanced" Style="{StaticResource ModeSegment}" CommandParameter="Balanced"
+                                                 IsChecked="{Binding IsBalancedMode, Mode=OneWay}"
+                                                 Tag="{Binding Converter={StaticResource ModeBrush}, ConverterParameter=Balanced}"
+                                                 ToolTip="Balanced (3): everyday default." />
+                                    <RadioButton Content="Perf" Style="{StaticResource ModeSegment}" CommandParameter="Performance"
+                                                 IsChecked="{Binding IsPerformanceMode, Mode=OneWay}"
+                                                 Tag="{Binding Converter={StaticResource ModeBrush}, ConverterParameter=Performance}"
+                                                 ToolTip="Performance (4): higher power limits for games and heavy work." />
+                                    <RadioButton Content="Turbo" Style="{StaticResource ModeSegment}" CommandParameter="Turbo" Margin="0"
+                                                 IsChecked="{Binding IsTurboMode, Mode=OneWay}"
+                                                 IsEnabled="{Binding IsTurboAllowed}"
+                                                 Tag="{Binding Converter={StaticResource ModeBrush}, ConverterParameter=Turbo}"
+                                                 ToolTip="{Binding TurboTooltip}"
+                                                 ToolTipService.ShowOnDisabled="True" />
+                                </UniformGrid>
+                                <TextBlock Text="{Binding ActiveModeDescription}" Style="{StaticResource HintText}" Margin="0,8,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Fans -->
+                        <Border Style="{StaticResource CardBorderStyle}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <Button DockPanel.Dock="Right" Content="Edit curves &amp; GPU OC…" Style="{StaticResource LinkButtonStyle}"
+                                            Command="{Binding OpenFansGpuCommand}" />
+                                    <TextBlock Text="Fans" Style="{StaticResource SectionTitleText}" />
+                                </DockPanel>
+                                <UniformGrid Columns="4">
+                                    <ToggleButton Content="Auto" Style="{StaticResource FanSegment}" CommandParameter="Auto"
+                                                  IsChecked="{Binding IsAutoFanMode, Mode=OneWay}" />
+                                    <ToggleButton Content="Max" Style="{StaticResource FanSegment}" CommandParameter="Max"
+                                                  IsChecked="{Binding IsMaxFanMode, Mode=OneWay}" />
+                                    <ToggleButton Content="Curve" Style="{StaticResource FanSegment}" CommandParameter="Curve"
+                                                  IsChecked="{Binding IsCustomFanMode, Mode=OneWay}" />
+                                    <ToggleButton Content="Fixed" Style="{StaticResource FanSegment}" CommandParameter="Fixed" Margin="0"
+                                                  IsChecked="{Binding IsFixedFanMode, Mode=OneWay}" />
+                                </UniformGrid>
+                                <TextBlock Text="{Binding FanChoiceDescription}" Style="{StaticResource HintText}" Margin="0,8,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Keyboard lighting -->
+                        <Border Style="{StaticResource CardBorderStyle}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,4">
+                                    <Button DockPanel.Dock="Right" Content="RGB Studio…" Style="{StaticResource LinkButtonStyle}"
+                                            Command="{Binding OpenRgbStudioCommand}" Margin="12,0,0,0" />
+                                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding KeyboardLightingEnabled}" Margin="0">
+                                        <TextBlock Text="Keyboard lighting" Style="{StaticResource SectionTitleText}" />
+                                    </CheckBox>
+                                </DockPanel>
+
+                                <DockPanel Margin="0,6,0,8" IsEnabled="{Binding KeyboardLightingEnabled}">
+                                    <TextBlock DockPanel.Dock="Left" Style="{StaticResource IconText}" Text="&#xE706;" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,10,0" />
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding LightingBrightness, StringFormat={}{0}%}" Width="36" TextAlignment="Right" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                    <Slider Minimum="0"
+                                            Maximum="100"
+                                            SmallChange="5"
+                                            LargeChange="10"
+                                            Value="{Binding LightingBrightness, Mode=TwoWay}"
+                                            VerticalAlignment="Center"
+                                            AutomationProperties.Name="Keyboard brightness"
+                                            ToolTip="Drag, click or scroll to change brightness"
+                                            infra:SliderBehaviors.CommitCommand="{Binding CommitLightingBrightnessCommand}"
+                                            infra:SliderBehaviors.EnableMouseWheel="True" />
+                                </DockPanel>
+
+                                <DockPanel>
+                                    <TextBlock DockPanel.Dock="Left" Text="Quick color" Style="{StaticResource LabelText}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                    <ItemsControl ItemsSource="{Binding QuickColorSwatches}" VerticalAlignment="Center">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Button ToolTip="{Binding Name}"
+                                                        AutomationProperties.Name="{Binding Name}"
+                                                        Command="{Binding DataContext.ApplyQuickColorCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                        CommandParameter="{Binding}"
+                                                        Width="24"
+                                                        Height="24"
+                                                        Margin="0,0,6,0"
+                                                        Padding="0"
+                                                        Cursor="Hand">
+                                                    <Button.Template>
+                                                        <ControlTemplate TargetType="Button">
+                                                            <Grid>
+                                                                <Ellipse x:Name="Ring" Stroke="Transparent" StrokeThickness="2" />
+                                                                <Ellipse Margin="4" Fill="{Binding Hex, Converter={StaticResource HexBrush}}" />
+                                                            </Grid>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsMouseOver" Value="True">
+                                                                    <Setter TargetName="Ring" Property="Stroke" Value="{StaticResource TextPrimaryBrush}" />
+                                                                </Trigger>
+                                                                <Trigger Property="IsKeyboardFocused" Value="True">
+                                                                    <Setter TargetName="Ring" Property="Stroke" Value="{StaticResource AccentCyanBrush}" />
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </Button.Template>
+                                                </Button>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </DockPanel>
+
+                                <TextBlock Text="{Binding ModeLedStatusText}" Style="{StaticResource HintText}" Margin="0,8,0,0"
+                                           Visibility="{Binding ModeLedStatusText, Converter={StaticResource EmptyToCollapsed}}" />
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Display & power -->
+                        <Border Style="{StaticResource CardBorderStyle}">
+                            <StackPanel>
+                                <DockPanel Margin="0,0,0,8">
+                                    <TextBlock DockPanel.Dock="Right" Style="{StaticResource HintText}" VerticalAlignment="Center"
+                                               Text="{Binding GpuModeText, StringFormat=GPU: {0}}"
+                                               ToolTip="Current GPU mode (MUX). Change it in the BIOS or NVIDIA Control Panel." />
+                                    <TextBlock Text="Display &amp; power" Style="{StaticResource SectionTitleText}" />
+                                </DockPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="10" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Refresh rate" Style="{StaticResource LabelText}" />
+                                        <ComboBox ItemsSource="{Binding RefreshRateOptions}"
+                                                  SelectedItem="{Binding SelectedRefreshOption}"
+                                                  DisplayMemberPath="Label" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Blue light filter" Style="{StaticResource LabelText}" />
+                                        <ComboBox ItemsSource="{Binding BlueLightLevels}"
+                                                  SelectedItem="{Binding SelectedBlueLight}" />
+                                    </StackPanel>
+                                </Grid>
+                                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                                          IsChecked="{Binding BatteryChargeLimit80}"
+                                          IsEnabled="{Binding CanToggleChargeLimit}"
+                                          ToolTip="Stops charging at 80% to slow battery wear when you're mostly plugged in. Unavailable during calibration."
+                                          ToolTipService.ShowOnDisabled="True">
+                                    <StackPanel>
+                                        <TextBlock Text="Limit charging to 80%" />
+                                        <TextBlock Text="Extends battery lifespan when you're usually plugged in" Style="{StaticResource HintText}" FontSize="10.5" />
+                                    </StackPanel>
+                                </CheckBox>
+                                <CheckBox Style="{StaticResource ToggleSwitchStyle}"
+                                          IsChecked="{Binding AutoStartEnabled}"
+                                          Margin="0,6,0,0"
+                                          ToolTip="Starts minimized to the tray when you sign in.">
+                                    <TextBlock Text="Start with Windows" />
+                                </CheckBox>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- ===================== Footer ===================== -->
+                <Border Grid.Row="2"
+                        Background="{StaticResource BgCardBrush}"
+                        BorderBrush="{StaticResource BorderSubtleBrush}"
+                        BorderThickness="0,1,0,0"
+                        CornerRadius="0,0,12,12"
+                        Padding="14,10,14,10">
+                    <StackPanel>
+                        <UniformGrid Columns="5">
+                            <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE9CA;" Content="Fans &amp; GPU" Command="{Binding OpenFansGpuCommand}" Margin="0,0,4,0"
+                                    ToolTip="Fan curves, fixed fan speed and per-mode GPU overclock" />
+                            <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE790;" Content="RGB Studio" Command="{Binding OpenRgbStudioCommand}" Margin="0,0,4,0"
+                                    ToolTip="Keyboard zones, effects and Mode LED colors" />
+                            <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE7FC;" Content="Scenarios" Command="{Binding OpenScenariosCommand}" Margin="0,0,4,0"
+                                    ToolTip="Per-game profiles and hotkey settings" />
+                            <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE9D9;" Content="Monitor" Command="{Binding OpenMonitoringCommand}" Margin="0,0,4,0"
+                                    ToolTip="Live sensors, battery health and SSD health" />
+                            <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE90F;" Content="Services" Command="{Binding OpenAcerServicesCommand}"
+                                    ToolTip="Acer services and the EC driver" />
+                        </UniformGrid>
+                        <DockPanel Margin="2,8,2,0" Visibility="{Binding StatusMessage, Converter={StaticResource EmptyToCollapsed}}">
+                            <TextBlock DockPanel.Dock="Left" Style="{StaticResource StatusGlyphStyle}" />
+                            <TextBlock Text="{Binding StatusMessage}" Style="{StaticResource StatusTextStyle}" />
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Border>
+    </Grid>
 </Window>

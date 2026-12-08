@@ -14,13 +14,53 @@ public sealed record ServiceRowItem(
     string State,
     string StartType)
 {
+    private static readonly Dictionary<string, string> Descriptions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["AASSvc"] = "Acer agent behind PredatorSense. Fights PredatorHelper over modes and fans.",
+        ["ASMSvc"] = "Acer system monitor service used by PredatorSense.",
+        ["AcerLightingService"] = "Acer keyboard lighting service. Overrides your RGB settings.",
+        ["AcerCCAgentSvis"] = "Acer Care Center background agent.",
+        ["AcerQAAgentSvis"] = "Acer Quick Access background agent.",
+        ["AcerDIAgentSvis"] = "Acer device information agent.",
+        ["AcerServiceSvc"] = "Generic Acer support service.",
+        ["AcerARTAIMMXService"] = "Acer PurifiedVoice / AI noise reduction.",
+        ["AcerARTAIMMXDriverService"] = "Driver helper for Acer PurifiedVoice.",
+        ["AcerPixyService"] = "Acer webcam effects helper.",
+        ["Killer Network Service"] = "Killer network traffic prioritization.",
+        ["KAPSService"] = "Killer analytics service.",
+        ["KNDBWM"] = "Killer bandwidth manager driver service.",
+        ["inpoutx64"] = "Kernel driver PredatorHelper uses to talk to the embedded controller.",
+    };
+
     public bool IsRunning => Exists && string.Equals(State, "Running", StringComparison.OrdinalIgnoreCase);
     public bool IsEnabled => Exists && !string.Equals(StartType, "disabled", StringComparison.OrdinalIgnoreCase);
-    public string StatusSummary => Exists ? $"{State} · StartType={StartType}" : "Not installed";
+    public bool IsDisabled => Exists && !IsEnabled;
+
+    public string Description => Descriptions.TryGetValue(ServiceName, out string? d) ? d : string.Empty;
+
+    public string StatusSummary => !Exists
+        ? "Not installed"
+        : $"{State} · {FriendlyStartType}";
+
+    public string FriendlyStartType => StartType.Trim().ToLowerInvariant() switch
+    {
+        "auto" or "automatic" => "starts with Windows",
+        "demand" or "manual" => "starts when needed",
+        "disabled" => "disabled",
+        "kernel_driver" or "kernel" => "kernel driver",
+        "" => "start type unknown",
+        _ => StartType,
+    };
+
+    /// <summary>Status dot color: green running, amber stopped-but-enabled, gray disabled/missing.</summary>
+    public string DotHex => !Exists
+        ? "#3F4859"
+        : IsRunning ? "#22C55E" : IsEnabled ? "#F59E0B" : "#6B7280";
+
     public string ToggleLabel => IsRunning || IsEnabled ? "Disable" : "Enable";
 }
 
-public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
+public sealed class AcerServicesViewModel : ViewModelBase, IDisposable, IConfirmingViewModel
 {
     private readonly AppRuntimeHost _host;
     private readonly Action<Action> _marshalToUi;
@@ -34,7 +74,6 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     private bool _hasServiceBackup;
     private bool _hasInpoutBackup;
     private bool _isBusy;
-    private string _statusMessage = string.Empty;
 
     public AcerServicesViewModel(
         AppRuntimeHost host,
@@ -51,21 +90,63 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
             ? AcerServiceManager.DefaultInpoutBackupPath
             : inpoutBackupPath;
 
-        RefreshCommand = new RelayCommand(() => _ = RunBackgroundAsync(RefreshStatuses));
-        DisableBloatwareCommand = new RelayCommand(() => _ = RunBackgroundAsync(() => _ = DisableBloatware()), () => !IsBusy);
-        RestoreBloatwareCommand = new RelayCommand(() => _ = RunBackgroundAsync(() => _ = RestoreBloatware()), () => !IsBusy);
+        RefreshCommand = new RelayCommand(() => _ = RunBackgroundAsync(RefreshStatuses), () => !IsBusy);
+        DisableBloatwareCommand = new RelayCommand(() =>
+        {
+            if (Ask(new ConfirmationRequest(
+                    "Disable Acer services?",
+                    "Stops the Acer services that fight PredatorHelper for fans, modes and lighting, and sets them to Disabled. "
+                    + "Their current state is backed up first, so 'Restore Acer services' puts everything back.",
+                    "Back up & disable",
+                    IsDestructive: true)))
+            {
+                _ = RunBackgroundAsync(() => _ = DisableBloatware());
+            }
+        }, () => !IsBusy);
+        RestoreBloatwareCommand = new RelayCommand(() =>
+        {
+            if (Ask(new ConfirmationRequest(
+                    "Restore Acer services?",
+                    "Puts the Acer services back the way they were before you disabled them. PredatorSense may start fighting PredatorHelper again.",
+                    "Restore")))
+            {
+                _ = RunBackgroundAsync(() => _ = RestoreBloatware());
+            }
+        }, () => !IsBusy && HasServiceBackup);
         BackupInpoutCommand = new RelayCommand(() => _ = RunBackgroundAsync(() => _ = BackupInpoutDriver()), () => !IsBusy);
-        RecoverInpoutCommand = new RelayCommand(() => _ = RunBackgroundAsync(() => _ = RecoverInpoutDriver()), () => !IsBusy);
+        RecoverInpoutCommand = new RelayCommand(() =>
+        {
+            if (Ask(new ConfirmationRequest(
+                    "Recover the EC driver?",
+                    "Copies the backed-up inpoutx64.sys into Windows\\System32\\drivers and registers it as a kernel driver that starts with Windows. "
+                    + "Use this only if the EC shows as unavailable after removing PredatorSense.",
+                    "Recover driver")))
+            {
+                _ = RunBackgroundAsync(() => _ = RecoverInpoutDriver());
+            }
+        }, () => !IsBusy && HasInpoutBackup);
         ToggleOptionalServiceCommand = new RelayCommand(p =>
         {
-            if (p is ServiceRowItem row)
+            if (p is not ServiceRowItem row)
             {
-                _ = RunBackgroundAsync(() => _ = SetOptionalServiceEnabled(row.ServiceName, !(row.IsRunning || row.IsEnabled)));
+                return;
+            }
+
+            bool enable = !(row.IsRunning || row.IsEnabled);
+            if (enable || Ask(new ConfirmationRequest(
+                    $"Disable {row.ServiceName}?",
+                    $"Stops {row.ServiceName} and sets it to Disabled. You can turn it back on here at any time.",
+                    "Disable",
+                    IsDestructive: true)))
+            {
+                _ = RunBackgroundAsync(() => _ = SetOptionalServiceEnabled(row.ServiceName, enable));
             }
         }, _ => !IsBusy);
 
         RefreshStatuses();
     }
+
+    public Func<ConfirmationRequest, bool>? Confirm { get; set; }
 
     public ObservableCollection<ServiceRowItem> BloatwareServices { get; } = [];
     public ObservableCollection<ServiceRowItem> OptionalServices { get; } = [];
@@ -98,14 +179,28 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     public bool HasServiceBackup
     {
         get => _hasServiceBackup;
-        private set => SetProperty(ref _hasServiceBackup, value);
+        private set
+        {
+            if (SetProperty(ref _hasServiceBackup, value))
+            {
+                RestoreBloatwareCommand.RaiseCanExecuteChanged();
+            }
+        }
     }
 
     public bool HasInpoutBackup
     {
         get => _hasInpoutBackup;
-        private set => SetProperty(ref _hasInpoutBackup, value);
+        private set
+        {
+            if (SetProperty(ref _hasInpoutBackup, value))
+            {
+                RecoverInpoutCommand.RaiseCanExecuteChanged();
+            }
+        }
     }
+
+    public string BackupLocationText => $"Backups: {Path.GetDirectoryName(_backupJsonPath)}";
 
     public bool IsBusy
     {
@@ -114,6 +209,7 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
         {
             if (SetProperty(ref _isBusy, value))
             {
+                RefreshCommand.RaiseCanExecuteChanged();
                 DisableBloatwareCommand.RaiseCanExecuteChanged();
                 RestoreBloatwareCommand.RaiseCanExecuteChanged();
                 BackupInpoutCommand.RaiseCanExecuteChanged();
@@ -124,14 +220,8 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     }
 
     public string EcDriverBannerText => IsEcAvailable
-        ? "IT5570E EC Driver (inpoutx64) is active — 30 Hz software RGB & Mode-LED control enabled."
-        : "inpoutx64 EC Driver unavailable — if you uninstalled PredatorSense, click 'Recover & Register inpoutx64'.";
-
-    public string StatusMessage
-    {
-        get => _statusMessage;
-        private set => SetProperty(ref _statusMessage, value);
-    }
+        ? "EC driver (inpoutx64) is working. Software RGB effects and Mode LED control are available."
+        : "EC driver (inpoutx64) isn't available. If you removed PredatorSense, back up the driver first, then use Recover driver.";
 
     public void RefreshStatuses()
     {
@@ -177,9 +267,7 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     {
         HardwareResult res = _host.ServiceManager.DisableAcerBloatware(_backupJsonPath);
         RefreshStatuses();
-        SetStatus(res.IsOk
-            ? $"Backed up & disabled conflicting Acer services ({Path.GetFileName(_backupJsonPath)})."
-            : (res.Message ?? "Failed disabling Acer bloatware."));
+        Report(res, "Acer services backed up and disabled.", "Failed disabling Acer services.");
         return res;
     }
 
@@ -187,9 +275,7 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     {
         HardwareResult res = _host.ServiceManager.RestoreAcerBloatware(_backupJsonPath);
         RefreshStatuses();
-        SetStatus(res.IsOk
-            ? "Restored Acer services from backup."
-            : (res.Message ?? "Failed restoring Acer services."));
+        Report(res, "Acer services restored from backup.", "Failed restoring Acer services.");
         return res;
     }
 
@@ -197,9 +283,7 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     {
         HardwareResult res = _host.ServiceManager.SetOptionalServiceEnabled(serviceName, enabled);
         RefreshStatuses();
-        SetStatus(res.IsOk
-            ? $"Optional service '{serviceName}' {(enabled ? "enabled" : "disabled")}."
-            : (res.Message ?? $"Failed updating '{serviceName}'."));
+        Report(res, $"{serviceName} {(enabled ? "enabled" : "disabled")}.", $"Failed updating {serviceName}.");
         return res;
     }
 
@@ -207,9 +291,7 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
     {
         HardwareResult res = _host.ServiceManager.BackupInpoutDriver(_inpoutBackupPath);
         RefreshStatuses();
-        SetStatus(res.IsOk
-            ? $"Backed up inpoutx64.sys to {_inpoutBackupPath}."
-            : (res.Message ?? "Failed backing up inpoutx64.sys."));
+        Report(res, $"Backed up inpoutx64.sys to {_inpoutBackupPath}.", "Failed backing up inpoutx64.sys.");
         return res;
     }
 
@@ -219,15 +301,21 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
         if (!regRes.IsOk)
         {
             RefreshStatuses();
-            SetStatus(regRes.Message ?? "Failed registering inpoutx64 driver.");
+            Report(regRes, string.Empty, "Failed registering inpoutx64 driver.");
             return regRes;
         }
 
         HardwareResult initRes = _host.EcClient.Initialize();
         RefreshStatuses();
-        SetStatus(initRes.IsOk
-            ? "inpoutx64 restored, registered as KERNEL_DRIVER (Auto), and EC initialized."
-            : $"Driver registered, EC init reported: {initRes.Message}");
+        if (initRes.IsOk)
+        {
+            Report(initRes, "EC driver restored and registered. Software RGB and Mode LED are available again.", null);
+        }
+        else
+        {
+            Report($"Driver registered, but the EC didn't respond yet: {initRes.Message}. A restart usually fixes this.", StatusKind.Warning);
+        }
+
         return initRes;
     }
 
@@ -244,11 +332,21 @@ public sealed class AcerServicesViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void SetStatus(string text) => _marshalToUi(() =>
+    private bool Ask(ConfirmationRequest request) => UserPrompt.Ask(Confirm, request);
+
+    private void Report(HardwareResult res, string okMessage, string? failFallback) => _marshalToUi(() =>
     {
         if (!_disposed)
         {
-            StatusMessage = text;
+            SetStatus(res, okMessage, failFallback);
+        }
+    });
+
+    private void Report(string text, StatusKind kind) => _marshalToUi(() =>
+    {
+        if (!_disposed)
+        {
+            SetStatus(text, kind);
         }
     });
 

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using PredatorHelper.App.Infrastructure;
@@ -7,17 +8,33 @@ namespace PredatorHelper.App;
 
 public partial class App : Application
 {
+    private const string SimulatedMutexName = @"Local\PredatorHelper_Simulated_SingleInstance";
+    private const string SimulatedWakeupEventName = @"Local\PredatorHelper_Simulated_ShowPopupEvent";
+
     private SingleInstanceGuard? _singleInstanceGuard;
     private AppRuntimeHost? _runtimeHost;
     private TrayIconHost? _trayIconHost;
     private WindowCoordinator? _windowCoordinator;
     private int _cleanedUp;
 
+    /// <summary>
+    /// <c>--simulate</c> (alias <c>--preview</c>) runs the full UI on in-memory simulated hardware with
+    /// a sandboxed config, so the app can be previewed without touching WMI, the EC, NVAPI or services.
+    /// </summary>
+    internal static bool IsSimulateArg(string arg) =>
+        string.Equals(arg, "--simulate", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(arg, "--preview", StringComparison.OrdinalIgnoreCase);
+
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
 
-        _singleInstanceGuard = new SingleInstanceGuard();
+        bool simulate = e.Args.Any(IsSimulateArg);
+        bool startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
+
+        _singleInstanceGuard = simulate
+            ? new SingleInstanceGuard(SimulatedMutexName, SimulatedWakeupEventName)
+            : new SingleInstanceGuard();
         if (!_singleInstanceGuard.IsPrimaryInstance)
         {
             _singleInstanceGuard.SignalPrimaryWakeup();
@@ -30,18 +47,33 @@ public partial class App : Application
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
         SessionEnding += OnSessionEnding;
 
-        _runtimeHost = new AppRuntimeHost();
-        _trayIconHost = new TrayIconHost();
+        if (simulate)
+        {
+            string sandbox = Path.Combine(Path.GetTempPath(), "PredatorHelper-Simulated");
+            CrashLog.LogDirectory = Path.Combine(sandbox, "logs");
+            _runtimeHost = AppRuntimeHost.CreateSimulated(sandbox);
+        }
+        else
+        {
+            _runtimeHost = new AppRuntimeHost();
+        }
+
+        _trayIconHost = new TrayIconHost(simulate ? "PredatorHelper (Simulated)" : "PredatorHelper");
         _trayIconHost.ExitRequested += () => Shutdown(0);
         _windowCoordinator = new WindowCoordinator(_runtimeHost, _trayIconHost);
 
         _singleInstanceGuard.WakeupRequested += () => Dispatcher.BeginInvoke(() => _windowCoordinator?.ShowPopup());
         _singleInstanceGuard.StartListeningForWakeups();
 
-        _ = await _runtimeHost.InitializeAsync();
+        try
+        {
+            _ = await _runtimeHost.InitializeAsync();
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("Startup", ex, "Runtime initialization failed");
+        }
 
-        bool startMinimized = e.Args.Any(a =>
-            string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
         if (!startMinimized)
         {
             _windowCoordinator.ShowPopup();
@@ -56,12 +88,36 @@ public partial class App : Application
 
     private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e) => CleanupRuntime();
 
-    private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e) => CleanupRuntime();
+    private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        CrashLog.Write("UI thread", e.Exception, "Unhandled exception");
 
-    private void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e) => CleanupRuntime();
+        // Hardware safety restore first, then tell the user what happened before the process exits.
+        CleanupRuntime();
+        try
+        {
+            MessageBox.Show(
+                "PredatorHelper hit an unexpected error and has restored fans, GPU clocks and the Mode LED to firmware defaults.\n\n" +
+                $"Details were saved to:\n{CrashLog.LogFilePath}",
+                "PredatorHelper",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+        catch
+        {
+            // Never let the crash dialog itself throw.
+        }
+    }
+
+    private void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
+    {
+        CrashLog.Write("Background thread", e.ExceptionObject as Exception, "Unhandled exception");
+        CleanupRuntime();
+    }
 
     private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
     {
+        CrashLog.Write("Task", e.Exception, "Unobserved task exception");
         e.SetObserved();
     }
 

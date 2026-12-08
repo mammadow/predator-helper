@@ -11,9 +11,16 @@ using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.App.ViewModels;
 
-public sealed record ScenarioOption(string Id, string Name);
+public sealed record ScenarioOption(string Id, string Name)
+{
+    // The combo box selection area falls back to ToString(); show the name, not the record dump.
+    public override string ToString() => Name;
+}
 
-public sealed record RefreshRateOption(int? Hz, string Label);
+public sealed record RefreshRateOption(int? Hz, string Label)
+{
+    public override string ToString() => Label;
+}
 
 public sealed record QuickColorSwatch(string Name, string Hex);
 
@@ -39,7 +46,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
     private ScenarioOption? _selectedBaseScenario;
     private bool _isOnAcPower = true;
     private ThermalMode _selectedMode = ThermalMode.Balanced;
-    private FanMode _selectedFanMode = FanMode.Auto;
+    private FanChoice _selectedFanChoice = FanChoice.Auto;
     private int? _selectedRefreshHz;
     private BlueLightLevel _selectedBlueLight = BlueLightLevel.Off;
     private bool _batteryChargeLimit80;
@@ -53,11 +60,17 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
     private bool _hasActiveGpuOc;
     private string _gpuModeText = "Unavailable";
     private string _modeLedStatusText = "Mode LED: cyan · Static";
-    private string _cpuSummaryText = "CPU -- °C · -- MHz";
-    private string _gpuSummaryText = "GPU -- °C · -- MHz";
-    private string _fanRpmSummaryText = "Fans -- / -- RPM";
-    private string _powerBatteryText = "Battery --%";
-    private string _statusMessage = string.Empty;
+    private int? _cpuTempC;
+    private int? _gpuTempC;
+    private string _cpuTempText = "--";
+    private string _gpuTempText = "--";
+    private string _cpuDetailText = "-- GHz · --%";
+    private string _gpuDetailText = "-- MHz · --%";
+    private string _cpuFanRpmText = "--";
+    private string _gpuFanRpmText = "--";
+    private string _batteryPercentText = "--%";
+    private string _batteryDetailText = "Battery";
+    private string _autoMatchedTooltip = string.Empty;
 
     public MainPopupViewModel(
         AppRuntimeHost host,
@@ -101,9 +114,9 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
 
         SelectFanModeCommand = new RelayCommand(p =>
         {
-            if (TryParseFanMode(p, out FanMode fanMode))
+            if (FanChoiceMap.TryParse(p, out FanChoice choice))
             {
-                _ = SetFanModeAsync(fanMode);
+                _ = SetFanChoiceAsync(choice);
             }
         });
 
@@ -121,6 +134,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             }
         });
         ApplyLightingBrightnessCommand = new RelayCommand(() => _ = SetLightingBrightnessAsync(_lightingBrightness));
+        CommitLightingBrightnessCommand = new RelayCommand(_ => CommitLightingBrightness());
 
         OpenFansGpuCommand = new RelayCommand(() => _openFansGpu());
         OpenRgbStudioCommand = new RelayCommand(() => _openRgbStudio());
@@ -133,6 +147,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         _host.ScenarioEngine.StateChanged += OnScenarioStateChanged;
 
         SyncFromRuntime();
+        RefreshSystemState();
     }
 
     public ObservableCollection<ScenarioOption> Scenarios { get; } = [];
@@ -144,6 +159,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
     public RelayCommand SelectFanModeCommand { get; }
     public RelayCommand ApplyQuickColorCommand { get; }
     public RelayCommand ApplyLightingBrightnessCommand { get; }
+    public RelayCommand CommitLightingBrightnessCommand { get; }
     public RelayCommand OpenFansGpuCommand { get; }
     public RelayCommand OpenRgbStudioCommand { get; }
     public RelayCommand OpenScenariosCommand { get; }
@@ -168,6 +184,16 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         private set => SetProperty(ref _isAutoMatchedScenario, value);
     }
 
+    /// <summary>Explains why the scenario picker is locked while a linked game/app is running.</summary>
+    public string AutoMatchedTooltip
+    {
+        get => _autoMatchedTooltip;
+        private set => SetProperty(ref _autoMatchedTooltip, value);
+    }
+
+    /// <summary>True when running on simulated hardware (<c>--simulate</c>).</summary>
+    public bool IsSimulated => _host.IsSimulated;
+
     public ScenarioOption? SelectedBaseScenario
     {
         get => _selectedBaseScenario;
@@ -189,12 +215,16 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             {
                 OnPropertyChanged(nameof(IsTurboAllowed));
                 OnPropertyChanged(nameof(PowerBadgeText));
+                OnPropertyChanged(nameof(TurboTooltip));
             }
         }
     }
 
     public bool IsTurboAllowed => _isOnAcPower;
-    public string PowerBadgeText => _isOnAcPower ? "AC Power" : "Battery (Turbo disabled)";
+    public string PowerBadgeText => _isOnAcPower ? "AC Power" : "On Battery";
+    public string TurboTooltip => _isOnAcPower
+        ? "Turbo (5): maximum power limits, fans and GPU overclock."
+        : "Turbo needs AC power. Plug in the charger to enable it.";
 
     public ThermalMode SelectedMode
     {
@@ -208,9 +238,14 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
                 OnPropertyChanged(nameof(IsBalancedMode));
                 OnPropertyChanged(nameof(IsPerformanceMode));
                 OnPropertyChanged(nameof(IsTurboMode));
+                OnPropertyChanged(nameof(ActiveModeTitle));
+                OnPropertyChanged(nameof(ActiveModeDescription));
             }
         }
     }
+
+    public string ActiveModeTitle => $"{ModeVisuals.GetDisplayName(_selectedMode)} mode";
+    public string ActiveModeDescription => ModeVisuals.GetDescription(_selectedMode);
 
     public bool IsEcoMode => _selectedMode == ThermalMode.Eco;
     public bool IsQuietMode => _selectedMode == ThermalMode.Quiet;
@@ -248,23 +283,29 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         set => SetProperty(ref _lightingBrightness, Math.Clamp(value, (byte)0, (byte)100));
     }
 
-    public FanMode SelectedFanMode
+    public FanChoice SelectedFanChoice
     {
-        get => _selectedFanMode;
+        get => _selectedFanChoice;
         private set
         {
-            if (SetProperty(ref _selectedFanMode, value))
+            if (SetProperty(ref _selectedFanChoice, value))
             {
+                OnPropertyChanged(nameof(SelectedFanMode));
                 OnPropertyChanged(nameof(IsAutoFanMode));
                 OnPropertyChanged(nameof(IsMaxFanMode));
                 OnPropertyChanged(nameof(IsCustomFanMode));
+                OnPropertyChanged(nameof(IsFixedFanMode));
+                OnPropertyChanged(nameof(FanChoiceDescription));
             }
         }
     }
 
-    public bool IsAutoFanMode => _selectedFanMode == FanMode.Auto;
-    public bool IsMaxFanMode => _selectedFanMode == FanMode.Max;
-    public bool IsCustomFanMode => _selectedFanMode == FanMode.Custom;
+    public FanMode SelectedFanMode => FanChoiceMap.ToFanMode(_selectedFanChoice);
+    public bool IsAutoFanMode => _selectedFanChoice == FanChoice.Auto;
+    public bool IsMaxFanMode => _selectedFanChoice == FanChoice.Max;
+    public bool IsCustomFanMode => _selectedFanChoice == FanChoice.Curve;
+    public bool IsFixedFanMode => _selectedFanChoice == FanChoice.Fixed;
+    public string FanChoiceDescription => FanChoiceMap.Describe(_selectedFanChoice);
 
     public int? SelectedRefreshHz
     {
@@ -369,40 +410,58 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         private set => SetProperty(ref _showInpoutRecoveryNotice, value);
     }
 
-    public string CpuSummaryText
-    {
-        get => _cpuSummaryText;
-        private set => SetProperty(ref _cpuSummaryText, value);
-    }
-
-    public string GpuSummaryText
-    {
-        get => _gpuSummaryText;
-        private set => SetProperty(ref _gpuSummaryText, value);
-    }
-
-    public string FanRpmSummaryText
-    {
-        get => _fanRpmSummaryText;
-        private set => SetProperty(ref _fanRpmSummaryText, value);
-    }
-
-    public string PowerBatteryText
-    {
-        get => _powerBatteryText;
-        private set => SetProperty(ref _powerBatteryText, value);
-    }
-
-    public string StatusMessage
-    {
-        get => _statusMessage;
-        private set => SetProperty(ref _statusMessage, value);
-    }
+    public int? CpuTempC { get => _cpuTempC; private set => SetProperty(ref _cpuTempC, value); }
+    public int? GpuTempC { get => _gpuTempC; private set => SetProperty(ref _gpuTempC, value); }
+    public string CpuTempText { get => _cpuTempText; private set => SetProperty(ref _cpuTempText, value); }
+    public string GpuTempText { get => _gpuTempText; private set => SetProperty(ref _gpuTempText, value); }
+    public string CpuDetailText { get => _cpuDetailText; private set => SetProperty(ref _cpuDetailText, value); }
+    public string GpuDetailText { get => _gpuDetailText; private set => SetProperty(ref _gpuDetailText, value); }
+    public string CpuFanRpmText { get => _cpuFanRpmText; private set => SetProperty(ref _cpuFanRpmText, value); }
+    public string GpuFanRpmText { get => _gpuFanRpmText; private set => SetProperty(ref _gpuFanRpmText, value); }
+    public string BatteryPercentText { get => _batteryPercentText; private set => SetProperty(ref _batteryPercentText, value); }
+    public string BatteryDetailText { get => _batteryDetailText; private set => SetProperty(ref _batteryDetailText, value); }
 
     public void RefreshServiceConflictBanner()
     {
         HasConflictingAcerServices = _host.ServiceManager.HasConflictingAcerServicesRunning();
         ShowInpoutRecoveryNotice = !_host.EcClient.IsAvailable && File.Exists(_inpoutBackupPath);
+    }
+
+    /// <summary>
+    /// Refreshes state that needs service-control / Task Scheduler COM queries. Runs when the popup
+    /// opens instead of on every mode/config change so the UI thread stays responsive.
+    /// </summary>
+    public void RefreshSystemState()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        RefreshServiceConflictBanner();
+
+        _isSyncing = true;
+        try
+        {
+            HardwareResult<bool> autoStartRes = _host.TaskScheduler.IsAutoStartEnabled();
+            AutoStartEnabled = autoStartRes.IsOk && autoStartRes.Value;
+        }
+        finally
+        {
+            _isSyncing = false;
+        }
+    }
+
+    /// <summary>Popup keyboard shortcut: digits 1..5 pick Eco..Turbo.</summary>
+    public bool TrySelectModeByShortcut(int digit)
+    {
+        if (ModeVisuals.FromShortcutDigit(digit) is not ThermalMode mode)
+        {
+            return false;
+        }
+
+        _ = SetThermalModeAsync(mode);
+        return true;
     }
 
     public static string FormatGpuMode(HardwareResult<byte> raw) =>
@@ -542,7 +601,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         {
             _marshalToUi(() =>
             {
-                StatusMessage = "Turbo thermal mode requires AC power.";
+                SetStatus("Turbo needs AC power. Plug in the charger first.", StatusKind.Warning);
                 SyncFromRuntime();
             });
             return HardwareResult.Fail(HardwareStatus.RejectedByFirmware, "Turbo thermal mode requires AC power.");
@@ -556,20 +615,28 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             ct);
         _marshalToUi(() =>
         {
-            SetStatus(res, $"Mode set to {mode}.");
+            SetStatus(res, $"{ModeVisuals.GetDisplayName(mode)} mode applied.");
             SyncFromRuntime();
         });
         return res;
     }
 
-    public async Task<HardwareResult> SetFanModeAsync(FanMode fanMode, CancellationToken ct = default)
+    public Task<HardwareResult> SetFanModeAsync(FanMode fanMode, CancellationToken ct = default) =>
+        SetFanChoiceAsync(FanChoiceMap.FromFanMode(fanMode), ct);
+
+    public async Task<HardwareResult> SetFanChoiceAsync(FanChoice choice, CancellationToken ct = default)
     {
         HardwareResult res = await _host.UpdateAndApplyConfigAsync(
-            cfg => TransformEditableScenario(cfg, scenario => scenario with { FanMode = fanMode }),
+            cfg => TransformEditableScenario(cfg, scenario => FanChoiceMap.Apply(scenario, choice)),
             ct);
         _marshalToUi(() =>
         {
-            SetStatus(res, $"Fans set to {fanMode}.");
+            SetStatus(res, choice switch
+            {
+                FanChoice.Curve => "Fans now follow your custom curve.",
+                FanChoice.Fixed => "Fans set to your fixed speeds.",
+                _ => $"Fans set to {choice}.",
+            });
             SyncFromRuntime();
         });
         return res;
@@ -608,7 +675,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             const string msg = "Cannot toggle 80% charge limit while battery calibration is active.";
             _marshalToUi(() =>
             {
-                StatusMessage = msg;
+                SetStatus(msg, StatusKind.Warning);
                 SyncFromRuntime();
             });
             return HardwareResult.Fail(HardwareStatus.RejectedByFirmware, msg);
@@ -705,7 +772,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             _isSyncing = false;
         }
 
-        SetStatus(res, enabled ? "Auto-start scheduled task enabled." : "Auto-start scheduled task disabled.");
+        SetStatus(res, enabled ? "PredatorHelper will start with Windows." : "PredatorHelper will no longer start with Windows.");
         return res;
     }
 
@@ -739,16 +806,15 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             AppConfig cfg = _host.CurrentConfig;
             ActiveRuntimeState state = _host.ScenarioEngine.State;
 
-            Scenarios.Clear();
-            foreach (ScenarioProfile s in cfg.Scenarios)
-            {
-                Scenarios.Add(new ScenarioOption(s.Id, s.Name));
-            }
+            SyncScenarioOptions(cfg.Scenarios);
 
             ScenarioProfile active = ResolveEditableScenario(cfg);
             ActiveScenarioId = active.Id;
             ActiveScenarioName = active.Name;
             IsAutoMatchedScenario = state.IsAutoMatchedScenario;
+            AutoMatchedTooltip = state.IsAutoMatchedScenario
+                ? $"'{active.Name}' was switched on automatically because one of its linked apps is running. Close the app to pick a scenario manually."
+                : "Pick the scenario whose modes, fans, lighting and display settings you want to use.";
             SelectedBaseScenario = Scenarios.FirstOrDefault(s =>
                 string.Equals(s.Id, cfg.ActiveBaseScenarioId, StringComparison.OrdinalIgnoreCase))
                 ?? Scenarios.FirstOrDefault();
@@ -760,12 +826,19 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
 
             IsOnAcPower = _host.PowerWatcher.IsOnAcPower;
             SelectedMode = state.ActiveMode;
+
+            // One-way IsChecked bindings on the segmented buttons can be overwritten by a click the engine
+            // then rejected (e.g. Turbo on battery); re-raise so the visuals always match reality.
             OnPropertyChanged(nameof(IsEcoMode));
             OnPropertyChanged(nameof(IsQuietMode));
             OnPropertyChanged(nameof(IsBalancedMode));
             OnPropertyChanged(nameof(IsPerformanceMode));
             OnPropertyChanged(nameof(IsTurboMode));
-            SelectedFanMode = active.FanMode;
+            SelectedFanChoice = FanChoiceMap.FromScenario(active);
+            OnPropertyChanged(nameof(IsAutoFanMode));
+            OnPropertyChanged(nameof(IsMaxFanMode));
+            OnPropertyChanged(nameof(IsCustomFanMode));
+            OnPropertyChanged(nameof(IsFixedFanMode));
             KeyboardLightingEnabled = IsLightingActive(active.Lighting);
             LightingBrightness = GetActiveBrightness(active.Lighting);
 
@@ -793,15 +866,33 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             BatteryChargeLimit80 = cfg.Global.BatteryChargeLimit80;
             IsBatteryCalibrationActive = _host.BatteryCalibration.CurrentStatus.Phase == BatteryCalibrationPhase.ActiveInFirmware;
 
-            HardwareResult<bool> autoStartRes = _host.TaskScheduler.IsAutoStartEnabled();
-            AutoStartEnabled = autoStartRes.IsOk && autoStartRes.Value;
-
-            RefreshServiceConflictBanner();
             SyncTelemetry(_host.CurrentTelemetry);
         }
         finally
         {
             _isSyncing = false;
+        }
+    }
+
+    /// <summary>Updates the scenario picker in place so the ComboBox doesn't flicker or lose focus.</summary>
+    private void SyncScenarioOptions(IReadOnlyList<ScenarioProfile> scenarios)
+    {
+        bool same = Scenarios.Count == scenarios.Count;
+        for (int i = 0; same && i < scenarios.Count; i++)
+        {
+            same = string.Equals(Scenarios[i].Id, scenarios[i].Id, StringComparison.Ordinal) &&
+                   string.Equals(Scenarios[i].Name, scenarios[i].Name, StringComparison.Ordinal);
+        }
+
+        if (same)
+        {
+            return;
+        }
+
+        Scenarios.Clear();
+        foreach (ScenarioProfile s in scenarios)
+        {
+            Scenarios.Add(new ScenarioOption(s.Id, s.Name));
         }
     }
 
@@ -827,7 +918,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         }
 
         RefreshRateOptions.Clear();
-        RefreshRateOptions.Add(new RefreshRateOption(null, "Auto (Follow Scenario)"));
+        RefreshRateOptions.Add(new RefreshRateOption(null, "Auto (Windows default)"));
         foreach (int hz in rates.OrderBy(x => x))
         {
             RefreshRateOptions.Add(new RefreshRateOption(hz, $"{hz} Hz"));
@@ -841,24 +932,29 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        string cpuTemp = snap.Thermal is { CpuTempC: int ct } ? $"{ct} °C" : "-- °C";
-        string cpuClk = snap.Cpu is { EffectiveClockMhz: int mhz } ? $"{mhz} MHz" : "-- MHz";
+        CpuTempC = snap.Thermal?.CpuTempC;
+        CpuTempText = CpuTempC is int ct ? $"{ct}°" : "--";
+        string cpuClk = snap.Cpu is { EffectiveClockMhz: int mhz } ? $"{mhz / 1000.0:0.0} GHz" : "-- GHz";
         string cpuLoad = snap.Cpu is { UsagePercent: double pct } ? $"{pct:0}%" : "--%";
-        CpuSummaryText = $"CPU {cpuTemp} · {cpuClk} ({cpuLoad})";
+        CpuDetailText = $"{cpuClk} · {cpuLoad}";
 
-        string gpuTemp = snap.Gpu is { TemperatureC: int gt }
-            ? $"{gt} °C"
-            : snap.Thermal is { GpuTempC: int gt2 } ? $"{gt2} °C" : "-- °C";
-        string gpuClk = snap.Gpu is { CoreClockMhz: int gmhz } ? $"{gmhz} MHz" : "-- MHz";
-        GpuSummaryText = $"GPU {gpuTemp} · {gpuClk}";
+        GpuTempC = snap.Gpu?.TemperatureC ?? snap.Thermal?.GpuTempC;
+        GpuTempText = GpuTempC is int gt ? $"{gt}°" : "--";
+        string gpuClk = snap.Gpu is { CoreClockMhz: int gmhz } ? $"{gmhz / 1000.0:0.00} GHz" : "-- GHz";
+        string gpuLoad = snap.Gpu is { UtilizationPercent: int gu } ? $"{gu}%" : "--%";
+        GpuDetailText = $"{gpuClk} · {gpuLoad}";
 
-        FanRpmSummaryText = snap.Thermal is { CpuFanRpm: int cf, GpuFanRpm: int gf }
-            ? $"Fans: CPU {cf} · GPU {gf} RPM"
-            : "Fans: -- / -- RPM";
+        CpuFanRpmText = snap.Thermal?.CpuFanRpm is int cf ? $"{cf:N0}" : "--";
+        GpuFanRpmText = snap.Thermal?.GpuFanRpm is int gf ? $"{gf:N0}" : "--";
 
-        string batt = snap.Battery is { Percent: int bp } ? $"Battery {bp}%" : "Battery --%";
-        string ram = snap.WorkingSetMb > 0 ? $"App {snap.WorkingSetMb:0.0} MB" : "App -- MB";
-        PowerBatteryText = $"{batt} · {ram}";
+        BatteryPercentText = snap.Battery is { Percent: int bp } ? $"{bp}%" : "--%";
+        BatteryDetailText = snap.Battery switch
+        {
+            { OnAcPower: true, ChargeRateMw: > 0 } => "Charging",
+            { OnAcPower: true } => _batteryChargeLimit80 ? "Plugged in · 80% cap" : "Plugged in",
+            { OnAcPower: false } => "On battery",
+            _ => _isOnAcPower ? "Plugged in" : "On battery",
+        };
     }
 
     private static byte GetActiveBrightness(KeyboardLightingConfig lighting) =>
@@ -901,11 +997,6 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         return cfg with { Scenarios = nextScenarios };
     }
 
-    private void SetStatus(HardwareResult result, string okMessage)
-    {
-        StatusMessage = result.IsOk ? okMessage : (result.Message ?? "Operation failed.");
-    }
-
     private static bool TryParseThermalMode(object? parameter, out ThermalMode mode)
     {
         if (parameter is ThermalMode tm)
@@ -920,23 +1011,6 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         }
 
         mode = default;
-        return false;
-    }
-
-    private static bool TryParseFanMode(object? parameter, out FanMode fanMode)
-    {
-        if (parameter is FanMode fm)
-        {
-            fanMode = fm;
-            return true;
-        }
-
-        if (parameter is string s && Enum.TryParse(s, ignoreCase: true, out fanMode))
-        {
-            return true;
-        }
-
-        fanMode = default;
         return false;
     }
 }

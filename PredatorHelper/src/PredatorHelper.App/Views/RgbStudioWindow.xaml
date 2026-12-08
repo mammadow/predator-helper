@@ -1,307 +1,469 @@
 <Window x:Class="PredatorHelper.App.Views.RgbStudioWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:sys="clr-namespace:System;assembly=System.Runtime"
         xmlns:infra="clr-namespace:PredatorHelper.App.Infrastructure"
-        Title="PredatorHelper — RGB Studio"
-        Width="880"
-        Height="680"
+        Style="{StaticResource SecondaryWindowStyle}"
+        Title="RGB Studio · PredatorHelper"
+        Width="900"
+        Height="780"
         MinWidth="760"
         MinHeight="560"
-        Background="{StaticResource BgBaseBrush}"
         WindowStartupLocation="CenterScreen">
     <Window.Resources>
         <infra:BoolToVisibilityConverter x:Key="BoolToVis" />
+        <infra:EmptyToCollapsedConverter x:Key="EmptyToCollapsed" />
+        <infra:HexToBrushConverter x:Key="HexBrush" />
+
+        <x:Array x:Key="QuickHexColors" Type="sys:String">
+            <sys:String>#00AEC7</sys:String>
+            <sys:String>#EF4444</sys:String>
+            <sys:String>#F59E0B</sys:String>
+            <sys:String>#22C55E</sys:String>
+            <sys:String>#3B82F6</sys:String>
+            <sys:String>#A855F7</sys:String>
+            <sys:String>#EC4899</sys:String>
+            <sys:String>#FFFFFF</sys:String>
+        </x:Array>
+
+        <Style x:Key="LayerRadio" TargetType="RadioButton" BasedOn="{StaticResource SegmentedRadioStyle}">
+            <Setter Property="GroupName" Value="LightingLayer" />
+            <Setter Property="Padding" Value="10,8" />
+            <Setter Property="Margin" Value="0,0,6,0" />
+        </Style>
+        <Style x:Key="ValueText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="ZonePreview" TargetType="Border">
+            <Setter Property="Height" Value="46" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="BorderBrush" Value="{StaticResource BorderStrongBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+        <Style x:Key="ZoneLabel" TargetType="TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Center" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Foreground" Value="#FFFFFFFF" />
+            <Setter Property="Effect">
+                <Setter.Value>
+                    <DropShadowEffect BlurRadius="4" ShadowDepth="0" Opacity="0.9" Color="Black" />
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Color swatch + hex field. DataContext-free: set Tag to the hex binding target via the TextBox. -->
+        <DataTemplate x:Key="QuickColorChip">
+            <Button Width="22" Height="22" Margin="0,0,6,0" Padding="0" Cursor="Hand"
+                    ToolTip="{Binding}"
+                    Command="{Binding DataContext.SetAllStaticZonesCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                    CommandParameter="{Binding}">
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Ellipse x:Name="Ring" Stroke="Transparent" StrokeThickness="2" />
+                            <Ellipse Margin="4" Fill="{Binding Converter={StaticResource HexBrush}}" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Ring" Property="Stroke" Value="{StaticResource TextPrimaryBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Button.Template>
+            </Button>
+        </DataTemplate>
     </Window.Resources>
 
-    <Grid Margin="16">
+    <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- EC Status & Live 4-Zone + Mode LED Preview Bar -->
-        <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}">
-            <StackPanel>
-                <DockPanel Margin="0,0,0,10">
-                    <Border DockPanel.Dock="Right"
-                            Background="{StaticResource BgSurfaceBrush}"
-                            CornerRadius="6"
-                            Padding="8,4"
-                            VerticalAlignment="Center">
-                        <TextBlock Text="{Binding EcStatusText}" FontSize="11" Foreground="{StaticResource AccentCyanBrush}" />
-                    </Border>
-                    <TextBlock Text="Live 4-Zone &amp; Mode-Button Preview" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" />
-                </DockPanel>
-
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="120" />
-                    </Grid.ColumnDefinitions>
-
-                    <Border Grid.Column="0" Height="44" CornerRadius="6" Margin="0,0,6,0" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1">
-                        <Border.Background>
-                            <SolidColorBrush Color="{Binding PreviewZone1Color}" />
-                        </Border.Background>
-                        <TextBlock Text="Zone 1 (WASD)" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                    </Border>
-                    <Border Grid.Column="1" Height="44" CornerRadius="6" Margin="0,0,6,0" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1">
-                        <Border.Background>
-                            <SolidColorBrush Color="{Binding PreviewZone2Color}" />
-                        </Border.Background>
-                        <TextBlock Text="Zone 2 (Center)" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                    </Border>
-                    <Border Grid.Column="2" Height="44" CornerRadius="6" Margin="0,0,6,0" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1">
-                        <Border.Background>
-                            <SolidColorBrush Color="{Binding PreviewZone3Color}" />
-                        </Border.Background>
-                        <TextBlock Text="Zone 3 (Arrows)" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                    </Border>
-                    <Border Grid.Column="3" Height="44" CornerRadius="6" Margin="0,0,8,0" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1">
-                        <Border.Background>
-                            <SolidColorBrush Color="{Binding PreviewZone4Color}" />
-                        </Border.Background>
-                        <TextBlock Text="Zone 4 (Numpad)" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                    </Border>
-                    <Border Grid.Column="4" Height="44" CornerRadius="22" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1">
-                        <Border.Background>
-                            <SolidColorBrush Color="{Binding ModeLedPreviewColor}" />
-                        </Border.Background>
-                        <TextBlock Text="Mode LED" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#FFFFFFFF" />
-                    </Border>
-                </Grid>
-            </StackPanel>
+        <!-- ===================== Header ===================== -->
+        <Border Grid.Row="0" Style="{StaticResource HeaderBarStyle}">
+            <DockPanel>
+                <Border DockPanel.Dock="Right" Style="{StaticResource PillBorderStyle}" ToolTip="{Binding EcStatusText}">
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse Width="8" Height="8" Margin="0,0,6,0" Fill="{StaticResource AccentGreenBrush}"
+                                 Visibility="{Binding IsEcAvailable, Converter={StaticResource BoolToVis}}" />
+                        <Ellipse Width="8" Height="8" Margin="0,0,6,0" Fill="{StaticResource AccentAmberBrush}"
+                                 Visibility="{Binding ShowEcUnavailableBadge, Converter={StaticResource BoolToVis}}" />
+                        <TextBlock FontSize="11" Text="EC connected" Visibility="{Binding IsEcAvailable, Converter={StaticResource BoolToVis}}" />
+                        <TextBlock FontSize="11" Text="EC unavailable" Visibility="{Binding ShowEcUnavailableBadge, Converter={StaticResource BoolToVis}}" />
+                    </StackPanel>
+                </Border>
+                <StackPanel>
+                    <TextBlock Text="RGB Studio" Style="{StaticResource PageTitleText}" />
+                    <TextBlock Style="{StaticResource PageSubtitleText}">
+                        <Run Text="Keyboard lighting belongs to the" />
+                        <Run Text="{Binding EditingScenarioName, Mode=OneWay}" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}" />
+                        <Run Text="scenario. Mode LED colors apply to every scenario." />
+                    </TextBlock>
+                </StackPanel>
+            </DockPanel>
         </Border>
 
-        <!-- Layer Selection & Save -->
-        <DockPanel Grid.Row="1" Margin="0,0,0,10">
-            <Button DockPanel.Dock="Right" Content="Apply &amp; Save Keyboard Lighting" Command="{Binding SaveLightingCommand}" Style="{StaticResource AccentButtonStyle}" />
-            <StackPanel Orientation="Horizontal">
-                <ToggleButton Content="Hardware Static" Style="{StaticResource SegmentedToggleStyle}" IsChecked="{Binding IsHardwareStatic}" Margin="0,0,6,0" />
-                <ToggleButton Content="Hardware Pulsar" Style="{StaticResource SegmentedToggleStyle}" IsChecked="{Binding IsHardwarePulsar}" Margin="0,0,6,0" />
-                <ToggleButton Content="Software Effects (EC 30 Hz)" Style="{StaticResource SegmentedToggleStyle}" IsChecked="{Binding IsSoftwareEffect}" IsEnabled="{Binding IsEcAvailable}" />
-            </StackPanel>
-        </DockPanel>
+        <!-- ===================== Body ===================== -->
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="20,14,20,6">
+            <StackPanel>
+                <Border Style="{StaticResource WarningBannerStyle}"
+                        Visibility="{Binding ShowEcUnavailableBadge, Converter={StaticResource BoolToVis}}">
+                    <TextBlock Text="{Binding EcStatusText}" TextWrapping="Wrap" Foreground="{StaticResource AccentAmberBrush}" />
+                </Border>
 
-        <!-- 3 Studio Tabs -->
-        <TabControl Grid.Row="2" Background="{StaticResource BgCardBrush}" BorderBrush="{StaticResource BorderSubtleBrush}">
-            <!-- Tab 1: Hardware WMI -->
-            <TabItem Header="Hardware Static &amp; Pulsar">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="16" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-
-                        <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}">
-                            <StackPanel>
-                                <TextBlock Text="4-Zone Hardware Static" FontWeight="SemiBold" Margin="0,0,0,8" />
-                                <TextBlock Text="Zone 1 Hex (#RRGGBB)" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
-                                <TextBox Text="{Binding StaticZone1Hex, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,6" />
-                                <TextBlock Text="Zone 2 Hex" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
-                                <TextBox Text="{Binding StaticZone2Hex, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,6" />
-                                <TextBlock Text="Zone 3 Hex" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
-                                <TextBox Text="{Binding StaticZone3Hex, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,6" />
-                                <TextBlock Text="Zone 4 Hex" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
-                                <TextBox Text="{Binding StaticZone4Hex, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,8" />
-                                <DockPanel>
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding StaticBrightness, StringFormat={}{0}%}" />
-                                    <TextBlock Text="Static Brightness" Foreground="{StaticResource TextMutedBrush}" />
-                                </DockPanel>
-                                <Slider Minimum="0" Maximum="100" Value="{Binding StaticBrightness}" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}">
-                            <StackPanel>
-                                <TextBlock Text="Hardware Pulsar Effect (WMI)" FontWeight="SemiBold" Margin="0,0,0,8" />
-                                <TextBlock Text="Effect Mode" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
-                                <ComboBox ItemsSource="{Binding PulsarEffects}" SelectedItem="{Binding SelectedPulsarEffect}" Margin="0,2,0,8" Height="26" />
-                                <TextBlock Text="Pulsar Color Hex" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
-                                <TextBox Text="{Binding PulsarColorHex, UpdateSourceTrigger=PropertyChanged}" Margin="0,2,0,8" />
-                                <DockPanel>
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding PulsarSpeed}" />
-                                    <TextBlock Text="Speed (1..9)" Foreground="{StaticResource TextMutedBrush}" />
-                                </DockPanel>
-                                <Slider Minimum="1" Maximum="9" Value="{Binding PulsarSpeed}" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,6" />
-                                <DockPanel>
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding PulsarBrightness, StringFormat={}{0}%}" />
-                                    <TextBlock Text="Pulsar Brightness" Foreground="{StaticResource TextMutedBrush}" />
-                                </DockPanel>
-                                <Slider Minimum="0" Maximum="100" Value="{Binding PulsarBrightness}" Margin="0,0,0,6" />
-                                <DockPanel>
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding PulsarDirection}" />
-                                    <TextBlock Text="Direction (1=R, 2=L)" Foreground="{StaticResource TextMutedBrush}" />
-                                </DockPanel>
-                                <Slider Minimum="1" Maximum="2" Value="{Binding PulsarDirection}" TickFrequency="1" IsSnapToTickEnabled="True" />
-                            </StackPanel>
-                        </Border>
-                    </Grid>
-                </ScrollViewer>
-            </TabItem>
-
-            <!-- Tab 2: Software Effects & Custom Timeline -->
-            <TabItem Header="Software Effects &amp; Timeline">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14">
+                <!-- Live preview -->
+                <Border Style="{StaticResource CardBorderStyle}" Padding="16">
                     <StackPanel>
-                        <Border Style="{StaticResource CardBorderStyle}">
+                        <TextBlock Text="Live preview" Style="{StaticResource SectionTitleText}" Margin="0,0,0,10" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="110" />
+                            </Grid.ColumnDefinitions>
+                            <Border Grid.Column="0" Style="{StaticResource ZonePreview}" Margin="0,0,4,0" CornerRadius="8,2,2,8">
+                                <Border.Background><SolidColorBrush Color="{Binding PreviewZone1Color}" /></Border.Background>
+                                <TextBlock Text="Zone 1 · left" Style="{StaticResource ZoneLabel}" />
+                            </Border>
+                            <Border Grid.Column="1" Style="{StaticResource ZonePreview}" Margin="0,0,4,0" CornerRadius="2">
+                                <Border.Background><SolidColorBrush Color="{Binding PreviewZone2Color}" /></Border.Background>
+                                <TextBlock Text="Zone 2 · center" Style="{StaticResource ZoneLabel}" />
+                            </Border>
+                            <Border Grid.Column="2" Style="{StaticResource ZonePreview}" Margin="0,0,4,0" CornerRadius="2">
+                                <Border.Background><SolidColorBrush Color="{Binding PreviewZone3Color}" /></Border.Background>
+                                <TextBlock Text="Zone 3 · right" Style="{StaticResource ZoneLabel}" />
+                            </Border>
+                            <Border Grid.Column="3" Style="{StaticResource ZonePreview}" Margin="0,0,14,0" CornerRadius="2,8,8,2">
+                                <Border.Background><SolidColorBrush Color="{Binding PreviewZone4Color}" /></Border.Background>
+                                <TextBlock Text="Zone 4 · numpad" Style="{StaticResource ZoneLabel}" />
+                            </Border>
+                            <Border Grid.Column="4" Style="{StaticResource ZonePreview}" CornerRadius="23">
+                                <Border.Background><SolidColorBrush Color="{Binding ModeLedPreviewColor}" /></Border.Background>
+                                <TextBlock Text="Mode LED" Style="{StaticResource ZoneLabel}" />
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Keyboard lighting -->
+                <Border Style="{StaticResource CardBorderStyle}" Padding="16">
+                    <StackPanel>
+                        <TextBlock Text="Keyboard lighting" Style="{StaticResource SectionTitleText}" Margin="0,0,0,10" />
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton Style="{StaticResource LayerRadio}" IsChecked="{Binding IsHardwareStatic}" Content="Static colors" />
+                            <RadioButton Style="{StaticResource LayerRadio}" IsChecked="{Binding IsHardwarePulsar}" Content="Firmware effects" />
+                            <RadioButton Style="{StaticResource LayerRadio}" IsChecked="{Binding IsSoftwareEffect}" Content="Software effects"
+                                         IsEnabled="{Binding IsEcAvailable}" ToolTipService.ShowOnDisabled="True"
+                                         ToolTip="Animated effects drawn by PredatorHelper. Needs the EC driver." />
+                        </StackPanel>
+                        <TextBlock Text="{Binding SelectedLayerDescription}" Style="{StaticResource HintText}" Margin="0,8,0,0" />
+
+                        <!-- Static -->
+                        <StackPanel Margin="0,14,0,0" Visibility="{Binding IsHardwareStatic, Converter={StaticResource BoolToVis}}">
+                            <DockPanel Margin="0,0,0,10">
+                                <Button DockPanel.Dock="Right" Content="Copy zone 1 to all" Style="{StaticResource LinkButtonStyle}" Command="{Binding CopyZone1ToAllCommand}" />
+                                <TextBlock Text="Set all zones" Style="{StaticResource LabelText}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                <ItemsControl ItemsSource="{StaticResource QuickHexColors}" ItemTemplate="{StaticResource QuickColorChip}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                </ItemsControl>
+                            </DockPanel>
+                            <UniformGrid Columns="4" Margin="0,0,0,12">
+                                <StackPanel Margin="0,0,8,0">
+                                    <TextBlock Text="Zone 1" Style="{StaticResource LabelText}" />
+                                    <DockPanel>
+                                        <Border DockPanel.Dock="Left" Width="26" Height="26" CornerRadius="5" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
+                                                Background="{Binding StaticZone1Hex, Converter={StaticResource HexBrush}}" />
+                                        <TextBox Text="{Binding StaticZone1Hex, UpdateSourceTrigger=PropertyChanged}" ToolTip="Hex color, e.g. #00AEC7" />
+                                    </DockPanel>
+                                </StackPanel>
+                                <StackPanel Margin="0,0,8,0">
+                                    <TextBlock Text="Zone 2" Style="{StaticResource LabelText}" />
+                                    <DockPanel>
+                                        <Border DockPanel.Dock="Left" Width="26" Height="26" CornerRadius="5" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
+                                                Background="{Binding StaticZone2Hex, Converter={StaticResource HexBrush}}" />
+                                        <TextBox Text="{Binding StaticZone2Hex, UpdateSourceTrigger=PropertyChanged}" ToolTip="Hex color, e.g. #00AEC7" />
+                                    </DockPanel>
+                                </StackPanel>
+                                <StackPanel Margin="0,0,8,0">
+                                    <TextBlock Text="Zone 3" Style="{StaticResource LabelText}" />
+                                    <DockPanel>
+                                        <Border DockPanel.Dock="Left" Width="26" Height="26" CornerRadius="5" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
+                                                Background="{Binding StaticZone3Hex, Converter={StaticResource HexBrush}}" />
+                                        <TextBox Text="{Binding StaticZone3Hex, UpdateSourceTrigger=PropertyChanged}" ToolTip="Hex color, e.g. #00AEC7" />
+                                    </DockPanel>
+                                </StackPanel>
+                                <StackPanel>
+                                    <TextBlock Text="Zone 4" Style="{StaticResource LabelText}" />
+                                    <DockPanel>
+                                        <Border DockPanel.Dock="Left" Width="26" Height="26" CornerRadius="5" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
+                                                Background="{Binding StaticZone4Hex, Converter={StaticResource HexBrush}}" />
+                                        <TextBox Text="{Binding StaticZone4Hex, UpdateSourceTrigger=PropertyChanged}" ToolTip="Hex color, e.g. #00AEC7" />
+                                    </DockPanel>
+                                </StackPanel>
+                            </UniformGrid>
+                            <DockPanel Margin="0,0,0,4">
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding StaticBrightness, StringFormat={}{0}%}" Style="{StaticResource ValueText}" />
+                                <TextBlock Text="Brightness" Style="{StaticResource LabelText}" Margin="0" />
+                            </DockPanel>
+                            <Slider Minimum="0" Maximum="100" Value="{Binding StaticBrightness}" SmallChange="5" LargeChange="10" infra:SliderBehaviors.EnableMouseWheel="True" />
+                        </StackPanel>
+
+                        <!-- Firmware (Pulsar) -->
+                        <Grid Margin="0,14,0,0" Visibility="{Binding IsHardwarePulsar, Converter={StaticResource BoolToVis}}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="24" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Effect" Style="{StaticResource LabelText}" />
+                                <ComboBox ItemsSource="{Binding PulsarEffects}" SelectedItem="{Binding SelectedPulsarEffect}" Margin="0,0,0,12" />
+                                <TextBlock Text="Color" Style="{StaticResource LabelText}" />
+                                <DockPanel Margin="0,0,0,12">
+                                    <Border DockPanel.Dock="Left" Width="26" Height="26" CornerRadius="5" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
+                                            Background="{Binding PulsarColorHex, Converter={StaticResource HexBrush}}" />
+                                    <TextBox Text="{Binding PulsarColorHex, UpdateSourceTrigger=PropertyChanged}" ToolTip="Hex color, e.g. #00AEC7. Some effects cycle colors and ignore it." />
+                                </DockPanel>
+                                <TextBlock Text="Direction" Style="{StaticResource LabelText}" />
+                                <StackPanel Orientation="Horizontal">
+                                    <RadioButton GroupName="PulsarDir" Style="{StaticResource SegmentedRadioStyle}" IsChecked="{Binding IsPulsarDirectionLeft}"
+                                                 Width="90" Margin="0,0,6,0">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE72B;" FontSize="11" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" Margin="0,0,6,0" />
+                                            <TextBlock Text="Left" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                        </StackPanel>
+                                    </RadioButton>
+                                    <RadioButton GroupName="PulsarDir" Style="{StaticResource SegmentedRadioStyle}" IsChecked="{Binding IsPulsarDirectionRight}" Width="90">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="Right" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" />
+                                            <TextBlock Style="{StaticResource IconText}" Text="&#xE72A;" FontSize="11" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}" Margin="6,0,0,0" />
+                                        </StackPanel>
+                                    </RadioButton>
+                                </StackPanel>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding PulsarSpeed}" Style="{StaticResource ValueText}" />
+                                    <TextBlock Text="Speed (1 slow … 9 fast)" Style="{StaticResource LabelText}" Margin="0" />
+                                </DockPanel>
+                                <Slider Minimum="1" Maximum="9" Value="{Binding PulsarSpeed}" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,14"
+                                        infra:SliderBehaviors.EnableMouseWheel="True" />
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding PulsarBrightness, StringFormat={}{0}%}" Style="{StaticResource ValueText}" />
+                                    <TextBlock Text="Brightness" Style="{StaticResource LabelText}" Margin="0" />
+                                </DockPanel>
+                                <Slider Minimum="0" Maximum="100" Value="{Binding PulsarBrightness}" SmallChange="5" LargeChange="10"
+                                        infra:SliderBehaviors.EnableMouseWheel="True" />
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- Software -->
+                        <StackPanel Margin="0,14,0,0" Visibility="{Binding IsSoftwareEffect, Converter={StaticResource BoolToVis}}">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="16" />
+                                    <ColumnDefinition Width="24" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="Software Effect (10 Built-In)" FontWeight="SemiBold" Margin="0,0,0,6" />
+                                    <TextBlock Text="Effect" Style="{StaticResource LabelText}" />
                                     <ComboBox ItemsSource="{Binding SoftwareEffects}"
                                               SelectedValue="{Binding SelectedSoftwareEffectId}"
                                               SelectedValuePath="Id"
-                                              DisplayMemberPath="DisplayName"
-                                              Height="28"
-                                              Margin="0,0,0,8" />
-                                    <DockPanel>
-                                        <TextBlock DockPanel.Dock="Right" Text="{Binding SoftwareBrightness, StringFormat={}{0}%}" />
-                                        <TextBlock Text="Software Brightness" Foreground="{StaticResource TextMutedBrush}" />
+                                              DisplayMemberPath="DisplayName" />
+                                    <TextBlock Text="{Binding SelectedSoftwareEffectNote}" Style="{StaticResource HintText}" Margin="0,6,0,12"
+                                               Visibility="{Binding SelectedSoftwareEffectNote, Converter={StaticResource EmptyToCollapsed}}" />
+                                    <DockPanel Margin="0,8,0,4">
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding SoftwareBrightness, StringFormat={}{0}%}" Style="{StaticResource ValueText}" />
+                                        <TextBlock Text="Brightness" Style="{StaticResource LabelText}" Margin="0" />
                                     </DockPanel>
-                                    <Slider Minimum="0" Maximum="100" Value="{Binding SoftwareBrightness}" Margin="0,0,0,6" />
-                                    <DockPanel>
-                                        <TextBlock DockPanel.Dock="Right" Text="{Binding SoftwareFpsCap, StringFormat={}{0} FPS}" />
-                                        <TextBlock Text="Frame Cap (5..30 FPS)" Foreground="{StaticResource TextMutedBrush}" />
+                                    <Slider Minimum="0" Maximum="100" Value="{Binding SoftwareBrightness}" SmallChange="5" LargeChange="10" Margin="0,0,0,12"
+                                            infra:SliderBehaviors.EnableMouseWheel="True" />
+                                    <DockPanel Margin="0,0,0,4">
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding SoftwareFpsCap, StringFormat={}{0} FPS}" Style="{StaticResource ValueText}" />
+                                        <TextBlock Text="Frame rate cap" Style="{StaticResource LabelText}" Margin="0"
+                                                   ToolTip="Lower frame rates use less CPU and power." />
                                     </DockPanel>
-                                    <Slider Minimum="5" Maximum="30" Value="{Binding SoftwareFpsCap}" TickFrequency="1" IsSnapToTickEnabled="True" />
+                                    <Slider Minimum="5" Maximum="30" Value="{Binding SoftwareFpsCap}" TickFrequency="1" IsSnapToTickEnabled="True"
+                                            infra:SliderBehaviors.EnableMouseWheel="True" />
                                 </StackPanel>
-
                                 <StackPanel Grid.Column="2">
-                                    <TextBlock Text="Parameters" FontWeight="SemiBold" Margin="0,0,0,6" />
-                                    <DockPanel>
-                                        <TextBlock DockPanel.Dock="Right" Text="{Binding SoftwareSpeed, StringFormat={}{0:0.0}x}" />
-                                        <TextBlock Text="Speed Multiplier" Foreground="{StaticResource TextMutedBrush}" />
+                                    <DockPanel Margin="0,0,0,4">
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding SoftwareSpeed, StringFormat={}{0:0.0}×}" Style="{StaticResource ValueText}" />
+                                        <TextBlock Text="Animation speed" Style="{StaticResource LabelText}" Margin="0" />
                                     </DockPanel>
-                                    <Slider Minimum="0.2" Maximum="4.0" Value="{Binding SoftwareSpeed}" Margin="0,0,0,6" />
-                                    <Grid Margin="0,0,0,6">
+                                    <Slider Minimum="0.2" Maximum="4.0" Value="{Binding SoftwareSpeed}" SmallChange="0.1" LargeChange="0.5" Margin="0,0,0,12"
+                                            infra:SliderBehaviors.EnableMouseWheel="True" />
+                                    <Grid Margin="0,0,0,10">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="8" />
+                                            <ColumnDefinition Width="10" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0">
-                                            <TextBlock Text="Primary Hex" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
-                                            <TextBox Text="{Binding SoftwarePrimaryHex, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock Text="Primary color" Style="{StaticResource LabelText}" />
+                                            <DockPanel>
+                                                <Border DockPanel.Dock="Left" Width="26" Height="26" CornerRadius="5" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
+                                                        Background="{Binding SoftwarePrimaryHex, Converter={StaticResource HexBrush}}" />
+                                                <TextBox Text="{Binding SoftwarePrimaryHex, UpdateSourceTrigger=PropertyChanged}" />
+                                            </DockPanel>
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
-                                            <TextBlock Text="Secondary Hex" FontSize="11" Foreground="{StaticResource TextMutedBrush}" />
-                                            <TextBox Text="{Binding SoftwareSecondaryHex, UpdateSourceTrigger=PropertyChanged}" />
+                                            <TextBlock Text="Secondary color" Style="{StaticResource LabelText}" />
+                                            <DockPanel>
+                                                <Border DockPanel.Dock="Left" Width="26" Height="26" CornerRadius="5" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
+                                                        Background="{Binding SoftwareSecondaryHex, Converter={StaticResource HexBrush}}" />
+                                                <TextBox Text="{Binding SoftwareSecondaryHex, UpdateSourceTrigger=PropertyChanged}" />
+                                            </DockPanel>
                                         </StackPanel>
                                     </Grid>
-                                    <CheckBox Content="Reverse Direction" IsChecked="{Binding SoftwareReversed}" />
-                                    <CheckBox Content="Pause Software Effect on Battery (save ~0.8 W)" IsChecked="{Binding PauseSoftwareOnBattery}" />
+                                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding SoftwareReversed}">
+                                        <TextBlock Text="Reverse direction" />
+                                    </CheckBox>
+                                    <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding PauseSoftwareOnBattery}">
+                                        <StackPanel>
+                                            <TextBlock Text="Pause on battery" />
+                                            <TextBlock Text="Shows static colors instead, saving about 0.8 W" Style="{StaticResource HintText}" FontSize="10.5" />
+                                        </StackPanel>
+                                    </CheckBox>
                                 </StackPanel>
                             </Grid>
-                        </Border>
 
-                        <!-- Custom Keyframe Timeline Editor -->
-                        <Border Style="{StaticResource CardBorderStyle}" Visibility="{Binding IsCustomTimelineSelected, Converter={StaticResource BoolToVis}}">
-                            <StackPanel>
-                                <TextBlock Text="Custom Timeline Keyframes" FontWeight="SemiBold" Margin="0,0,0,6" />
-                                <DockPanel Margin="0,0,0,8">
-                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                        <Button Content="Add Frame" Command="{Binding AddTimelineKeyframeCommand}" Margin="0,0,4,0" />
-                                        <Button Content="Up" Command="{Binding MoveKeyframeUpCommand}" Margin="0,0,4,0" />
-                                        <Button Content="Down" Command="{Binding MoveKeyframeDownCommand}" Margin="0,0,4,0" />
-                                        <Button Content="Remove" Command="{Binding RemoveTimelineKeyframeCommand}" />
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="Duration (ms):" VerticalAlignment="Center" Margin="0,0,4,0" />
-                                        <TextBox Text="{Binding NewKeyframeDurationMs}" Width="70" Margin="0,0,8,0" />
-                                        <TextBlock Text="Color:" VerticalAlignment="Center" Margin="0,0,4,0" />
-                                        <TextBox Text="{Binding NewKeyframeColorHex}" Width="80" Margin="0,0,8,0" />
-                                        <CheckBox Content="Smooth" IsChecked="{Binding NewKeyframeSmooth}" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </DockPanel>
-                                <ListBox ItemsSource="{Binding TimelineKeyframes}"
-                                         SelectedIndex="{Binding SelectedKeyframeIndex}"
-                                         DisplayMemberPath="Summary"
-                                         Height="130"
-                                         Background="{StaticResource BgBaseBrush}"
-                                         Foreground="{StaticResource TextPrimaryBrush}" />
-                            </StackPanel>
-                        </Border>
+                            <!-- Custom timeline -->
+                            <Border Style="{StaticResource InsetBorderStyle}" Padding="12" Margin="0,14,0,0"
+                                    Visibility="{Binding IsCustomTimelineSelected, Converter={StaticResource BoolToVis}}">
+                                <StackPanel>
+                                    <TextBlock Text="Custom timeline" FontWeight="SemiBold" Margin="0,0,0,8" />
+                                    <WrapPanel Margin="0,0,0,8">
+                                        <TextBlock Text="Color" Style="{StaticResource LabelText}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                        <Border Width="22" Height="22" CornerRadius="4" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
+                                                Background="{Binding NewKeyframeColorHex, Converter={StaticResource HexBrush}}" />
+                                        <TextBox Text="{Binding NewKeyframeColorHex, UpdateSourceTrigger=PropertyChanged}" Width="90" Margin="0,0,12,0" />
+                                        <TextBlock Text="Duration (ms)" Style="{StaticResource LabelText}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                        <TextBox Text="{Binding NewKeyframeDurationMs}" Width="70" Margin="0,0,12,0" />
+                                        <CheckBox Content="Fade into next" IsChecked="{Binding NewKeyframeSmooth}" VerticalAlignment="Center" Margin="0,0,12,0" />
+                                        <Button Content="Add frame" Command="{Binding AddTimelineKeyframeCommand}" Style="{StaticResource AccentButtonStyle}" Padding="10,4" />
+                                    </WrapPanel>
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Right" Margin="8,0,0,0">
+                                            <Button Style="{StaticResource IconButtonStyle}" Tag="&#xE70E;" Command="{Binding MoveKeyframeUpCommand}" ToolTip="Move up" />
+                                            <Button Style="{StaticResource IconButtonStyle}" Tag="&#xE70D;" Command="{Binding MoveKeyframeDownCommand}" ToolTip="Move down" />
+                                            <Button Style="{StaticResource IconButtonStyle}" Tag="&#xE74D;" Command="{Binding RemoveTimelineKeyframeCommand}" ToolTip="Remove frame" />
+                                        </StackPanel>
+                                        <ListBox ItemsSource="{Binding TimelineKeyframes}"
+                                                 SelectedIndex="{Binding SelectedKeyframeIndex}"
+                                                 DisplayMemberPath="Summary"
+                                                 Height="130" />
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
                     </StackPanel>
-                </ScrollViewer>
-            </TabItem>
+                </Border>
 
-            <!-- Tab 3: Mode-Button LED -->
-            <TabItem Header="Mode-Button LED (EC)">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="14">
+                <!-- Mode LED -->
+                <Border Style="{StaticResource CardBorderStyle}" Padding="16" IsEnabled="{Binding IsEcAvailable}">
                     <StackPanel>
-                        <Border Style="{StaticResource CardBorderStyle}">
-                            <StackPanel>
-                                <DockPanel Margin="0,0,0,10">
-                                    <Button DockPanel.Dock="Right" Content="Save Mode-LED Rules" Command="{Binding SaveModeLedRulesCommand}" Style="{StaticResource AccentButtonStyle}" />
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock Text="Target Thermal Mode:" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,8,0" />
-                                        <ComboBox ItemsSource="{Binding ModeLedTargets}" SelectedItem="{Binding SelectedModeLedTarget}" Width="140" Height="26" />
-                                    </StackPanel>
-                                </DockPanel>
-
-                                <DockPanel Margin="0,0,0,6">
-                                    <TextBlock DockPanel.Dock="Right" Text="{Binding ModeLedPresetName}" FontWeight="SemiBold" Foreground="{StaticResource AccentCyanBrush}" />
-                                    <TextBlock Text="Full 0..127 Hardware Palette Index" Foreground="{StaticResource TextMutedBrush}" />
-                                </DockPanel>
-                                <Slider Minimum="0" Maximum="127" Value="{Binding ModeLedCode}" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,10" />
-
-                                <TextBlock Text="Named Hardware Presets" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,4" />
-                                <ItemsControl ItemsSource="{Binding NamedModeLedPresets}">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <WrapPanel />
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Button Content="{Binding Name}"
-                                                    Command="{Binding DataContext.ApplyNamedPresetCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                    CommandParameter="{Binding}"
-                                                    Margin="0,0,6,6"
-                                                    Padding="8,4" />
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-
-                                <Grid Margin="0,8,0,8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="16" />
-                                        <ColumnDefinition Width="*" />
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0">
-                                        <TextBlock Text="Mode LED Effect" FontSize="11" Foreground="{StaticResource TextMutedBrush}" Margin="0,0,0,3" />
-                                        <ComboBox ItemsSource="{Binding ModeLedEffects}" SelectedItem="{Binding SelectedModeLedEffect}" Height="26" />
-                                    </StackPanel>
-                                    <StackPanel Grid.Column="2">
-                                        <DockPanel>
-                                            <TextBlock DockPanel.Dock="Right" Text="{Binding ModeLedEffectSpeed}" />
-                                            <TextBlock Text="Effect Speed (0..9)" Foreground="{StaticResource TextMutedBrush}" />
-                                        </DockPanel>
-                                        <Slider Minimum="0" Maximum="9" Value="{Binding ModeLedEffectSpeed}" TickFrequency="1" IsSnapToTickEnabled="True" />
-                                    </StackPanel>
-                                </Grid>
-
-                                <CheckBox Content="Restore firmware stock Mode LED color on app exit" IsChecked="{Binding RestoreStockModeLedOnExit}" />
+                        <DockPanel Margin="0,0,0,4">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <TextBlock Text="Color for" Style="{StaticResource LabelText}" Margin="0,0,8,0" VerticalAlignment="Center" />
+                                <ComboBox ItemsSource="{Binding ModeLedTargets}" SelectedItem="{Binding SelectedModeLedTarget}" Width="150" />
                             </StackPanel>
-                        </Border>
-                    </StackPanel>
-                </ScrollViewer>
-            </TabItem>
-        </TabControl>
+                            <TextBlock Text="Mode button LED" Style="{StaticResource SectionTitleText}" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,12"
+                                   Text="Pick a color for each performance mode. The LED on the Mode button switches to it whenever that mode turns on." />
 
-        <TextBlock Grid.Row="3" Text="{Binding StatusMessage}" Foreground="{StaticResource TextMutedBrush}" FontSize="11" Margin="0,8,0,0" />
+                        <TextBlock Text="Presets" Style="{StaticResource LabelText}" />
+                        <ItemsControl ItemsSource="{Binding NamedModeLedPresets}" Margin="0,0,0,8">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Button Content="{Binding Name}"
+                                            Command="{Binding DataContext.ApplyNamedPresetCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                            CommandParameter="{Binding}"
+                                            Margin="0,0,6,6"
+                                            Padding="10,4" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <DockPanel Margin="0,0,0,4">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Border Width="16" Height="16" CornerRadius="8" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1">
+                                    <Border.Background><SolidColorBrush Color="{Binding ModeLedPreviewColor}" /></Border.Background>
+                                </Border>
+                                <TextBlock Text="{Binding ModeLedPresetName}" Style="{StaticResource ValueText}" />
+                            </StackPanel>
+                            <TextBlock Text="Palette color (0–127)" Style="{StaticResource LabelText}" Margin="0" />
+                        </DockPanel>
+                        <Slider Minimum="0" Maximum="127" Value="{Binding ModeLedCode}" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,12"
+                                infra:SliderBehaviors.EnableMouseWheel="True" />
+
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="24" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Effect" Style="{StaticResource LabelText}" />
+                                <ComboBox ItemsSource="{Binding ModeLedEffects}" SelectedItem="{Binding SelectedModeLedEffect}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding ModeLedEffectSpeed}" Style="{StaticResource ValueText}" />
+                                    <TextBlock Text="Effect speed (0–9)" Style="{StaticResource LabelText}" Margin="0" />
+                                </DockPanel>
+                                <Slider Minimum="0" Maximum="9" Value="{Binding ModeLedEffectSpeed}" TickFrequency="1" IsSnapToTickEnabled="True"
+                                        infra:SliderBehaviors.EnableMouseWheel="True" />
+                            </StackPanel>
+                        </Grid>
+
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding RestoreStockModeLedOnExit}">
+                            <TextBlock Text="Restore Acer's default Mode LED colors when PredatorHelper exits" />
+                        </CheckBox>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- ===================== Footer ===================== -->
+        <Border Grid.Row="2" Style="{StaticResource FooterBarStyle}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="Revert" Style="{StaticResource GhostButtonStyle}" Command="{Binding RevertCommand}" Margin="0,0,8,0"
+                            ToolTip="Discard unsaved edits" />
+                    <Button Content="Save &amp; Apply" Style="{StaticResource AccentButtonStyle}" Command="{Binding SaveAllCommand}" Padding="18,6"
+                            ToolTip="Save keyboard lighting and Mode LED colors and apply them now (Ctrl+S)" />
+                </StackPanel>
+                <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Style="{StaticResource PillBorderStyle}" Background="{StaticResource AccentAmberSoftBrush}" BorderBrush="{StaticResource AccentAmberBrush}"
+                            Margin="0,0,10,0" Padding="8,1"
+                            Visibility="{Binding HasUnsavedChanges, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="Unsaved changes" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource AccentAmberBrush}" />
+                    </Border>
+                    <TextBlock Text="Settings changed elsewhere. Revert to load them." Style="{StaticResource HintText}" Foreground="{StaticResource AccentAmberBrush}"
+                               VerticalAlignment="Center" Margin="0,0,10,0"
+                               Visibility="{Binding HasExternalChanges, Converter={StaticResource BoolToVis}}" />
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Style="{StaticResource StatusGlyphStyle}" />
+                    <TextBlock Text="{Binding StatusMessage}" Style="{StaticResource StatusTextStyle}" />
+                </StackPanel>
+            </DockPanel>
+        </Border>
     </Grid>
 </Window>

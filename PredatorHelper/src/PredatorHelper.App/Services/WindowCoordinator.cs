@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Threading;
 using PredatorHelper.App.Infrastructure;
 using PredatorHelper.App.ViewModels;
 using PredatorHelper.App.Views;
@@ -73,6 +74,7 @@ public sealed class WindowCoordinator : IDisposable
             else
             {
                 popup.ShowAnchored();
+                RefreshPopupSystemStateSoon();
             }
         });
     }
@@ -87,6 +89,26 @@ public sealed class WindowCoordinator : IDisposable
             }
 
             EnsurePopupWindow().ShowAnchored();
+            RefreshPopupSystemStateSoon();
+        });
+    }
+
+    /// <summary>Service/Task Scheduler checks run after the popup has painted, not before.</summary>
+    private void RefreshPopupSystemStateSoon()
+    {
+        Dispatcher? dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher is null)
+        {
+            _popupViewModel?.RefreshSystemState();
+            return;
+        }
+
+        _ = dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (!_disposed)
+            {
+                _popupViewModel?.RefreshSystemState();
+            }
         });
     }
 
@@ -103,7 +125,7 @@ public sealed class WindowCoordinator : IDisposable
         _marshalToUi(() => OpenOrActivate(() => _monitoringWindow, v => _monitoringWindow = v, () => new MonitoringWindow(new MonitoringViewModel(_host))));
 
     public void OpenAcerServices() =>
-        _marshalToUi(() => OpenOrActivate(() => _acerServicesWindow, v => _acerServicesWindow = v, () => new AcerServicesWindow(new AcerServicesViewModel(_host))));
+        _marshalToUi(() => OpenOrActivate(() => _acerServicesWindow, v => _acerServicesWindow = v, () => new AcerServicesWindow(new AcerServicesViewModel(_host, _host.ServiceBackupJsonPath, _host.InpoutBackupPath))));
 
     public void CloseAll()
     {
@@ -206,7 +228,8 @@ public sealed class WindowCoordinator : IDisposable
             openRgbStudio: OpenRgbStudio,
             openScenarios: OpenScenarios,
             openMonitoring: OpenMonitoring,
-            openAcerServices: OpenAcerServices);
+            openAcerServices: OpenAcerServices,
+            inpoutBackupPath: _host.InpoutBackupPath);
 
         _popupWindow = new PopupWindow(_popupViewModel);
         return _popupWindow;
@@ -254,10 +277,13 @@ public sealed class WindowCoordinator : IDisposable
             {
                 _marshalToUi(() =>
                 {
-                    if (!_disposed && _host.CurrentConfig.Global.ShowModeOsd)
+                    if (!_disposed)
                     {
+                        // Always surface a rejection: the user clicked the tray menu and expects feedback.
                         _osdToastWindow ??= new OsdToastWindow();
-                        _osdToastWindow.ShowModeToast(mode, res.Message ?? "Mode rejected");
+                        _osdToastWindow.ShowWarningToast(
+                            $"Can't switch to {ModeVisuals.GetDisplayName(mode)}",
+                            res.Message ?? "The mode change was rejected.");
                     }
                 });
             }
@@ -293,7 +319,8 @@ public sealed class WindowCoordinator : IDisposable
 
         string cpu = snap.Thermal?.CpuTempC is int ct ? $"CPU {ct}C" : "CPU --";
         string gpu = snap.Gpu?.TemperatureC is int gt ? $"GPU {gt}C" : snap.Thermal?.GpuTempC is int gt2 ? $"GPU {gt2}C" : "GPU --";
-        string tip = $"PredatorHelper · {state.ActiveMode} · {cpu} / {gpu}";
+        string app = _host.IsSimulated ? "PredatorHelper (Simulated)" : "PredatorHelper";
+        string tip = $"{app} · {ModeVisuals.GetDisplayName(state.ActiveMode)} · {cpu} / {gpu}";
         _trayIcon.SetModeState(state.ActiveMode, tip);
     }
 }

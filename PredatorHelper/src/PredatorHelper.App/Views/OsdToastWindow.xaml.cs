@@ -1,8 +1,11 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using PredatorHelper.App.Infrastructure;
 using PredatorHelper.Core.Hardware;
 
 namespace PredatorHelper.App.Views;
@@ -30,12 +33,12 @@ public partial class OsdToastWindow : Window
         InitializeComponent();
         _hideTimer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromMilliseconds(1500),
+            Interval = TimeSpan.FromMilliseconds(1800),
         };
         _hideTimer.Tick += (_, _) =>
         {
             _hideTimer.Stop();
-            Hide();
+            FadeOutAndHide();
         };
     }
 
@@ -59,28 +62,85 @@ public partial class OsdToastWindow : Window
 
     public void ShowModeToast(ThermalMode mode, string scenarioName)
     {
-        HeadlineText = $"{mode} Mode";
+        HeadlineText = $"{ModeVisuals.GetDisplayName(mode)} mode";
         SubtitleText = string.IsNullOrWhiteSpace(scenarioName) ? "PredatorHelper" : scenarioName;
-        AccentBrush = mode switch
+        AccentBrush = ModeVisuals.GetBrush(mode);
+        GlyphText.Text = mode switch
         {
-            ThermalMode.Quiet => new SolidColorBrush(Color.FromRgb(0x22, 0xC5, 0x5E)),
-            ThermalMode.Balanced => new SolidColorBrush(Color.FromRgb(0x00, 0xAE, 0xC7)),
-            ThermalMode.Performance => new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B)),
-            ThermalMode.Turbo => new SolidColorBrush(Color.FromRgb(0xEF, 0x44, 0x44)),
-            _ => new SolidColorBrush(Color.FromRgb(0x00, 0xAE, 0xC7)),
+            ThermalMode.Eco or ThermalMode.Quiet => "",
+            ThermalMode.Balanced => "",
+            ThermalMode.Performance => "",
+            ThermalMode.Turbo => "",
+            _ => "",
         };
+        BuildLevelBar(ModeVisuals.GetShortcutDigit(mode), ModeVisuals.GetBrush(mode));
+        ShowToast();
+    }
 
+    /// <summary>Shows a warning toast, e.g. when a requested mode was rejected (Turbo on battery).</summary>
+    public void ShowWarningToast(string headline, string detail)
+    {
+        HeadlineText = headline;
+        SubtitleText = detail;
+        AccentBrush = new SolidColorBrush(Color.FromRgb(0xF5, 0x9E, 0x0B));
+        GlyphText.Text = "";
+        LevelBar.Children.Clear();
+        LevelBar.Visibility = Visibility.Collapsed;
+        ShowToast();
+    }
+
+    private void BuildLevelBar(int litCount, Brush accent)
+    {
+        LevelBar.Visibility = Visibility.Visible;
+        LevelBar.Children.Clear();
+        var dim = new SolidColorBrush(Color.FromArgb(0x40, 0xCB, 0xD5, 0xE1));
+        for (int i = 1; i <= 5; i++)
+        {
+            LevelBar.Children.Add(new Border
+            {
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
+                Margin = new Thickness(i == 1 ? 0 : 3, 0, 0, 0),
+                Background = i <= litCount ? accent : dim,
+            });
+        }
+    }
+
+    private void ShowToast()
+    {
         Rect workArea = SystemParameters.WorkArea;
         Left = workArea.Left + ((workArea.Width - Width) / 2.0);
-        Top = workArea.Top + 32;
+        Top = workArea.Top + 24;
 
+        BeginAnimation(OpacityProperty, null);
         if (!IsVisible)
         {
+            Opacity = 0;
             Show();
+            BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(120)));
+        }
+        else
+        {
+            Opacity = 1;
         }
 
         _hideTimer.Stop();
         _hideTimer.Start();
+    }
+
+    private void FadeOutAndHide()
+    {
+        var fade = new DoubleAnimation(Opacity, 0, TimeSpan.FromMilliseconds(220));
+        fade.Completed += (_, _) =>
+        {
+            if (!_hideTimer.IsEnabled)
+            {
+                Hide();
+                BeginAnimation(OpacityProperty, null);
+                Opacity = 1;
+            }
+        };
+        BeginAnimation(OpacityProperty, fade);
     }
 
     protected override void OnClosed(EventArgs e)

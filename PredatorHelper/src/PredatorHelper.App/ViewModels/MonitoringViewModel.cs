@@ -12,7 +12,7 @@ namespace PredatorHelper.App.ViewModels;
 
 public sealed record NvmeDriveItem(string Model, string DeviceId, bool IsHealthy, string HealthText, string TempText, string WearText);
 
-public sealed class MonitoringViewModel : ViewModelBase, IDisposable
+public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmingViewModel
 {
     public const int MaxHistorySamples = 60;
 
@@ -38,7 +38,7 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable
     private string _batteryCapacityText = "-- / -- mWh";
     private string _batteryWearText = "--%";
     private string _batteryCycleCountText = "--";
-    private string _batteryRateText = "0 mW";
+    private string _batteryRateText = "--";
 
     private BatteryCalibrationPhase _calibrationPhase = BatteryCalibrationPhase.Idle;
     private string _calibrationStatusText = "Idle";
@@ -50,7 +50,17 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _marshalToUi = UiMarshal.Resolve(marshalToUi);
 
-        StartCalibrationCommand = new RelayCommand(() => _ = StartCalibration());
+        StartCalibrationCommand = new RelayCommand(() =>
+        {
+            if (UserPrompt.Ask(Confirm, new ConfirmationRequest(
+                    "Start battery calibration?",
+                    "The firmware will charge to 100%, drain to near empty, then charge again. This takes several hours "
+                    + "and the laptop must stay plugged in. Keep working normally; you can cancel at any time.",
+                    "Start calibration")))
+            {
+                _ = StartCalibration();
+            }
+        });
         CancelCalibrationCommand = new RelayCommand(() => _ = CancelCalibration());
         PollCalibrationCommand = new RelayCommand(PollCalibration);
 
@@ -59,6 +69,8 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable
         ApplySnapshot(_host.CurrentTelemetry);
         SyncCalibrationStatus(_host.BatteryCalibration.CurrentStatus);
     }
+
+    public Func<ConfirmationRequest, bool>? Confirm { get; set; }
 
     public ObservableCollection<NvmeDriveItem> NvmeDrives { get; } = [];
     public RelayCommand StartCalibrationCommand { get; }
@@ -251,8 +263,8 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable
             BatteryPercentText = bat.Percent is int bp ? $"{bp}%" : "--%";
             BatteryAcText = bat.OnAcPower switch
             {
-                true => "AC Connected",
-                false => "Discharging on Battery",
+                true => "Plugged in",
+                false => "On battery",
                 null => "Unknown",
             };
             BatteryCapacityText = bat.FullChargeCapacityMwh is int full && bat.DesignCapacityMwh is int design
@@ -260,11 +272,12 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable
                 : "-- / -- mWh";
             BatteryWearText = bat.WearPercent is double w ? $"{w.ToString("0.0", CultureInfo.InvariantCulture)}%" : "--%";
             BatteryCycleCountText = bat.CycleCount is int cy ? cy.ToString() : "--";
+            // Watts with a sign read faster than raw milliwatts and fit the narrow metric column.
             BatteryRateText = bat.ChargeRateMw is int cr && cr > 0
-                ? $"+{cr} mW (Charging)"
+                ? $"+{(cr / 1000.0).ToString("0.0", CultureInfo.InvariantCulture)} W"
                 : bat.DischargeRateMw is int dr && dr > 0
-                    ? $"-{dr} mW (Discharging)"
-                    : "0 mW";
+                    ? $"−{(dr / 1000.0).ToString("0.0", CultureInfo.InvariantCulture)} W"
+                    : "Idle";
         }
 
         NvmeDrives.Clear();

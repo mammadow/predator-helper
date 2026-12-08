@@ -16,6 +16,27 @@ Lightweight `.NET 10` WPF system-tray utility built for the **Acer Predator Heli
 - **Monitoring, Battery & Storage Health:** Live CPU/GPU/fan telemetry (`N/A (user-mode)` for CPU package watts—never installs `WinRing0`), 60-sample rolling sparklines, 80% charge limit, firmware Battery Calibration start/poll/cancel, and NVMe SMART drive status.
 - **Scenarios & Hotkeys:** Priority-ordered profiles triggered by running `.exe` names, per-scenario display refresh override (dynamically queried from the display driver, e.g. `60` / `165 Hz` + auto-60 Hz on battery), Blue Light gamma warmth (`Off`/`Low`/`Medium`/`High`), Windows Key Lock, and Predator key trigger (`MakeCode 0x0075`, `Flags 0x0002`).
 
+## Using PredatorHelper
+
+Left-click the tray icon (its color matches the active mode) to open the quick panel. Everything you use daily lives there; the five tiles at the bottom open the detailed editors.
+
+- **Quick panel:** live CPU/GPU/fan/battery tiles, the five performance modes (press **1–5** while the panel is open), fan presets, keyboard lighting on/off with brightness and quick colors, refresh rate, blue light, 80% charge limit, and Start with Windows. **Esc** hides it.
+- **Fans & GPU:** pick **Auto**, **Max**, **Curve** (drag points on the temperature → speed charts) or **Fixed** (constant CPU/GPU speeds), plus per-mode GPU clock offsets (the editor opens on the active mode).
+- **RGB Studio:** hardware static zones (with set-all colors and *Copy zone 1 to all*), firmware effects, software effects with a live preview, and Mode button LED colors per mode. Edits to several modes are saved together.
+- **Scenarios:** per-game profiles. Pick a game from **running apps** or **Browse…** for its `.exe`; the list order is the priority when several games run. **Use now** activates a scenario immediately.
+- **Monitor:** sensors with 60 s history, battery health and calibration, SSD health.
+- **Services:** the three-step PredatorSense migration described below.
+
+Editor windows share the same behavior: changes are held until **Save & Apply** (or **Ctrl+S**), an *Unsaved* badge and **Revert** show pending edits, **Esc** closes, and closing with pending edits asks to save, discard or keep editing. Changes made elsewhere (tray, Mode key) never overwrite edits in progress. Destructive actions such as deleting a scenario, disabling services or starting calibration ask for confirmation first.
+
+### Try it without the laptop
+
+```powershell
+.\PredatorHelper.exe --simulate
+```
+
+`--simulate` (alias `--preview`) runs the full UI on simulated hardware: no WMI, EC, NVAPI, display, service or scheduled-task changes. Config, backups and logs go to `%TEMP%\PredatorHelper-Simulated`, never to your real settings. The quick panel shows a *SIMULATED* badge and the tray tooltip says *Simulated*. To skip the UAC prompt in simulation, set `$env:__COMPAT_LAYER = "RunAsInvoker"` in that PowerShell session first.
+
 ## Build, Test & Publish
 
 Requires `.NET 10` SDK (`net10.0-windows`) on Windows x64:
@@ -35,13 +56,15 @@ Published binaries land under `PredatorHelper\src\PredatorHelper.App\bin\Release
 
 ## Safe Reversible Migration from PredatorSense
 
-1. Launch `PredatorHelper.exe` elevated (Administrator UAC) and open **Acer Services**.
-2. Click **Backup inpoutx64.sys** first. This copies `C:\Windows\System32\drivers\inpoutx64.sys` to `%ProgramData%\PredatorHelper\drivers\inpoutx64.sys`.
-3. Click **Disable Conflicting Services (Backup First)**. This saves original service startup types to `%LocalAppData%\PredatorHelper\service-backup.json` and stops/disables Acer control services (`AASSvc`, `ASMSvc`, `AcerLightingService`, `AcerCCAgentSvis`, `AcerQAAgentSvis`, `AcerDIAgentSvis`, `AcerServiceSvc`, `AcerDeviceEnablingServiceV2`), leaving Purified Voice/View, DTS:X Ultra, and Killer Network in the separate **Optional Audio / AI / Network Services** section.
-4. Reboot and confirm Predator key, modes, fan curves, and keyboard RGB work as expected. Use **Restore Original State** anytime if needed.
-5. Only after confirming parity should you uninstall PredatorSense. If the uninstaller removes `inpoutx64.sys`, click **Recover & Register inpoutx64** in **Acer Services** to restore and re-register the kernel driver service (`AUTO_START`).
+1. Launch `PredatorHelper.exe` elevated (Administrator UAC) and open **Services** from the quick panel.
+2. **Step 1, Keep the EC driver:** click **Back up driver**. This copies `C:\Windows\System32\drivers\inpoutx64.sys` to `%ProgramData%\PredatorHelper\drivers\inpoutx64.sys`.
+3. **Step 2, Stop conflicting Acer services:** click **Back up & disable…** and confirm. This saves original service startup types to `%LocalAppData%\PredatorHelper\service-backup.json` and stops/disables Acer control services (`AASSvc`, `ASMSvc`, `AcerLightingService`, `AcerCCAgentSvis`, `AcerQAAgentSvis`, `AcerDIAgentSvis`, `AcerServiceSvc`, `AcerDeviceEnablingServiceV2`). Each row shows what the service does and its state. Purified Voice/View, DTS:X Ultra, and Killer Network stay untouched under **Step 3, Optional extras**, where each can be switched on or off on its own.
+4. Reboot and confirm Predator key, modes, fan curves, and keyboard RGB work as expected. Use **Restore Acer services…** anytime if needed.
+5. Only after confirming parity should you uninstall PredatorSense. If the uninstaller removes `inpoutx64.sys`, click **Recover driver…** in Step 1 to restore and re-register the kernel driver service (`AUTO_START`).
 
 ## Paths
 
 - Config & Acer service backup: `%LocalAppData%\PredatorHelper\config.json`, `%LocalAppData%\PredatorHelper\service-backup.json`
 - Optional backed-up EC driver: `%ProgramData%\PredatorHelper\drivers\inpoutx64.sys`
+- Diagnostic and crash log: `%LocalAppData%\PredatorHelper\logs\PredatorHelper.log` (rotated to `PredatorHelper.previous.log` when it grows large). Attach it when reporting a problem.
+- Simulation sandbox: `%TEMP%\PredatorHelper-Simulated` (config, backups, and `logs\`)
