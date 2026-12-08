@@ -833,6 +833,13 @@ public sealed class ScenarioEngineTests
         Assert.True(suspendSignal.Wait(TimeSpan.FromSeconds(2)), "Timed out waiting for PBT_APMSUSPEND dispatch.");
         Assert.Equal(2, suspendCount);
 
+        // Registering for GUID_ACDC_POWER_SOURCE makes Windows deliver this machine's real AC state to the
+        // watcher. Normalize back to "on AC" so the resume step always sees an AC -> DC change, whether the
+        // laptop running the tests is plugged in or not.
+        simulatedAc = true;
+        _ = watcher.ProcessPowerBroadcastMessage(WindowsPowerPlanWatcher.PbtApmPowerStatusChange, 0);
+        Assert.True(watcher.IsOnAcPower);
+
         // Post PBT_APMRESUMEAUTOMATIC through the live Win32 message loop with AC changed to DC while suspended.
         simulatedAc = false;
         resumeSignal.Reset();

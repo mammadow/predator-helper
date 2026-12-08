@@ -59,7 +59,7 @@ public partial class App : Application
         }
 
         _trayIconHost = new TrayIconHost(simulate ? "PredatorHelper (Simulated)" : "PredatorHelper");
-        _trayIconHost.ExitRequested += () => Shutdown(0);
+        _trayIconHost.ExitRequested += OnExitRequested;
         _windowCoordinator = new WindowCoordinator(_runtimeHost, _trayIconHost);
 
         _singleInstanceGuard.WakeupRequested += () => Dispatcher.BeginInvoke(() => _windowCoordinator?.ShowPopup());
@@ -78,6 +78,24 @@ public partial class App : Application
         {
             _windowCoordinator.ShowPopup();
         }
+    }
+
+    private async void OnExitRequested()
+    {
+        try
+        {
+            if (_windowCoordinator is not null && !await _windowCoordinator.ConfirmExitAsync())
+            {
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("Exit", ex, "Saving pending edits before exit failed");
+        }
+
+        WindowChromeHelper.IsAppExiting = true;
+        Shutdown(0);
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -127,6 +145,9 @@ public partial class App : Application
         {
             return;
         }
+
+        // Windows are about to close as part of teardown; no per-window save prompts from here on.
+        WindowChromeHelper.IsAppExiting = true;
 
         // Hardware safety restore runs FIRST unconditionally, independent of UI thread affinity.
         try { _runtimeHost?.Dispose(); } catch { }

@@ -33,6 +33,7 @@ public sealed class FansGpuViewModel : EditorViewModelBase, IDisposable
     private List<FanCurvePoint> _cpuPoints = [.. AppConfig.CreateDefaultFanCurve().CpuPoints];
     private List<FanCurvePoint> _gpuPoints = [.. AppConfig.CreateDefaultFanCurve().GpuPoints];
     private string _editingScenarioName = string.Empty;
+    private string _editingScenarioId = string.Empty;
 
     private int? _liveCpuTempC;
     private int? _liveGpuTempC;
@@ -162,13 +163,13 @@ public sealed class FansGpuViewModel : EditorViewModelBase, IDisposable
     public int ManualCpuPercent
     {
         get => _manualCpuPercent;
-        set => SetProperty(ref _manualCpuPercent, Math.Clamp(value, 0, 100));
+        set => SetProperty(ref _manualCpuPercent, Math.Clamp(value, FanCurveEngine.MinFixedFanPercent, 100));
     }
 
     public int ManualGpuPercent
     {
         get => _manualGpuPercent;
-        set => SetProperty(ref _manualGpuPercent, Math.Clamp(value, 0, 100));
+        set => SetProperty(ref _manualGpuPercent, Math.Clamp(value, FanCurveEngine.MinFixedFanPercent, 100));
     }
 
     public int HysteresisC
@@ -306,6 +307,7 @@ public sealed class FansGpuViewModel : EditorViewModelBase, IDisposable
             AppConfig cfg = _host.CurrentConfig;
             ScenarioProfile active = ResolveActiveScenario(cfg);
             EditingScenarioName = active.Name;
+            _editingScenarioId = active.Id;
             SelectedFanChoice = FanChoiceMap.FromScenario(active);
             ManualCpuPercent = active.ManualCpuFanPercent;
             ManualGpuPercent = active.ManualGpuFanPercent;
@@ -358,7 +360,7 @@ public sealed class FansGpuViewModel : EditorViewModelBase, IDisposable
 
         HardwareResult res = await _host.UpdateAndApplyConfigAsync(cfg =>
         {
-            ScenarioProfile active = ResolveActiveScenario(cfg);
+            ScenarioProfile active = ResolveEditingScenario(cfg);
             var nextCurve = new FanCurveConfig(
                 CpuPoints: cpuPts,
                 GpuPoints: gpuPts,
@@ -483,7 +485,11 @@ public sealed class FansGpuViewModel : EditorViewModelBase, IDisposable
 
     private void OnTelemetryUpdated(LiveHardwareSnapshot snapshot) => _marshalToUi(() => SyncTelemetry(snapshot));
     private void OnConfigChanged(AppConfig _) => _marshalToUi(OnExternalConfigChanged);
-    private void OnScenarioStateChanged(ActiveRuntimeState _) => _marshalToUi(UpdateAppliedOcText);
+    private void OnScenarioStateChanged(ActiveRuntimeState _) => _marshalToUi(() =>
+    {
+        UpdateAppliedOcText();
+        OnActiveScenarioMaybeChanged();
+    });
 
     private void LoadOcForSelectedMode()
     {
@@ -534,6 +540,24 @@ public sealed class FansGpuViewModel : EditorViewModelBase, IDisposable
         return cfg.Scenarios.FirstOrDefault(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase))
             ?? cfg.Scenarios.FirstOrDefault(s => string.Equals(s.Id, cfg.ActiveBaseScenarioId, StringComparison.OrdinalIgnoreCase))
             ?? cfg.Scenarios[0];
+    }
+
+    /// <summary>
+    /// The scenario shown in the editor. Saves go to it even if a game switches the active scenario
+    /// while edits are pending; only if it was deleted meanwhile do they fall back to the active one.
+    /// </summary>
+    private ScenarioProfile ResolveEditingScenario(AppConfig cfg) =>
+        cfg.Scenarios.FirstOrDefault(s => string.Equals(s.Id, _editingScenarioId, StringComparison.OrdinalIgnoreCase))
+            ?? ResolveActiveScenario(cfg);
+
+    private void OnActiveScenarioMaybeChanged()
+    {
+        // Follow the active scenario while there is nothing to lose; keep pending edits on their scenario.
+        if (!_disposed && !HasUnsavedChanges &&
+            !string.Equals(_host.ScenarioEngine.State.ActiveScenarioId, _editingScenarioId, StringComparison.OrdinalIgnoreCase))
+        {
+            ReloadFromRuntime();
+        }
     }
 
     private static string FormatTemp(int? tempC) => tempC is int t ? $"{t} °C" : "-- °C";

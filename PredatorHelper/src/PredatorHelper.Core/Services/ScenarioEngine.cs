@@ -1011,7 +1011,9 @@ public sealed class ScenarioEngine : IDisposable
             FanMode.Custom when !scenario.UseFixedFanSpeed && scenario.CustomFanCurve is not null =>
                 _fanCurveEngine.SetCustomCurve(scenario.CustomFanCurve),
             FanMode.Custom =>
-                _fanCurveEngine.SetManual(scenario.ManualCpuFanPercent, scenario.ManualGpuFanPercent),
+                _fanCurveEngine.SetManual(
+                    Math.Clamp(scenario.ManualCpuFanPercent, FanCurveEngine.MinFixedFanPercent, 100),
+                    Math.Clamp(scenario.ManualGpuFanPercent, FanCurveEngine.MinFixedFanPercent, 100)),
             _ => HardwareResult.Fail(HardwareStatus.InvalidArgument, $"Unknown FanMode '{scenario.FanMode}'."),
         };
 

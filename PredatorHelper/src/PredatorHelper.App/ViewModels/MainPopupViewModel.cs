@@ -438,19 +438,65 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             return;
         }
 
-        RefreshServiceConflictBanner();
+        ApplySystemState(QuerySystemState());
+    }
+
+    /// <summary>
+    /// Same as <see cref="RefreshSystemState"/>, but the Task Scheduler (COM) and service manager
+    /// queries run off the UI thread so opening the panel never stutters.
+    /// </summary>
+    public Task RefreshSystemStateInBackgroundAsync()
+    {
+        if (_disposed)
+        {
+            return Task.CompletedTask;
+        }
+
+        return Task.Run(() =>
+        {
+            try
+            {
+                SystemStateSnapshot snapshot = QuerySystemState();
+                _marshalToUi(() => ApplySystemState(snapshot));
+            }
+            catch (Exception ex)
+            {
+                CrashLog.Write("Popup", ex, "Refreshing system state failed");
+            }
+        });
+    }
+
+    private SystemStateSnapshot QuerySystemState()
+    {
+        HardwareResult<bool> autoStartRes = _host.TaskScheduler.IsAutoStartEnabled();
+        return new SystemStateSnapshot(
+            _host.ServiceManager.HasConflictingAcerServicesRunning(),
+            !_host.EcClient.IsAvailable && File.Exists(_inpoutBackupPath),
+            autoStartRes.IsOk && autoStartRes.Value);
+    }
+
+    private void ApplySystemState(SystemStateSnapshot snapshot)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        HasConflictingAcerServices = snapshot.ConflictingServices;
+        ShowInpoutRecoveryNotice = snapshot.ShowInpoutRecovery;
 
         _isSyncing = true;
         try
         {
-            HardwareResult<bool> autoStartRes = _host.TaskScheduler.IsAutoStartEnabled();
-            AutoStartEnabled = autoStartRes.IsOk && autoStartRes.Value;
+            AutoStartEnabled = snapshot.AutoStartEnabled;
         }
         finally
         {
             _isSyncing = false;
         }
     }
+
+    private readonly record struct SystemStateSnapshot(bool ConflictingServices, bool ShowInpoutRecovery, bool AutoStartEnabled);
 
     /// <summary>Popup keyboard shortcut: digits 1..5 pick Eco..Turbo.</summary>
     public bool TrySelectModeByShortcut(int digit)

@@ -58,7 +58,8 @@
         <!-- Color swatch + hex field. DataContext-free: set Tag to the hex binding target via the TextBox. -->
         <DataTemplate x:Key="QuickColorChip">
             <Button Width="22" Height="22" Margin="0,0,6,0" Padding="0" Cursor="Hand"
-                    ToolTip="{Binding}"
+                    ToolTip="{Binding StringFormat='Set all zones to {0}'}"
+                    AutomationProperties.Name="{Binding StringFormat='Set all zones to {0}'}"
                     Command="{Binding DataContext.SetAllStaticZonesCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                     CommandParameter="{Binding}">
                 <Button.Template>

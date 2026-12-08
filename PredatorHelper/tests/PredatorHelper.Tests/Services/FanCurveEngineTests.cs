@@ -327,6 +327,44 @@ public sealed class FanCurveEngineTests
     }
 
     [Fact]
+    public void TickOnce_FixedSpeeds_ForceMaxOnOverheat_AndRestoreFixedSpeedsAfterCooling()
+    {
+        var wmi = new FakeAcerGamingWmi();
+        using var engine = new FanCurveEngine(wmi);
+        Assert.True(engine.SetManual(30, 35).IsOk);
+
+        // Normal temperatures: fixed speeds stay, no extra writes.
+        wmi.FanBehaviorCalls.Clear();
+        wmi.FanSpeedCalls.Clear();
+        wmi.NextSnapshot = new ThermalSnapshot(CpuTempC: 80, GpuTempC: 70, SystemTempC: 40, CpuFanRpm: 2000, GpuFanRpm: 2000);
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Empty(wmi.FanBehaviorCalls);
+        Assert.Empty(wmi.FanSpeedCalls);
+
+        // CPU hits the emergency limit: both fans go to Max.
+        wmi.NextSnapshot = new ThermalSnapshot(CpuTempC: FanCurveEngine.ManualEmergencyCpuTempC, GpuTempC: 70, SystemTempC: 40, CpuFanRpm: 2000, GpuFanRpm: 2000);
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Contains(new FanBehaviorCall(FanChannel.Both, FanMode.Max, FanMode.Max), wmi.FanBehaviorCalls);
+        Assert.True(engine.CurrentState.EmergencyOverrideActive);
+
+        // Still inside the recovery band: stays at Max.
+        wmi.FanBehaviorCalls.Clear();
+        wmi.NextSnapshot = new ThermalSnapshot(CpuTempC: FanCurveEngine.ManualEmergencyCpuTempC - 2, GpuTempC: 70, SystemTempC: 40, CpuFanRpm: 4000, GpuFanRpm: 4000);
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Empty(wmi.FanBehaviorCalls);
+        Assert.True(engine.CurrentState.EmergencyOverrideActive);
+
+        // Cooled down: the user's fixed speeds come back.
+        wmi.FanSpeedCalls.Clear();
+        wmi.NextSnapshot = new ThermalSnapshot(CpuTempC: 75, GpuTempC: 65, SystemTempC: 40, CpuFanRpm: 4000, GpuFanRpm: 4000);
+        Assert.True(engine.TickOnce().IsOk);
+        Assert.Contains(new FanBehaviorCall(FanChannel.Both, FanMode.Custom, FanMode.Custom), wmi.FanBehaviorCalls);
+        Assert.Contains(new FanSpeedCall((byte)FanIndex.Cpu, 30), wmi.FanSpeedCalls);
+        Assert.Contains(new FanSpeedCall((byte)FanIndex.Gpu, 35), wmi.FanSpeedCalls);
+        Assert.Equal(new FanControlState(FanMode.Custom, 30, 35, EmergencyOverrideActive: false), engine.CurrentState);
+    }
+
+    [Fact]
     public void TickOnce_ForcesMaxWhenCpuReaches95OrGpuReaches86_AndRecoversBelowHysteresis()
     {
         var wmi = new FakeAcerGamingWmi();

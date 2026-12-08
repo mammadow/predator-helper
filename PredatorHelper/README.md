@@ -21,13 +21,13 @@ Lightweight `.NET 10` WPF system-tray utility built for the **Acer Predator Heli
 Left-click the tray icon (its color matches the active mode) to open the quick panel. Everything you use daily lives there; the five tiles at the bottom open the detailed editors.
 
 - **Quick panel:** live CPU/GPU/fan/battery tiles, the five performance modes (press **1–5** while the panel is open), fan presets, keyboard lighting on/off with brightness and quick colors, refresh rate, blue light, 80% charge limit, and Start with Windows. **Esc** hides it.
-- **Fans & GPU:** pick **Auto**, **Max**, **Curve** (drag points on the temperature → speed charts) or **Fixed** (constant CPU/GPU speeds), plus per-mode GPU clock offsets (the editor opens on the active mode).
-- **RGB Studio:** hardware static zones (with set-all colors and *Copy zone 1 to all*), firmware effects, software effects with a live preview, and Mode button LED colors per mode. Edits to several modes are saved together.
+- **Fans & GPU:** pick **Auto**, **Max**, **Curve** (drag points on the temperature → speed charts) or **Fixed** (constant CPU/GPU speeds, 20% minimum), plus per-mode GPU clock offsets (the editor opens on the active mode). The overheat safety (fans to 100% at 95 °C CPU / 86 °C GPU) covers both Curve and Fixed.
+- **RGB Studio:** hardware static zones (with set-all colors and *Copy zone 1 to all*), firmware effects, software effects, a live preview that shows unsaved colors as you edit, and Mode button LED colors per mode. Edits to several modes are saved together.
 - **Scenarios:** per-game profiles. Pick a game from **running apps** or **Browse…** for its `.exe`; the list order is the priority when several games run. **Use now** activates a scenario immediately.
 - **Monitor:** sensors with 60 s history, battery health and calibration, SSD health.
 - **Services:** the three-step PredatorSense migration described below.
 
-Editor windows share the same behavior: changes are held until **Save & Apply** (or **Ctrl+S**), an *Unsaved* badge and **Revert** show pending edits, **Esc** closes, and closing with pending edits asks to save, discard or keep editing. Changes made elsewhere (tray, Mode key) never overwrite edits in progress. Destructive actions such as deleting a scenario, disabling services or starting calibration ask for confirmation first.
+Editor windows share the same behavior: changes are held until **Save & Apply** (or **Ctrl+S**), an *Unsaved* badge and **Revert** show pending edits, **Esc** closes, and closing with pending edits asks to save, discard or keep editing. Changes made elsewhere (tray, Mode key) never overwrite edits in progress, and saving only writes what that window edits. Edits stay with the scenario shown in the window even if a game switches scenarios meanwhile. Exiting from the tray with unsaved edits asks whether to save them first. Destructive actions such as deleting a scenario, disabling services or starting calibration ask for confirmation first.
 
 ### Try it without the laptop
 

@@ -378,4 +378,120 @@ public sealed class GuiUsabilityTests
             }
         }
     }
+
+    [Fact]
+    public async Task ScenariosSave_KeepsFanChangesMadeElsewhereWhileEditing()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+
+        using var vm = new ScenariosViewModel(rig.Host);
+        int gamingIndex = vm.Scenarios.ToList().FindIndex(s => s.Id == "gaming");
+        vm.SelectedScenarioIndex = gamingIndex;
+        vm.ScenarioName = "Gaming (renamed)";
+        Assert.True(vm.HasUnsavedChanges);
+
+        // Meanwhile the popup / Fans window switches Gaming to Max fans.
+        Assert.True((await rig.Host.UpdateAndApplyConfigAsync(c => c with
+        {
+            Scenarios = c.Scenarios.Select(s => s.Id == "gaming" ? s with { FanMode = FanMode.Max } : s).ToList(),
+        })).IsOk);
+        Assert.True(vm.HasExternalChanges);
+
+        Assert.True((await vm.SaveAsync()).IsOk);
+        ScenarioProfile saved = rig.ConfigStore.Load().Config.Scenarios.First(s => s.Id == "gaming");
+        Assert.Equal("Gaming (renamed)", saved.Name);
+        Assert.Equal(FanMode.Max, saved.FanMode);
+    }
+
+    [Fact]
+    public async Task FansEditor_SavesToTheScenarioBeingEdited_WhenAGameSwitchesTheActiveScenario()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+        Assert.True((await rig.Host.UpdateAndApplyConfigAsync(c => c with
+        {
+            Scenarios = c.Scenarios.Select(s => s.Id == "gaming" ? s with { LinkedExecutables = ["game.exe"] } : s).ToList(),
+        })).IsOk);
+
+        using var vm = new FansGpuViewModel(rig.Host);
+        string editedId = rig.Host.ScenarioEngine.State.ActiveScenarioId;
+        Assert.NotEqual("gaming", editedId);
+        int gamingHysteresisBefore = rig.Host.CurrentConfig.Scenarios.First(s => s.Id == "gaming").CustomFanCurve?.HysteresisC ?? -1;
+        int edited = vm.HysteresisC == 9 ? 8 : 9;
+        vm.HysteresisC = edited;
+
+        // A linked game starts while the edit is pending.
+        rig.ProcessProvider.Running.Add("game.exe");
+        Assert.True((await rig.Host.ScenarioEngine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal("gaming", rig.Host.ScenarioEngine.State.ActiveScenarioId);
+        Assert.Equal(edited, vm.HysteresisC);
+
+        Assert.True(await vm.SaveAllAsync());
+        AppConfig saved = rig.ConfigStore.Load().Config;
+        Assert.Equal(edited, saved.Scenarios.First(s => s.Id == editedId).CustomFanCurve!.HysteresisC);
+        Assert.Equal(gamingHysteresisBefore, saved.Scenarios.First(s => s.Id == "gaming").CustomFanCurve?.HysteresisC ?? -1);
+
+        // With nothing pending, the editor now follows the game's scenario.
+        rig.ProcessProvider.Running.Clear();
+        Assert.True((await rig.Host.ScenarioEngine.EvaluateRunningProcessesAsync()).IsOk);
+        rig.ProcessProvider.Running.Add("game.exe");
+        Assert.True((await rig.Host.ScenarioEngine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal("Gaming", vm.EditingScenarioName);
+
+        // "Use now" explains that the running game keeps its scenario.
+        using var scenarios = new ScenariosViewModel(rig.Host);
+        scenarios.SelectedScenarioIndex = scenarios.Scenarios.ToList().FindIndex(s => s.Id == "quiet");
+        Assert.True((await scenarios.UseSelectedScenarioNowAsync()).IsOk);
+        Assert.Equal(StatusKind.Warning, scenarios.StatusKind);
+        Assert.Equal("gaming", rig.Host.ScenarioEngine.State.ActiveScenarioId);
+    }
+
+    [Fact]
+    public void FixedFanChoice_NeverAppliesSpeedsBelowTheSafetyFloor()
+    {
+        ScenarioProfile silent = AppConfig.CreateDefault().Scenarios[0] with { ManualCpuFanPercent = 0, ManualGpuFanPercent = 5 };
+        ScenarioProfile fixedSpeed = FanChoiceMap.Apply(silent, FanChoice.Fixed);
+        Assert.Equal(FanCurveEngine.MinFixedFanPercent, fixedSpeed.ManualCpuFanPercent);
+        Assert.Equal(FanCurveEngine.MinFixedFanPercent, fixedSpeed.ManualGpuFanPercent);
+    }
+
+    [Fact]
+    public async Task FixedFanSpeeds_FromOldConfigs_AreRaisedToTheSafetyFloorWhenApplied()
+    {
+        AppConfig cfg = AppConfig.CreateDefault();
+        cfg = cfg with
+        {
+            Scenarios = cfg.Scenarios.Select(s => s.Id == cfg.ActiveBaseScenarioId
+                ? s with { FanMode = FanMode.Custom, UseFixedFanSpeed = true, ManualCpuFanPercent = 0, ManualGpuFanPercent = 10 }
+                : s).ToList(),
+        };
+
+        using var rig = new AppTestRig(cfg);
+        await rig.InitializeAsync();
+        Assert.Equal(FanCurveEngine.MinFixedFanPercent, rig.GamingWmi.CpuManualPercent);
+        Assert.Equal(FanCurveEngine.MinFixedFanPercent, rig.GamingWmi.GpuManualPercent);
+    }
+
+    [Fact]
+    public async Task RgbStudio_PreviewShowsUnsavedStaticColors_ThenFollowsTheKeyboardAgain()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+
+        using var vm = new RgbStudioViewModel(rig.Host);
+        vm.SelectedLayer = KeyboardLightingLayer.HardwareStatic;
+        vm.SetAllStaticZonesCommand.Execute("#FF0000");
+        Assert.True(vm.IsPreviewingEdits);
+        Assert.True(RgbColor.TryParseHex("#FF0000", out RgbColor red));
+        Assert.Equal(red, vm.PreviewZones.Zone1);
+        Assert.Equal(red, vm.PreviewZones.Zone4);
+
+        vm.StaticZone2Hex = "#0000FF";
+        Assert.True(RgbColor.TryParseHex("#0000FF", out RgbColor blue));
+        Assert.Equal(blue, vm.PreviewZones.Zone2);
+
+        Assert.True(await vm.SaveAllAsync());
+        Assert.False(vm.IsPreviewingEdits);
+    }
 }

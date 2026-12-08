@@ -1,5 +1,6 @@
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.App.ViewModels;
 
@@ -48,7 +49,13 @@ public static class FanChoiceMap
             UseFixedFanSpeed = false,
             CustomFanCurve = scenario.CustomFanCurve ?? AppConfig.CreateDefaultFanCurve(),
         },
-        FanChoice.Fixed => scenario with { FanMode = FanMode.Custom, UseFixedFanSpeed = true },
+        FanChoice.Fixed => scenario with
+        {
+            FanMode = FanMode.Custom,
+            UseFixedFanSpeed = true,
+            ManualCpuFanPercent = Math.Clamp(scenario.ManualCpuFanPercent, FanCurveEngine.MinFixedFanPercent, 100),
+            ManualGpuFanPercent = Math.Clamp(scenario.ManualGpuFanPercent, FanCurveEngine.MinFixedFanPercent, 100),
+        },
         _ => scenario with { FanMode = ToFanMode(choice), UseFixedFanSpeed = false },
     };
 
@@ -79,7 +86,7 @@ public static class FanChoiceMap
         FanChoice.Auto => "Firmware controls the fans for the active performance mode.",
         FanChoice.Max => "Both fans at full speed. Loud, but coolest.",
         FanChoice.Curve => "Fans follow your temperature → speed curves.",
-        FanChoice.Fixed => "Fans hold the fixed CPU/GPU speeds you set.",
+        FanChoice.Fixed => $"Fans hold the fixed CPU/GPU speeds you set (minimum {FanCurveEngine.MinFixedFanPercent}%). They still jump to full speed if the laptop overheats.",
         _ => string.Empty,
     };
 }
