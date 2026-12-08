@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest something PredatorHelper or predator_i2ec should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: The problem or use case, in your own words. "PredatorSense can do X" is a fine answer.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: How should it work?
+      description: Where in the app it would go and how you'd use it.
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else?
+      description: Laptop model, screenshots, links to how other tools do it.

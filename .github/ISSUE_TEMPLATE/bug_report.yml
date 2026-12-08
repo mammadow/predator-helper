@@ -1,0 +1,73 @@
+name: Bug report
+description: Something in PredatorHelper or predator_i2ec doesn't work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. For a security problem, use a [private report](https://github.com/mammadow/predator-helper/security/advisories/new) instead.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - PredatorHelper (Windows app)
+        - predator_i2ec (command-line tool)
+        - Research scripts (windows/, acer_gkbd/)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: PredatorHelper shows it in the tray menu and on the first line of each run in the log. For a source build, give the commit.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Laptop model and BIOS version
+      description: "`msinfo32` shows both (System Model, BIOS Version/Date)."
+      placeholder: "PHN16-71, BIOS V1.20"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Windows 11 24H2 (26100) / Ubuntu 25.10, kernel 6.17"
+    validations:
+      required: true
+  - type: dropdown
+    id: predatorsense
+    attributes:
+      label: Is PredatorSense installed, and are its services running?
+      options:
+        - Not installed
+        - Installed, services disabled with PredatorHelper
+        - Installed and running
+        - Not sure
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Fans & GPU
+        2. Pick Fixed speed
+        3. ...
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        PredatorHelper: attach or paste `%LocalAppData%\PredatorHelper\logs\PredatorHelper.log`.
+        predator_i2ec: paste the full command and its output (for example `--probe`).
+      render: text

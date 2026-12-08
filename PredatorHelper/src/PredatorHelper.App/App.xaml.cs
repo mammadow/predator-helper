@@ -58,6 +58,11 @@ public partial class App : Application
             _runtimeHost = new AppRuntimeHost();
         }
 
+        CrashLog.Write(
+            "Startup",
+            null,
+            $"PredatorHelper {AppInfo.DisplayVersion}{(simulate ? " (simulated)" : string.Empty)} on Windows {Environment.OSVersion.Version}, .NET {Environment.Version}");
+
         _trayIconHost = new TrayIconHost(simulate ? "PredatorHelper (Simulated)" : "PredatorHelper");
         _trayIconHost.ExitRequested += OnExitRequested;
         _windowCoordinator = new WindowCoordinator(_runtimeHost, _trayIconHost);

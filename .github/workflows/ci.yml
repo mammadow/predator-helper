@@ -5,6 +5,15 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-linux:
@@ -14,8 +23,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compile predator_i2ec
-        run: make
+      - name: Compile predator_i2ec (warnings as errors)
+        run: make CFLAGS="-O2 -Wall -Wextra -Werror"
+
+      - name: Upload predator_i2ec
+        uses: actions/upload-artifact@v4
+        with:
+          name: predator_i2ec-linux-x64
+          path: predator_i2ec
+          if-no-files-found: error
 
   build-windows:
     name: Build (Windows MinGW-w64)
@@ -24,8 +40,15 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compile predator_i2ec.exe
-        run: mingw32-make
+      - name: Compile predator_i2ec.exe (warnings as errors)
+        run: mingw32-make CFLAGS="-O2 -Wall -Wextra -Werror"
+
+      - name: Upload predator_i2ec.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: predator_i2ec-windows-x64
+          path: predator_i2ec.exe
+          if-no-files-found: error
 
   predatorhelper:
     name: PredatorHelper (.NET build + tests)

@@ -146,6 +146,7 @@ public sealed class TrayIconHost : IDisposable
         menu.Items.Add(CreateMenuItem("Monitoring & Health…", () => MonitoringWindowRequested?.Invoke()));
         menu.Items.Add(CreateMenuItem("Acer Services & Driver…", () => AcerServicesWindowRequested?.Invoke()));
         menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = $"Version {AppInfo.DisplayVersion}", IsEnabled = false });
         menu.Items.Add(CreateMenuItem($"Exit {_appTitle}", () => ExitRequested?.Invoke()));
 
         _contextMenu = menu;

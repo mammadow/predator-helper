@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/mammadow/predator-helper/security/advisories/new
+    about: Please report security problems privately, not as a public issue.
+  - name: PredatorHelper guide and troubleshooting
+    url: https://github.com/mammadow/predator-helper/blob/main/PredatorHelper/README.md#troubleshooting
+    about: Common problems and their fixes.
