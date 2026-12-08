@@ -15,13 +15,21 @@ public enum UpdateCheckStatus
     Failed,
 }
 
+/// <summary>A file attached to a GitHub release.</summary>
+public sealed record ReleaseAsset(string Name, string DownloadUrl, long Size);
+
 /// <param name="ReleaseUrl">Always a GitHub page of this repository, safe to open.</param>
+/// <param name="Assets">Release files whose download URL is on this repository's GitHub page.</param>
 public sealed record UpdateCheckResult(
     UpdateCheckStatus Status,
     string CurrentVersion,
     string? LatestVersion,
     string ReleaseUrl,
-    string? Error = null);
+    string? Error = null,
+    IReadOnlyList<ReleaseAsset>? Assets = null)
+{
+    public IReadOnlyList<ReleaseAsset> Assets { get; init; } = Assets ?? [];
+}
 
 /// <summary>
 /// Asks GitHub for the latest published release and compares it with the running build.
@@ -87,7 +95,8 @@ public sealed class UpdateChecker : IDisposable
                 newer ? UpdateCheckStatus.UpdateAvailable : UpdateCheckStatus.UpToDate,
                 _currentVersion,
                 latest.ToString(),
-                releaseUrl);
+                releaseUrl,
+                Assets: ReadAssets(root));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -116,6 +125,28 @@ public sealed class UpdateChecker : IDisposable
         string.IsNullOrEmpty(uri.UserInfo) &&
         string.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase) &&
         uri.AbsolutePath.StartsWith(RepositoryPathPrefix, StringComparison.OrdinalIgnoreCase);
+
+    private static List<ReleaseAsset> ReadAssets(JsonElement release)
+    {
+        var assets = new List<ReleaseAsset>();
+        if (!release.TryGetProperty("assets", out JsonElement list) || list.ValueKind != JsonValueKind.Array)
+        {
+            return assets;
+        }
+
+        foreach (JsonElement item in list.EnumerateArray())
+        {
+            string? name = item.TryGetProperty("name", out JsonElement n) ? n.GetString() : null;
+            string? url = item.TryGetProperty("browser_download_url", out JsonElement u) ? u.GetString() : null;
+            long size = item.TryGetProperty("size", out JsonElement s) && s.TryGetInt64(out long value) ? value : 0;
+            if (!string.IsNullOrWhiteSpace(name) && IsRepositoryPage(url))
+            {
+                assets.Add(new ReleaseAsset(name, url!, size));
+            }
+        }
+
+        return assets;
+    }
 
     private UpdateCheckResult Failed(string error) =>
         new(UpdateCheckStatus.Failed, _currentVersion, null, ReleasesPageUrl, error);

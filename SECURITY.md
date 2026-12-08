@@ -27,6 +27,7 @@ Only the latest release gets security fixes.
   code, write files or change system settings it shouldn't
 - the elevated *Start with Windows* scheduled task
 - service, driver and scheduled-task changes made during the PredatorSense migration
+- the in-app updater: what it downloads, how it checks the download, and how it swaps files
 - release artifacts and the CI/release workflows
 
 ## Known limitations

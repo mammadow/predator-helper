@@ -62,7 +62,7 @@ app grew out of.
 2. Extract it to a folder that stays put, such as `C:\Tools\PredatorHelper`, and run
    `PredatorHelper.exe`. It asks for Administrator rights because BIOS WMI and the EC need them.
 3. Left-click the tray icon to open the quick panel. Turn on **Start with Windows** there.
-   Later, **Check for Updates…** in the tray menu tells you when a new release is out.
+   Later, **Check for Updates…** in the tray menu downloads and installs new releases for you.
 4. If PredatorSense is installed, follow the
    [migration steps](PredatorHelper/README.md#safe-reversible-migration-from-predatorsense) so its
    services stop overriding your mode, fans and LED.
