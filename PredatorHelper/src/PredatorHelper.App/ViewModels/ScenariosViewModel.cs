@@ -61,11 +61,12 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     private bool _lcdOverdrive = true;
     private string _predatorKeyReadout = "MakeCode 0x0075 · E0 Flag (0x0002)";
 
-    public ScenariosViewModel(AppRuntimeHost host, Action<Action>? marshalToUi = null)
+    public ScenariosViewModel(AppRuntimeHost host, Action<Action>? marshalToUi = null, Action? checkForUpdates = null)
         : base(Tracked)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _marshalToUi = UiMarshal.Resolve(marshalToUi);
+        CheckForUpdatesCommand = new RelayCommand(() => checkForUpdates?.Invoke(), () => checkForUpdates is not null);
 
         ThermalModes = [ThermalMode.Eco, ThermalMode.Quiet, ThermalMode.Balanced, ThermalMode.Performance, ThermalMode.Turbo];
         DcThermalModes = [ThermalMode.Eco, ThermalMode.Quiet, ThermalMode.Balanced, ThermalMode.Performance];
@@ -110,6 +111,9 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     public RelayCommand SaveScenariosCommand { get; }
     public RelayCommand SaveAllCommand { get; }
     public RelayCommand UseSelectedNowCommand { get; }
+    public RelayCommand CheckForUpdatesCommand { get; }
+
+    public string AppVersionText { get; } = $"PredatorHelper {AppInfo.DisplayVersion}";
 
     public bool HasSelection => _selectedScenarioIndex >= 0 && _selectedScenarioIndex < Scenarios.Count;
 

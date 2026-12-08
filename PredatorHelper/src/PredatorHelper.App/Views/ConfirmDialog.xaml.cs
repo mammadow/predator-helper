@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Media;
 using PredatorHelper.App.Infrastructure;
 
@@ -43,7 +44,8 @@ public partial class ConfirmDialog : Window
         string primaryLabel,
         string cancelLabel = "Cancel",
         string? secondaryLabel = null,
-        bool isDestructive = false)
+        bool isDestructive = false,
+        IntPtr fallbackOwnerHandle = default)
     {
         var dialog = new ConfirmDialog();
         if (owner is not null && owner.IsVisible)
@@ -54,12 +56,30 @@ public partial class ConfirmDialog : Window
         {
             dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
             dialog.Topmost = true;
+            if (fallbackOwnerHandle != IntPtr.Zero)
+            {
+                // Without an owner WPF borrows the active window, which after a tray-menu click is the
+                // menu's popup. Closing the popup would then destroy the dialog with it.
+                new WindowInteropHelper(dialog).Owner = fallbackOwnerHandle;
+            }
         }
 
         dialog.TitleText.Text = title;
         dialog.MessageText.Text = message;
         dialog.PrimaryButton.Content = primaryLabel;
-        dialog.CancelButton.Content = cancelLabel;
+        if (string.IsNullOrEmpty(cancelLabel))
+        {
+            // Information only: one button, which Enter and Esc both press.
+            dialog.CancelButton.Visibility = Visibility.Collapsed;
+            dialog.PrimaryButton.IsCancel = true;
+            dialog.GlyphText.Text = ""; // Segoe Fluent "Info"
+            dialog.GlyphText.Foreground = (Brush)dialog.FindResource("AccentCyanBrush");
+        }
+        else
+        {
+            dialog.CancelButton.Content = cancelLabel;
+        }
+
         if (!string.IsNullOrWhiteSpace(secondaryLabel))
         {
             dialog.SecondaryButton.Content = secondaryLabel;

@@ -24,6 +24,8 @@ public sealed class WindowCoordinator : IDisposable
     private MonitoringWindow? _monitoringWindow;
     private AcerServicesWindow? _acerServicesWindow;
 
+    private readonly UpdateChecker _updateChecker = new();
+    private bool _updateCheckRunning;
     private bool _disposed;
 
     public WindowCoordinator(AppRuntimeHost host, TrayIconHost trayIcon, Action<Action>? marshalToUi = null)
@@ -40,6 +42,7 @@ public sealed class WindowCoordinator : IDisposable
         _trayIcon.ScenariosWindowRequested += OpenScenarios;
         _trayIcon.MonitoringWindowRequested += OpenMonitoring;
         _trayIcon.AcerServicesWindowRequested += OpenAcerServices;
+        _trayIcon.CheckForUpdatesRequested += OnTrayCheckForUpdatesRequested;
 
         _host.PopupToggleRequested += OnHostPopupToggleRequested;
         _host.ScenarioEngine.StateChanged += OnScenarioStateChanged;
@@ -109,7 +112,7 @@ public sealed class WindowCoordinator : IDisposable
         _marshalToUi(() => OpenOrActivate(() => _rgbStudioWindow, v => _rgbStudioWindow = v, () => new RgbStudioWindow(new RgbStudioViewModel(_host))));
 
     public void OpenScenarios() =>
-        _marshalToUi(() => OpenOrActivate(() => _scenariosWindow, v => _scenariosWindow = v, () => new ScenariosWindow(new ScenariosViewModel(_host))));
+        _marshalToUi(() => OpenOrActivate(() => _scenariosWindow, v => _scenariosWindow = v, () => new ScenariosWindow(new ScenariosViewModel(_host, checkForUpdates: () => _ = CheckForUpdatesAsync(_scenariosWindow)))));
 
     public void OpenMonitoring() =>
         _marshalToUi(() => OpenOrActivate(() => _monitoringWindow, v => _monitoringWindow = v, () => new MonitoringWindow(new MonitoringViewModel(_host))));
@@ -196,6 +199,7 @@ public sealed class WindowCoordinator : IDisposable
         _trayIcon.ScenariosWindowRequested -= OpenScenarios;
         _trayIcon.MonitoringWindowRequested -= OpenMonitoring;
         _trayIcon.AcerServicesWindowRequested -= OpenAcerServices;
+        _trayIcon.CheckForUpdatesRequested -= OnTrayCheckForUpdatesRequested;
 
         _host.PopupToggleRequested -= OnHostPopupToggleRequested;
         _host.ScenarioEngine.StateChanged -= OnScenarioStateChanged;
@@ -203,6 +207,95 @@ public sealed class WindowCoordinator : IDisposable
         _host.TelemetryUpdated -= OnTelemetryUpdated;
 
         CloseAll();
+        _updateChecker.Dispose();
+    }
+
+    private void OnTrayCheckForUpdatesRequested() => _marshalToUi(() => _ = CheckForUpdatesAsync(owner: null));
+
+    /// <summary>
+    /// Asks GitHub for the latest release (only when the user clicks Check for Updates) and
+    /// reports the result. A newer release offers to open its download page.
+    /// </summary>
+    public async Task CheckForUpdatesAsync(Window? owner)
+    {
+        if (_updateCheckRunning || _disposed)
+        {
+            return;
+        }
+
+        _updateCheckRunning = true;
+        try
+        {
+            UpdateCheckResult result = await _updateChecker.CheckAsync();
+            if (_disposed)
+            {
+                return;
+            }
+
+            Window? dialogOwner = owner is { IsVisible: true } ? owner : null;
+            switch (result.Status)
+            {
+                case UpdateCheckStatus.UpdateAvailable:
+                    if (ConfirmDialog.Show(
+                            dialogOwner,
+                            "Update available",
+                            $"PredatorHelper {result.LatestVersion} is available. You have {result.CurrentVersion}.{Environment.NewLine}{Environment.NewLine}" +
+                            "Download it from the release page, exit PredatorHelper from the tray menu, then replace the old files with the new ones. Your settings are kept.",
+                            primaryLabel: "Open download page",
+                            cancelLabel: "Later",
+                            fallbackOwnerHandle: _trayIcon.Handle) == ConfirmDialogResult.Primary)
+                    {
+                        _ = ShellLauncher.TryOpenUrl(result.ReleaseUrl);
+                    }
+
+                    break;
+                case UpdateCheckStatus.UpToDate:
+                    _ = ConfirmDialog.Show(
+                        dialogOwner,
+                        "You're up to date",
+                        result.LatestVersion is null || result.LatestVersion == result.CurrentVersion
+                            ? $"PredatorHelper {result.CurrentVersion} is the latest version."
+                            : $"You have PredatorHelper {result.CurrentVersion}. The latest release is {result.LatestVersion}.",
+                        primaryLabel: "OK",
+                        cancelLabel: string.Empty,
+                        fallbackOwnerHandle: _trayIcon.Handle);
+                    break;
+                case UpdateCheckStatus.NoReleases:
+                    _ = ConfirmDialog.Show(
+                        dialogOwner,
+                        "No releases yet",
+                        $"No PredatorHelper release has been published yet. You have {result.CurrentVersion}.",
+                        primaryLabel: "OK",
+                        cancelLabel: string.Empty,
+                        fallbackOwnerHandle: _trayIcon.Handle);
+                    break;
+                default:
+                    if (ConfirmDialog.Show(
+                            dialogOwner,
+                            "Couldn't check for updates",
+                            $"{result.Error}{Environment.NewLine}{Environment.NewLine}You can also look for a newer version on the releases page.",
+                            primaryLabel: "Open releases page",
+                            cancelLabel: "Close",
+                            fallbackOwnerHandle: _trayIcon.Handle) == ConfirmDialogResult.Primary)
+                    {
+                        _ = ShellLauncher.TryOpenUrl(result.ReleaseUrl);
+                    }
+
+                    break;
+            }
+        }
+        catch (ObjectDisposedException) when (_disposed)
+        {
+            // The app exited while the check was still running.
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("Update check", ex, "Checking for updates failed");
+        }
+        finally
+        {
+            _updateCheckRunning = false;
+        }
     }
 
     private PopupWindow EnsurePopupWindow()

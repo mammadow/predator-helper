@@ -21,7 +21,7 @@ body:
     attributes:
       label: Version
       description: PredatorHelper shows it in the tray menu and on the first line of each run in the log. For a source build, give the commit.
-      placeholder: "1.0.0"
+      placeholder: "2.0.0"
     validations:
       required: true
   - type: input
