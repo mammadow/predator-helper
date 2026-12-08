@@ -3,6 +3,9 @@ using System.Windows;
 using System.Windows.Threading;
 using PredatorHelper.App.Infrastructure;
 using PredatorHelper.App.Services;
+using PredatorHelper.App.Views;
+using PredatorHelper.Core.Hardware.System;
+using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.App;
 
@@ -52,21 +55,35 @@ public partial class App : Application
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
         SessionEnding += OnSessionEnding;
 
+        string? simulationSandbox = null;
+        HardwareCompatibilityReport? hardware = null;
         if (simulate)
         {
-            string sandbox = Path.Combine(Path.GetTempPath(), "PredatorHelper-Simulated");
-            CrashLog.LogDirectory = Path.Combine(sandbox, "logs");
-            _runtimeHost = AppRuntimeHost.CreateSimulated(sandbox);
+            simulationSandbox = Path.Combine(Path.GetTempPath(), "PredatorHelper-Simulated");
+            CrashLog.LogDirectory = Path.Combine(simulationSandbox, "logs");
         }
         else
         {
-            _runtimeHost = new AppRuntimeHost();
+            // Read-only model/BIOS check, done before anything below can reach the firmware.
+            // --simulate skips it because simulated hardware never touches WMI or the EC.
+            hardware = HardwareCompatibility.Check(new WmiSystemIdentityReader());
         }
 
+        string machine = hardware is null ? string.Empty : HardwareWarning.DescribeForLog(hardware) + ", ";
         CrashLog.Write(
             "Startup",
             null,
-            $"PredatorHelper {AppInfo.DisplayVersion}{(simulate ? " (simulated)" : string.Empty)} on Windows {Environment.OSVersion.Version}, .NET {Environment.Version}");
+            $"PredatorHelper {AppInfo.DisplayVersion}{(simulate ? " (simulated)" : string.Empty)} on {machine}Windows {Environment.OSVersion.Version}, .NET {Environment.Version}");
+
+        if (hardware is not null && !PassHardwareCheck(hardware))
+        {
+            Shutdown(0);
+            return;
+        }
+
+        _runtimeHost = simulationSandbox is not null
+            ? AppRuntimeHost.CreateSimulated(simulationSandbox)
+            : new AppRuntimeHost();
 
         if (updatedFrom is not null && !simulate && Path.GetDirectoryName(Environment.ProcessPath) is { } installDirectory)
         {
@@ -100,6 +117,68 @@ public partial class App : Application
         {
             _windowCoordinator.ShowPopup();
         }
+    }
+
+    /// <summary>
+    /// Warns once on hardware other than the tested PHN16-71 + BIOS. Returns false when the user picks
+    /// Exit, or when the check itself fails (fail closed: nothing has touched the firmware yet).
+    /// </summary>
+    private static bool PassHardwareCheck(HardwareCompatibilityReport hardware)
+    {
+        try
+        {
+            var gate = new HardwareCompatibilityGate(new AppConfigStore());
+            HardwareGateResult result = gate.Evaluate(hardware, ConfirmRunOnHardware);
+            if (result.Prompted)
+            {
+                CrashLog.Write(
+                    "Hardware check",
+                    null,
+                    result.Decision == HardwareGateDecision.Proceed
+                        ? $"User chose to continue on {hardware.Description}"
+                        : $"User chose to exit on {hardware.Description}");
+            }
+
+            if (result.SaveError is not null)
+            {
+                CrashLog.Write("Hardware check", null, $"Couldn't save the choice, so it will be asked again: {result.SaveError}");
+            }
+
+            return result.Decision == HardwareGateDecision.Proceed;
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("Hardware check", ex, "Hardware check failed; exiting without changing anything");
+            try
+            {
+                MessageBox.Show(
+                    "PredatorHelper couldn't finish its hardware check and closed without changing anything.\n\n" +
+                    $"Details were saved to:\n{CrashLog.LogFilePath}",
+                    "PredatorHelper",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            catch
+            {
+                // Never let the error dialog itself throw.
+            }
+
+            return false;
+        }
+    }
+
+    private static bool ConfirmRunOnHardware(HardwareCompatibilityReport hardware)
+    {
+        HardwareWarningPrompt prompt = HardwareWarning.Create(hardware);
+        ConfirmDialogResult choice = ConfirmDialog.Show(
+            owner: null,
+            title: prompt.Title,
+            message: prompt.Message,
+            primaryLabel: prompt.ContinueLabel,
+            cancelLabel: prompt.ExitLabel,
+            isDestructive: prompt.IsDestructive,
+            cancelIsDefault: prompt.ExitIsDefault);
+        return choice == ConfirmDialogResult.Primary;
     }
 
     private async void OnExitRequested()

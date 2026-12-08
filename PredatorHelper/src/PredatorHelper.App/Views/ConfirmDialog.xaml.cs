@@ -45,7 +45,8 @@ public partial class ConfirmDialog : Window
         string cancelLabel = "Cancel",
         string? secondaryLabel = null,
         bool isDestructive = false,
-        IntPtr fallbackOwnerHandle = default)
+        IntPtr fallbackOwnerHandle = default,
+        bool cancelIsDefault = false)
     {
         var dialog = new ConfirmDialog();
         if (owner is not null && owner.IsVisible)
@@ -90,6 +91,14 @@ public partial class ConfirmDialog : Window
         {
             dialog.PrimaryButton.Style = (Style)dialog.FindResource("DangerButtonStyle");
             dialog.GlyphText.Foreground = (Brush)dialog.FindResource("AccentRedBrush");
+        }
+
+        if (cancelIsDefault)
+        {
+            // Enter, Escape and the close button all pick the cancel button; the primary action needs a click.
+            dialog.PrimaryButton.IsDefault = false;
+            dialog.CancelButton.IsDefault = true;
+            dialog.Loaded += (_, _) => dialog.CancelButton.Focus();
         }
 
         _ = dialog.ShowDialog();
