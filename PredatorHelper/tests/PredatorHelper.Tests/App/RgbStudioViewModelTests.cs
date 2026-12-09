@@ -1,6 +1,7 @@
 using PredatorHelper.App.ViewModels;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Ec;
 using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.Tests.App;
@@ -89,5 +90,46 @@ public sealed class RgbStudioViewModelTests
         Assert.Equal(ModeLedEffect.Breathing, perfRule.Effect);
         Assert.Equal((byte)3, perfRule.EffectSpeed);
         Assert.False(reloaded.Config.Global.RestoreStockModeLedOnExit);
+    }
+
+    [Fact]
+    public async Task SavingKeyboardColours_WithStockModeLedColours_DoesNotFlashTheModeButton()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+        rig.EcClient.LightingSequences.Clear();
+
+        using var vm = new RgbStudioViewModel(rig.Host);
+        vm.SelectedLayer = KeyboardLightingLayer.HardwareStatic;
+        vm.StaticZone1Hex = "#FF0000";
+        Assert.True((await vm.SaveLightingAsync()).IsOk);
+        vm.StaticBrightness = 40;
+        Assert.True((await vm.SaveLightingAsync()).IsOk);
+
+        // 0xCD is the preset opcode that flashes the button and the keyboard.
+        Assert.DoesNotContain(
+            rig.EcClient.LightingSequences,
+            seq => seq.Any(s => s.Kind == SmbusStepKind.WriteByte && s.WordOrByte == 0xCD));
+    }
+
+    [Fact]
+    public async Task Preview_ShowsBrightness_AndResearchedModeLedColours()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+
+        using var vm = new RgbStudioViewModel(rig.Host);
+        vm.SelectedLayer = KeyboardLightingLayer.HardwareStatic;
+        vm.StaticZone1Hex = "#FF8040";
+        vm.StaticBrightness = 50;
+        Assert.Equal(System.Windows.Media.Color.FromRgb(0x7F, 0x40, 0x20), vm.PreviewZone1Color);
+
+        vm.StaticBrightness = 0;
+        Assert.Equal(System.Windows.Media.Color.FromRgb(0, 0, 0), vm.PreviewZone1Color);
+
+        // Code 15 is a white in the palette scan, not a made-up hue.
+        vm.ModeLedCode = 15;
+        System.Windows.Media.Color led = vm.ModeLedPreviewColor;
+        Assert.True(Math.Abs(led.R - led.G) <= 12 && Math.Abs(led.G - led.B) <= 12);
     }
 }

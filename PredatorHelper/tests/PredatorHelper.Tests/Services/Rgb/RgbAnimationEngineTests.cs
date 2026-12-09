@@ -81,6 +81,27 @@ public sealed class RgbAnimationEngineTests
     }
 
     [Fact]
+    public void ApplyLighting_FirmwareStaticEffect_StoresThePickedColourInEveryZone()
+    {
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient();
+        using var engine = new RgbAnimationEngine(wmi, new FastKeyboardRgbDriver(ec), ec, timeProvider: new FakeTimeProvider());
+        var color = new RgbColor(0xFF, 0x20, 0x60);
+        KeyboardLightingConfig config = CreateLightingConfig(KeyboardLightingLayer.HardwarePulsar, "gradient-wave") with
+        {
+            Pulsar = new PulsarEffectConfig(PulsarEffect.Static, 5, 70, 1, color),
+        };
+
+        Assert.True(engine.ApplyLighting(config, isOnAcPower: true).IsOk);
+
+        // The firmware's Static effect shows the stored zone colours, not the colour in the effect call.
+        Assert.Equal(0, wmi.SetPulsarCount);
+        Assert.Equal(1, wmi.SetZonesCount);
+        Assert.Equal(new KeyboardZones(color, color, color, color, 70), wmi.LastStaticZones);
+        Assert.Equal(new KeyboardZones(color, color, color, color, 70), engine.CurrentState.CurrentZones);
+    }
+
+    [Fact]
     public async Task SoftwareEffect_ModeLedFlashYield_HoldsFramesFor600MsAndForcesRepaintEvenIfFrameUnchanged()
     {
         var time = new FakeTimeProvider();
@@ -88,7 +109,11 @@ public sealed class RgbAnimationEngineTests
         var ec = new FakeEcClient();
         var driver = new FastKeyboardRgbDriver(ec);
         using var modeLed = new ModeLedDaemon(ec, time, settleDelay: TimeSpan.Zero, rgbYieldDuration: TimeSpan.FromMilliseconds(600));
-        modeLed.UpdateRules(AppConfig.CreateDefaultModeLedRules(), restoreStockOnExit: false);
+        // Custom colours for the target modes: only a custom preset makes the daemon send 0xCD (the flash).
+        Dictionary<ThermalMode, ModeLedRule> flashingRules = AppConfig.CreateDefaultModeLedRules();
+        flashingRules[ThermalMode.Turbo] = new ModeLedRule(7, ModeLedEffect.Static, 0);
+        flashingRules[ThermalMode.Performance] = new ModeLedRule(7, ModeLedEffect.Static, 0);
+        modeLed.UpdateRules(flashingRules, restoreStockOnExit: false);
 
         using var engine = new RgbAnimationEngine(
             wmi,
@@ -386,7 +411,11 @@ public sealed class RgbAnimationEngineTests
         var ec = new FakeEcClient();
         var driver = new FastKeyboardRgbDriver(ec);
         using var modeLed = new ModeLedDaemon(ec, time, settleDelay: TimeSpan.Zero, rgbYieldDuration: TimeSpan.FromMilliseconds(600));
-        modeLed.UpdateRules(AppConfig.CreateDefaultModeLedRules(), restoreStockOnExit: false);
+        // Custom colours for the target modes: only a custom preset makes the daemon send 0xCD (the flash).
+        Dictionary<ThermalMode, ModeLedRule> flashingRules = AppConfig.CreateDefaultModeLedRules();
+        flashingRules[ThermalMode.Turbo] = new ModeLedRule(7, ModeLedEffect.Static, 0);
+        flashingRules[ThermalMode.Performance] = new ModeLedRule(7, ModeLedEffect.Static, 0);
+        modeLed.UpdateRules(flashingRules, restoreStockOnExit: false);
 
         using var engine = new RgbAnimationEngine(
             wmi,

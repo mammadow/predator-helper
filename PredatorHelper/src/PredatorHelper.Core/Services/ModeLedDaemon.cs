@@ -30,6 +30,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromMilliseconds(100);
 
     private static readonly TimeSpan DefaultDisposeLockTimeout = TimeSpan.FromSeconds(5);
+    private const byte PresetMask = 0x7F;
 
     private readonly IIt5570EcClient _ecClient;
     private readonly ModeLedController _controller;
@@ -51,6 +52,15 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     private CancellationTokenSource? _pendingSettleCts;
     private long _applyGeneration;
     private int _suspended;
+
+    // What the Mode LED shows, as far as this daemon knows. On every mode change the EC itself writes the
+    // new mode's stock preset (with its flash), and at startup or after resume the LED is assumed to show
+    // the stock preset too, so a mode not seen yet counts as "stock preset". The effect state survives mode changes: whether the
+    // EC's preset write stops breathing or cycling isn't known, so a non-static effect is always undone
+    // explicitly (that write doesn't flash).
+    private ThermalMode? _ledMode;
+    private byte _ledPreset;
+    private bool _ledEffectNonStatic;
 
     private ITimer? _pollTimer;
     private CancellationTokenSource? _loopCts;
@@ -177,6 +187,12 @@ public sealed class ModeLedDaemon : IModeLedDaemon
 
     public void OnSystemResumed()
     {
+        lock (_stateSync)
+        {
+            // What the LED shows after resume isn't known; assume the stock preset, as at startup.
+            _ledMode = null;
+        }
+
         Volatile.Write(ref _suspended, 0);
     }
 
@@ -657,6 +673,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
             try
             {
                 ModeLedRule? rule;
+                LedWritePlan plan;
                 lock (_stateSync)
                 {
                     if (Volatile.Read(ref _disposed) != 0)
@@ -678,6 +695,8 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                         _lastHandledMode = reservation.Mode;
                         return HardwareResult.Ok();
                     }
+
+                    plan = PlanLedWritesLocked(reservation.Mode, rule);
                 }
 
                 if (!_ecClient.IsAvailable)
@@ -688,26 +707,37 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                         "IT5570 EC client is not available.");
                 }
 
-                HardwareResult presetResult = ExecuteEcCall(() => _controller.ApplyPreset(rule.PresetCode));
-                if (!presetResult.IsOk)
+                // The EC's own preset write for a mode change flashed the keyboard, so software effects
+                // need to pause and repaint even if nothing more is sent here.
+                flashTriggered = plan.FirmwareFlashed;
+
+                if (plan.SendPreset)
                 {
-                    lock (_stateSync)
+                    HardwareResult presetResult = ExecuteEcCall(() => _controller.ApplyPreset(rule.PresetCode));
+                    if (!presetResult.IsOk)
                     {
-                        if (reservation.Generation == _applyGeneration)
+                        lock (_stateSync)
                         {
-                            _pendingMode = null;
-                            if (presetResult.Status == HardwareStatus.InvalidArgument)
+                            if (reservation.Generation == _applyGeneration)
                             {
-                                _lastHandledMode = reservation.Mode;
+                                _pendingMode = null;
+                                if (presetResult.Status == HardwareStatus.InvalidArgument)
+                                {
+                                    _lastHandledMode = reservation.Mode;
+                                }
                             }
                         }
+
+                        return presetResult;
                     }
 
-                    return presetResult;
+                    // 0xCD succeeded on hardware and triggered the keyboard + button flash.
+                    flashTriggered = true;
+                    lock (_stateSync)
+                    {
+                        _ledPreset = (byte)(rule.PresetCode & PresetMask);
+                    }
                 }
-
-                // 0xCD succeeded on hardware and triggered the keyboard + button flash.
-                flashTriggered = true;
 
                 lock (_stateSync)
                 {
@@ -719,7 +749,21 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                     }
                 }
 
-                result = ExecuteEcCall(() => _controller.ApplyEffect(rule.Effect, rule.EffectSpeed));
+                if (plan.SendEffect)
+                {
+                    result = ExecuteEcCall(() => _controller.ApplyEffect(rule.Effect, rule.EffectSpeed));
+                    if (result.IsOk)
+                    {
+                        lock (_stateSync)
+                        {
+                            _ledEffectNonStatic = rule.Effect != ModeLedEffect.Static;
+                        }
+                    }
+                }
+                else
+                {
+                    result = HardwareResult.Ok();
+                }
             }
             finally
             {
@@ -764,6 +808,28 @@ public sealed class ModeLedDaemon : IModeLedDaemon
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Decides which writes a rule needs. The preset write (opcode 0xCD) always flashes the button and the
+    /// keyboard, so it's skipped when the rule asks for the mode's stock preset and the LED shows it already.
+    /// Custom presets are always sent: whether the firmware puts its stock preset back when the app re-sends
+    /// the same thermal mode isn't known.
+    /// </summary>
+    private LedWritePlan PlanLedWritesLocked(ThermalMode mode, ModeLedRule rule)
+    {
+        byte stock = ThermalModeMap.ToStockLedCode(mode);
+        bool firmwareFlashed = _ledMode is not null && _ledMode != mode;
+        if (_ledMode != mode)
+        {
+            _ledMode = mode;
+            _ledPreset = stock;
+        }
+
+        byte wanted = (byte)(rule.PresetCode & PresetMask);
+        bool sendPreset = wanted != stock || _ledPreset != stock;
+        bool sendEffect = sendPreset || rule.Effect != ModeLedEffect.Static || _ledEffectNonStatic;
+        return new LedWritePlan(sendPreset, sendEffect, firmwareFlashed);
     }
 
     private void ClearPendingIfCurrent(long generation)
@@ -829,7 +895,17 @@ public sealed class ModeLedDaemon : IModeLedDaemon
 
         restoredMode = modeResult.Value;
         byte stockCode = ThermalModeMap.ToStockLedCode(modeResult.Value);
-        return ExecuteEcCall(() => _controller.ApplyPreset(stockCode));
+        HardwareResult result = ExecuteEcCall(() => _controller.ApplyPreset(stockCode));
+        if (result.IsOk)
+        {
+            lock (_stateSync)
+            {
+                _ledMode = modeResult.Value;
+                _ledPreset = stockCode;
+            }
+        }
+
+        return result;
     }
 
     private static HardwareResult ExecuteEcCall(Func<HardwareResult> action)
@@ -857,6 +933,8 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                 $"IT5570 EC client is not available: {ex.Message}");
         }
     }
+
+    private readonly record struct LedWritePlan(bool SendPreset, bool SendEffect, bool FirmwareFlashed);
 
     private sealed record ApplyReservation(
         ThermalMode Mode,

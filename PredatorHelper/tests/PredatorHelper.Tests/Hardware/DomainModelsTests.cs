@@ -73,6 +73,33 @@ public class DomainModelsTests
     }
 
     [Fact]
+    public void ModeLedPalette_ApproximateColor_FollowsThePaletteScan()
+    {
+        // Repeats from the scan share their colour, and bit 7 is ignored.
+        Assert.Equal(ModeLedPalette.ApproximateColor(1), ModeLedPalette.ApproximateColor(38));
+        Assert.Equal(ModeLedPalette.ApproximateColor(3), ModeLedPalette.ApproximateColor(124));
+        Assert.Equal(ModeLedPalette.ApproximateColor(7), ModeLedPalette.ApproximateColor(127));
+        Assert.Equal(ModeLedPalette.ApproximateColor(8), ModeLedPalette.ApproximateColor(113));
+        Assert.Equal(ModeLedPalette.ApproximateColor(7), ModeLedPalette.ApproximateColor(128 + 7));
+
+        // Off codes are black.
+        foreach (byte off in new byte[] { 0, 42, 85, 93, 128 })
+        {
+            Assert.Equal(new RgbColor(0, 0, 0), ModeLedPalette.ApproximateColor(off));
+        }
+
+        // 10-20 are white getting brighter; codes the scan saw only as white stay a grey-white, not a hue.
+        RgbColor ten = ModeLedPalette.ApproximateColor(10);
+        RgbColor twenty = ModeLedPalette.ApproximateColor(20);
+        Assert.True(twenty.R > ten.R && twenty.G > ten.G && twenty.B > ten.B);
+        foreach (byte code in new byte[] { 10, 15, 20, 21, 60, 100, 120 })
+        {
+            RgbColor c = ModeLedPalette.ApproximateColor(code);
+            Assert.True(Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B)) <= 12, $"code {code} should look white");
+        }
+    }
+
+    [Fact]
     public void RgbColor_TryParseHex_HandlesOptionalHash()
     {
         Assert.True(RgbColor.TryParseHex("#00AEC7", out var c));

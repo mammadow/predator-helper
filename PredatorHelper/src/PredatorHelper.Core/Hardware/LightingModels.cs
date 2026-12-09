@@ -139,4 +139,47 @@ public static class ModeLedPalette
         byte masked = (byte)(code & 0x7F);
         return ByCode.TryGetValue(masked, out string? name) ? name : null;
     }
+
+    /// <summary>
+    /// Roughly what the Mode button shows for a preset, from the palette scan in docs/ec-research.md
+    /// (bit 7 is ignored, so 128–255 repeat 0–127). For previews only: the controller can't be read back.
+    /// Codes the scan describes only as white or tinted white at some brightness get a neutral white.
+    /// Black means the LED is off.
+    /// </summary>
+    public static RgbColor ApproximateColor(byte code)
+    {
+        byte masked = (byte)(code & 0x7F);
+        if (masked is >= 10 and <= 20)
+        {
+            // White, getting brighter as the code rises.
+            byte level = (byte)(0x90 + ((masked - 10) * (0xF0 - 0x90) / 10));
+            return new RgbColor(level, level, (byte)(level - 6));
+        }
+
+        return masked switch
+        {
+            0 or 42 or 85 or 93 => new RgbColor(0, 0, 0),                  // off
+            1 or 38 or 84 or 92 => new RgbColor(0x22, 0xC5, 0x5E),        // green
+            2 => new RgbColor(0xFA, 0xF6, 0xE6),                           // white, slightly yellowish
+            3 or 47 or 48 or 87 or 124 => new RgbColor(0x00, 0xAE, 0xC7), // cyan
+            4 or 49 => new RgbColor(0xA8, 0x55, 0xF7),                     // purple
+            5 or 41 or 44 or 88 => new RgbColor(0xEC, 0x48, 0x99),        // pink
+            6 or 89 => new RgbColor(0xF9, 0x73, 0x16),                     // orange
+            7 or 127 => new RgbColor(0xEF, 0x44, 0x44),                    // red
+            8 or 113 => new RgbColor(0x00, 0x6E, 0x7E),                    // dim cyan
+            9 => new RgbColor(0x9C, 0x9C, 0x96),                           // dim white
+            27 => new RgbColor(0x9A, 0x48, 0x0E),                          // dim orange
+            37 or 45 or 90 or 126 => new RgbColor(0xEA, 0xB3, 0x08),      // yellow
+            39 => new RgbColor(0xFF, 0x9E, 0x8A),                          // salmon
+            43 => new RgbColor(0x1E, 0x4E, 0x9A),                          // dim blue
+            46 => new RgbColor(0xE8, 0xE0, 0x4A),                          // lemon
+            50 or 70 => new RgbColor(0x6B, 0x35, 0xA0),                    // dim purple
+            80 => new RgbColor(0xF4, 0x3F, 0x5E),                          // rose
+            81 => new RgbColor(0xD9, 0x46, 0xEF),                          // magenta
+            83 => new RgbColor(0xFD, 0xBA, 0x74),                          // light orange
+            86 => new RgbColor(0x3B, 0x82, 0xF6),                          // blue
+            123 => new RgbColor(0x93, 0xC5, 0xFD),                         // light blue
+            _ => new RgbColor(0xDC, 0xDC, 0xD4),                           // white or tinted white
+        };
+    }
 }
