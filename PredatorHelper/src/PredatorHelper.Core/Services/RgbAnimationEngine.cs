@@ -344,7 +344,16 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                 StopSoftwareLoop();
                 SyncCaptureSources(wantAudio: false, wantTyping: false, wantScreen: false);
 
-                result = _gamingWmi.SetKeyboardPulsarEffect(config.Pulsar);
+                // The firmware's Static effect ignores the colour in the effect call and shows the stored
+                // zone colours, so store the picked colour in all four zones (which applies Static too).
+                result = config.Pulsar.Effect == PulsarEffect.Static
+                    ? _gamingWmi.SetKeyboardZoneColors(new KeyboardZones(
+                        config.Pulsar.Color,
+                        config.Pulsar.Color,
+                        config.Pulsar.Color,
+                        config.Pulsar.Color,
+                        config.Pulsar.Brightness))
+                    : _gamingWmi.SetKeyboardPulsarEffect(config.Pulsar);
                 var representative = new KeyboardZones(
                     config.Pulsar.Color,
                     config.Pulsar.Color,

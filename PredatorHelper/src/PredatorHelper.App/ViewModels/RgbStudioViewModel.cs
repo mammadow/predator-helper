@@ -425,10 +425,10 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         }
     }
 
-    public Color PreviewZone1Color => ToMediaColor(_previewZones.Zone1);
-    public Color PreviewZone2Color => ToMediaColor(_previewZones.Zone2);
-    public Color PreviewZone3Color => ToMediaColor(_previewZones.Zone3);
-    public Color PreviewZone4Color => ToMediaColor(_previewZones.Zone4);
+    public Color PreviewZone1Color => ToPreviewColor(_previewZones.Zone1, _previewZones.Brightness);
+    public Color PreviewZone2Color => ToPreviewColor(_previewZones.Zone2, _previewZones.Brightness);
+    public Color PreviewZone3Color => ToPreviewColor(_previewZones.Zone3, _previewZones.Brightness);
+    public Color PreviewZone4Color => ToPreviewColor(_previewZones.Zone4, _previewZones.Brightness);
     public Color ModeLedPreviewColor => ResolveModeLedColor(_modeLedCode);
 
     public bool IsEcAvailable
@@ -821,21 +821,18 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
 
     private static Color ToMediaColor(RgbColor c) => Color.FromRgb(c.R, c.G, c.B);
 
-    private static Color ResolveModeLedColor(byte code) => (code & 0x7F) switch
+    private static Color ResolveModeLedColor(byte code)
     {
-        0 => Color.FromRgb(0x1E, 0x29, 0x3B),
-        1 => Color.FromRgb(0x22, 0xC5, 0x5E),
-        2 or 9 => Color.FromRgb(0xF8, 0xFA, 0xFC),
-        3 or 8 => Color.FromRgb(0x00, 0xAE, 0xC7),
-        4 or 50 => Color.FromRgb(0xA8, 0x55, 0xF7),
-        5 => Color.FromRgb(0xEC, 0x48, 0x99),
-        6 or 27 or 83 => Color.FromRgb(0xF9, 0x73, 0x16),
-        7 => Color.FromRgb(0xEF, 0x44, 0x44),
-        37 or 46 => Color.FromRgb(0xEA, 0xB3, 0x08),
-        39 => Color.FromRgb(0xFB, 0x71, 0x85),
-        43 or 86 or 123 => Color.FromRgb(0x3B, 0x82, 0xF6),
-        80 => Color.FromRgb(0xF4, 0x3F, 0x5E),
-        81 => Color.FromRgb(0xD9, 0x46, 0xEF),
-        _ => Color.FromRgb((byte)((code * 37) & 0xFF), (byte)((code * 73 + 64) & 0xFF), (byte)((code * 113 + 96) & 0xFF)),
-    };
+        RgbColor c = ModeLedPalette.ApproximateColor(code);
+
+        // An unlit LED as dark slate, so the swatch stays visible on the dark card.
+        return c == default ? Color.FromRgb(0x1E, 0x29, 0x3B) : ToMediaColor(c);
+    }
+
+    /// <summary>Approximates how the keyboard looks at this brightness (0 % is off).</summary>
+    private static Color ToPreviewColor(RgbColor c, byte brightness)
+    {
+        int level = Math.Clamp((int)brightness, 0, 100);
+        return Color.FromRgb((byte)(c.R * level / 100), (byte)(c.G * level / 100), (byte)(c.B * level / 100));
+    }
 }
