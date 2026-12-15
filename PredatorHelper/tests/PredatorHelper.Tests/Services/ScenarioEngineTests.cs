@@ -1528,4 +1528,136 @@ public sealed class ScenarioEngineTests
         Assert.True((await harness.Engine.SyncExternalThermalModeAsync(ThermalMode.Turbo)).IsOk);
         Assert.Single(stateEvents);
     }
+
+    private static AppConfig ModeKeyConfig(
+        ModeKeyBehavior behavior,
+        ThermalMode acMode = ThermalMode.Balanced,
+        ThermalMode dcMode = ThermalMode.Balanced)
+    {
+        AppConfig config = AppConfig.CreateDefault();
+        ScenarioProfile scenario = config.Scenarios[0] with { AcMode = acMode, DcMode = dcMode };
+        return config with
+        {
+            ActiveBaseScenarioId = scenario.Id,
+            Global = config.Global with { ModeKeyBehavior = behavior },
+            Scenarios = [scenario],
+        };
+    }
+
+    private static async Task<List<ThermalMode>> PressModeKeyAsync(EngineHarness harness, int presses)
+    {
+        var modes = new List<ThermalMode>();
+        for (int i = 0; i < presses; i++)
+        {
+            Assert.True((await harness.Engine.HandleModeKeyPressAsync()).IsOk);
+            modes.Add(harness.Engine.State.ActiveMode);
+        }
+
+        return modes;
+    }
+
+    [Theory]
+    [InlineData(ThermalMode.Quiet, true, ThermalMode.Balanced)]
+    [InlineData(ThermalMode.Balanced, true, ThermalMode.Performance)]
+    [InlineData(ThermalMode.Performance, true, ThermalMode.Turbo)]
+    [InlineData(ThermalMode.Turbo, true, ThermalMode.Quiet)]
+    [InlineData(ThermalMode.Eco, true, ThermalMode.Quiet)]
+    [InlineData(ThermalMode.Eco, false, ThermalMode.Quiet)]
+    [InlineData(ThermalMode.Quiet, false, ThermalMode.Balanced)]
+    [InlineData(ThermalMode.Balanced, false, ThermalMode.Performance)]
+    [InlineData(ThermalMode.Performance, false, ThermalMode.Eco)]
+    public void NextCycleMode_FollowsPredatorSenseOrderOnAc_AndLeavesOutTurboOnBattery(
+        ThermalMode current, bool onAc, ThermalMode expected)
+    {
+        Assert.Equal(expected, ScenarioEngine.NextCycleMode(current, onAc));
+    }
+
+    [Fact]
+    public async Task HandleModeKeyPress_CycleModes_StepsThroughTheAcCycleAsManualOverrides()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        AppConfig config = ModeKeyConfig(ModeKeyBehavior.CycleModes);
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+        var notifications = new List<ThermalMode>();
+        harness.Engine.ModeNotificationRequested += (mode, _) => notifications.Add(mode);
+
+        List<ThermalMode> modes = await PressModeKeyAsync(harness, 5);
+
+        // The order PredatorSense uses, seen on the laptop: Performance -> Turbo -> Quiet -> Balanced -> Performance.
+        ThermalMode[] expected = [ThermalMode.Performance, ThermalMode.Turbo, ThermalMode.Quiet, ThermalMode.Balanced, ThermalMode.Performance];
+        Assert.Equal(expected, modes);
+        Assert.Equal(expected, harness.GamingWmi.SetThermalModeCalls.TakeLast(5));
+        Assert.Equal(expected, harness.ModeLed.AppliedModes.TakeLast(5).Select(a => a.Mode));
+        Assert.Equal(expected, notifications);
+        Assert.Equal(ThermalMode.Performance, harness.Engine.State.ManualModeOverride);
+    }
+
+    [Fact]
+    public async Task HandleModeKeyPress_CycleModes_OnBatteryNeverSelectsTurbo()
+    {
+        using var harness = new EngineHarness(onAcPower: false);
+        Assert.True((await harness.Engine.ApplyConfigAsync(ModeKeyConfig(ModeKeyBehavior.CycleModes))).IsOk);
+
+        List<ThermalMode> modes = await PressModeKeyAsync(harness, 4);
+
+        Assert.Equal([ThermalMode.Performance, ThermalMode.Eco, ThermalMode.Quiet, ThermalMode.Balanced], modes);
+        Assert.DoesNotContain(ThermalMode.Turbo, harness.GamingWmi.SetThermalModeCalls);
+    }
+
+    [Fact]
+    public async Task HandleModeKeyPress_TurboToggle_SwitchesBetweenTurboAndTheModeBefore()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        Assert.True((await harness.Engine.ApplyConfigAsync(ModeKeyConfig(ModeKeyBehavior.TurboToggle))).IsOk);
+
+        // As PredatorSense's Turbo On/Off did on the laptop: Balanced -> Turbo -> Balanced -> Turbo.
+        Assert.Equal([ThermalMode.Turbo, ThermalMode.Balanced, ThermalMode.Turbo], await PressModeKeyAsync(harness, 3));
+
+        // The mode picked in the popup before Turbo is the one the key returns to.
+        Assert.True((await harness.Engine.ApplyManualThermalModeOverrideAsync(ThermalMode.Quiet)).IsOk);
+        Assert.Equal([ThermalMode.Turbo, ThermalMode.Quiet], await PressModeKeyAsync(harness, 2));
+
+        // Also when Turbo itself came from the popup.
+        Assert.True((await harness.Engine.ApplyManualThermalModeOverrideAsync(ThermalMode.Eco)).IsOk);
+        Assert.True((await harness.Engine.ApplyManualThermalModeOverrideAsync(ThermalMode.Turbo)).IsOk);
+        Assert.Equal([ThermalMode.Eco], await PressModeKeyAsync(harness, 1));
+    }
+
+    [Fact]
+    public async Task HandleModeKeyPress_TurboToggle_OnBatteryUsesPerformanceInsteadOfTurbo()
+    {
+        using var harness = new EngineHarness(onAcPower: false);
+        Assert.True((await harness.Engine.ApplyConfigAsync(ModeKeyConfig(ModeKeyBehavior.TurboToggle, dcMode: ThermalMode.Quiet))).IsOk);
+
+        Assert.Equal([ThermalMode.Performance, ThermalMode.Quiet, ThermalMode.Performance], await PressModeKeyAsync(harness, 3));
+        Assert.DoesNotContain(ThermalMode.Turbo, harness.GamingWmi.SetThermalModeCalls);
+    }
+
+    [Fact]
+    public async Task HandleModeKeyPress_TurboToggle_AfterUnpluggingInTurbo_FallsBackToTheScenarioMode()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+        AppConfig config = ModeKeyConfig(ModeKeyBehavior.TurboToggle, acMode: ThermalMode.Turbo, dcMode: ThermalMode.Performance);
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+        Assert.Equal(ThermalMode.Turbo, harness.Engine.State.ActiveMode);
+
+        // Unplugged: the scenario's battery mode is Performance and the mode before it was Turbo, which isn't allowed now.
+        harness.PowerWatcher.IsOnAcPower = false;
+        Assert.True((await harness.Engine.HandlePowerSourceChangedAsync(false)).IsOk);
+        Assert.Equal(ThermalMode.Performance, harness.Engine.State.ActiveMode);
+
+        Assert.Equal([ThermalMode.Balanced, ThermalMode.Performance], await PressModeKeyAsync(harness, 2));
+        Assert.DoesNotContain(ThermalMode.Turbo, harness.GamingWmi.SetThermalModeCalls.Skip(1));
+    }
+
+    [Fact]
+    public async Task HandleModeKeyPress_BeforeConfigIsApplied_ReportsUnavailableWithoutTouchingHardware()
+    {
+        using var harness = new EngineHarness(onAcPower: true);
+
+        HardwareResult result = await harness.Engine.HandleModeKeyPressAsync();
+
+        Assert.Equal(HardwareStatus.Unavailable, result.Status);
+        Assert.Empty(harness.GamingWmi.SetThermalModeCalls);
+    }
 }

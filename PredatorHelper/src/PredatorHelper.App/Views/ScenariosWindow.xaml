@@ -242,19 +242,27 @@
                             <TextBlock Text="Boot animation and sound" />
                         </CheckBox>
                     </UniformGrid>
-                    <UniformGrid Columns="2" Margin="0,8,0,0">
+                    <UniformGrid Columns="3" Margin="0,8,0,0">
                         <StackPanel Margin="0,0,24,0">
                             <TextBlock Text="Stop charging USB devices at battery level" Style="{StaticResource LabelText}" />
                             <ComboBox ItemsSource="{Binding UsbCutoffOptions}" SelectedItem="{Binding UsbChargingCutoffPercent}"
                                       ItemStringFormat="{}{0} %" IsEnabled="{Binding IsUsbCutoffEnabled}" HorizontalAlignment="Left" MinWidth="120"
                                       ToolTip="While the laptop is off, USB charging stops when the battery drops to this level" />
                         </StackPanel>
-                        <StackPanel>
+                        <StackPanel Margin="0,0,24,0">
                             <TextBlock Text="GPU mode" Style="{StaticResource LabelText}" />
                             <ComboBox ItemsSource="{Binding GpuModeOptions}" SelectedItem="{Binding SelectedGpuModeOption}"
                                       DisplayMemberPath="Label" IsEnabled="{Binding IsGpuModeAvailable}" HorizontalAlignment="Left" MinWidth="200"
                                       ToolTip="Optimus: the NVIDIA GPU sleeps when idle. Discrete only: always the NVIDIA GPU. Automatic Selection: the laptop picks between them." />
                             <TextBlock Text="{Binding GpuModeNote}" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="Mode key" Style="{StaticResource LabelText}" />
+                            <ComboBox ItemsSource="{Binding ModeKeyBehaviorOptions}" DisplayMemberPath="Label" SelectedValuePath="Behavior"
+                                      SelectedValue="{Binding ModeKeyBehavior}" HorizontalAlignment="Left" MinWidth="180"
+                                      ToolTip="Mode Cycle Switching: each press goes to the next mode (Quiet, Balanced, Performance, Turbo; Eco to Performance on battery). Turbo On/Off: a press switches to Turbo, the next one back to the mode you were in. On battery Performance takes Turbo's place." />
+                            <TextBlock Text="{Binding ModeKeyNote}" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap"
+                                       Visibility="{Binding ModeKeyNote, Converter={StaticResource EmptyToCollapsed}}" />
                         </StackPanel>
                     </UniformGrid>
                     <TextBlock Text="{Binding FirmwareNote}" Margin="0,6,0,0" TextWrapping="Wrap">

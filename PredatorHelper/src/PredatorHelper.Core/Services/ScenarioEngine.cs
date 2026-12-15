@@ -19,6 +19,12 @@ public sealed class ScenarioEngine : IDisposable
 {
     private const int BatteryRefreshRateHz = 60;
 
+    // The Mode key's cycle. On AC it matches PredatorSense (no Eco); on battery Turbo isn't allowed.
+    private static readonly ThermalMode[] AcModeKeyCycle =
+        [ThermalMode.Quiet, ThermalMode.Balanced, ThermalMode.Performance, ThermalMode.Turbo];
+    private static readonly ThermalMode[] BatteryModeKeyCycle =
+        [ThermalMode.Eco, ThermalMode.Quiet, ThermalMode.Balanced, ThermalMode.Performance];
+
     private enum OsNotificationPolicy
     {
         None,
@@ -58,6 +64,7 @@ public sealed class ScenarioEngine : IDisposable
     private int? _baselineRefreshRateHz;
     private GpuClockOffset _appliedGpuOc = GpuClockOffset.Stock;
     private ActiveRuntimeState _state;
+    private ThermalMode? _modeBeforeCurrent;
     private int _suspended;
     private int _disposed;
 
@@ -351,88 +358,172 @@ public sealed class ScenarioEngine : IDisposable
             return Task.FromResult(HardwareResult.Fail(HardwareStatus.InvalidArgument, $"Unknown thermal mode '{mode}'."));
         }
 
-        return ExecuteLockedAsync(ct, async (pending, token) =>
+        return ExecuteLockedAsync(ct, (pending, token) =>
         {
             if (_config is null)
             {
-                return HardwareResult.Fail(
+                return Task.FromResult(HardwareResult.Fail(
                     HardwareStatus.Unavailable,
-                    "ScenarioEngine has not been initialized with an AppConfig.");
+                    "ScenarioEngine has not been initialized with an AppConfig."));
             }
 
-            if (!_isOnAcPower && mode == ThermalMode.Turbo)
-            {
-                return HardwareResult.Fail(
-                    HardwareStatus.RejectedByFirmware,
-                    "Turbo thermal mode requires AC power.");
-            }
-
-            if (Volatile.Read(ref _suspended) != 0)
-            {
-                return HardwareResult.Ok();
-            }
-
-            ScenarioProfile activeScenario = GetActiveScenarioLocked(_config);
-            _modeLedDaemon.BeginAppModeTransition(mode);
-            HardwareResult wmiResult = _gamingWmi.SetThermalMode(mode);
-            if (!wmiResult.IsOk)
-            {
-                return wmiResult;
-            }
-
-            if (Volatile.Read(ref _suspended) != 0)
-            {
-                return HardwareResult.Ok();
-            }
-
-            HardwareResult? firstFailure = null;
-            HardwareResult ocResult = ApplyGpuOverclock(
-                _config,
-                activeScenario,
-                mode,
-                _isOnAcPower,
-                out GpuClockOffset appliedGpuOc);
-            RecordOptionalFailure(ref firstFailure, ocResult);
-
-            if (Volatile.Read(ref _suspended) != 0)
-            {
-                return HardwareResult.Ok();
-            }
-
-            ActiveRuntimeState previousState = _state;
-            _manualModeOverride = mode;
-            ActiveRuntimeState nextState = new(
-                ActiveScenarioId: activeScenario.Id,
-                IsAutoMatchedScenario: _isAutoMatchedScenario,
-                ActiveMode: mode,
-                ManualModeOverride: mode,
-                IsOnAcPower: _isOnAcPower,
-                AppliedGpuOc: appliedGpuOc);
-            Volatile.Write(ref _state, nextState);
-
-            if (nextState != previousState)
-            {
-                pending.ChangedState = nextState;
-            }
-
-            if (_config.Global.ShowModeOsd)
-            {
-                pending.Notification = (mode, GetScenarioDisplayName(activeScenario));
-            }
-
-            HardwareResult ledResult = await _modeLedDaemon.ApplyForModeAsync(
-                mode,
-                waitSettleDelay: false,
-                token).ConfigureAwait(false);
-            RecordOptionalFailure(ref firstFailure, ledResult);
-
-            if (Volatile.Read(ref _suspended) != 0)
-            {
-                pending.Notification = null;
-            }
-
-            return firstFailure ?? HardwareResult.Ok();
+            return ApplyManualModeLockedAsync(mode, pending, token);
         });
+    }
+
+    /// <summary>
+    /// Handles a press of the laptop's Mode key as <see cref="GlobalHardwareConfig.ModeKeyBehavior"/> says: the next mode
+    /// in the cycle, or Turbo on/off. The new mode is a manual override, like picking it in the popup.
+    /// </summary>
+    public Task<HardwareResult> HandleModeKeyPressAsync(CancellationToken ct = default)
+    {
+        ThrowIfDisposed();
+        ct.ThrowIfCancellationRequested();
+
+        return ExecuteLockedAsync(ct, (pending, token) =>
+        {
+            if (_config is null)
+            {
+                return Task.FromResult(HardwareResult.Fail(
+                    HardwareStatus.Unavailable,
+                    "ScenarioEngine has not been initialized with an AppConfig."));
+            }
+
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                return Task.FromResult(HardwareResult.Ok());
+            }
+
+            ThermalMode current = _state.ActiveMode;
+            ThermalMode target = _config.Global.ModeKeyBehavior == ModeKeyBehavior.TurboToggle
+                ? ResolveTurboToggleTarget(_config, current)
+                : NextCycleMode(current, _isOnAcPower);
+
+            return ApplyManualModeLockedAsync(target, pending, token);
+        });
+    }
+
+    /// <summary>The mode after <paramref name="current"/> in the Mode key's cycle (PredatorSense's order on AC).</summary>
+    internal static ThermalMode NextCycleMode(ThermalMode current, bool isOnAcPower)
+    {
+        ThermalMode[] order = isOnAcPower ? AcModeKeyCycle : BatteryModeKeyCycle;
+        int index = Array.IndexOf(order, current);
+        if (index >= 0)
+        {
+            return order[(index + 1) % order.Length];
+        }
+
+        // A mode that isn't in the cycle (Eco on AC) moves on to the next faster one that is.
+        foreach (ThermalMode mode in order)
+        {
+            if (mode > current)
+            {
+                return mode;
+            }
+        }
+
+        return order[0];
+    }
+
+    /// <summary>
+    /// Turbo On/Off: Turbo (Performance on battery, where Turbo isn't allowed) unless that's the current mode;
+    /// otherwise back to the mode used before it. When that one isn't usable now, the scenario's own mode, or Balanced.
+    /// </summary>
+    private ThermalMode ResolveTurboToggleTarget(AppConfig config, ThermalMode current)
+    {
+        ThermalMode boost = _isOnAcPower ? ThermalMode.Turbo : ThermalMode.Performance;
+        if (current != boost)
+        {
+            return boost;
+        }
+
+        if (_modeBeforeCurrent is { } before && before != boost && (_isOnAcPower || before != ThermalMode.Turbo))
+        {
+            return before;
+        }
+
+        ThermalMode scenarioMode = ResolveEffectiveMode(GetActiveScenarioLocked(config), _isOnAcPower, manualOverride: null);
+        return scenarioMode != boost ? scenarioMode : ThermalMode.Balanced;
+    }
+
+    private async Task<HardwareResult> ApplyManualModeLockedAsync(
+        ThermalMode mode,
+        PendingEvents pending,
+        CancellationToken token)
+    {
+        AppConfig config = _config!;
+        if (!_isOnAcPower && mode == ThermalMode.Turbo)
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.RejectedByFirmware,
+                "Turbo thermal mode requires AC power.");
+        }
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            return HardwareResult.Ok();
+        }
+
+        ScenarioProfile activeScenario = GetActiveScenarioLocked(config);
+        _modeLedDaemon.BeginAppModeTransition(mode);
+        HardwareResult wmiResult = _gamingWmi.SetThermalMode(mode);
+        if (!wmiResult.IsOk)
+        {
+            return wmiResult;
+        }
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            return HardwareResult.Ok();
+        }
+
+        HardwareResult? firstFailure = null;
+        HardwareResult ocResult = ApplyGpuOverclock(
+            config,
+            activeScenario,
+            mode,
+            _isOnAcPower,
+            out GpuClockOffset appliedGpuOc);
+        RecordOptionalFailure(ref firstFailure, ocResult);
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            return HardwareResult.Ok();
+        }
+
+        ActiveRuntimeState previousState = _state;
+        _manualModeOverride = mode;
+        ActiveRuntimeState nextState = new(
+            ActiveScenarioId: activeScenario.Id,
+            IsAutoMatchedScenario: _isAutoMatchedScenario,
+            ActiveMode: mode,
+            ManualModeOverride: mode,
+            IsOnAcPower: _isOnAcPower,
+            AppliedGpuOc: appliedGpuOc);
+        PublishStateLocked(nextState);
+
+        if (nextState != previousState)
+        {
+            pending.ChangedState = nextState;
+        }
+
+        if (config.Global.ShowModeOsd)
+        {
+            pending.Notification = (mode, GetScenarioDisplayName(activeScenario));
+        }
+
+        HardwareResult ledResult = await _modeLedDaemon.ApplyForModeAsync(
+            mode,
+            waitSettleDelay: false,
+            token).ConfigureAwait(false);
+        RecordOptionalFailure(ref firstFailure, ledResult);
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            pending.Notification = null;
+        }
+
+        return firstFailure ?? HardwareResult.Ok();
     }
 
     public Task<HardwareResult> SyncExternalWmiModeIfChangedAsync(CancellationToken ct = default)
@@ -518,7 +609,7 @@ public sealed class ScenarioEngine : IDisposable
             ManualModeOverride: mode,
             IsOnAcPower: _isOnAcPower,
             AppliedGpuOc: appliedGpuOc);
-        Volatile.Write(ref _state, nextState);
+        PublishStateLocked(nextState);
 
         if (nextState != previousState)
         {
@@ -616,7 +707,7 @@ public sealed class ScenarioEngine : IDisposable
                 };
                 if (updated != _state)
                 {
-                    Volatile.Write(ref _state, updated);
+                    PublishStateLocked(updated);
                     pending.ChangedState = updated;
                 }
 
@@ -703,7 +794,7 @@ public sealed class ScenarioEngine : IDisposable
                 };
                 if (updated != _state)
                 {
-                    Volatile.Write(ref _state, updated);
+                    PublishStateLocked(updated);
                     pending.ChangedState = updated;
                 }
 
@@ -934,7 +1025,7 @@ public sealed class ScenarioEngine : IDisposable
             ManualModeOverride: manualOverride,
             IsOnAcPower: isOnAcPower,
             AppliedGpuOc: appliedGpuOc);
-        Volatile.Write(ref _state, nextState);
+        PublishStateLocked(nextState);
 
         if (forceStateChanged || nextState != previousState)
         {
@@ -960,6 +1051,21 @@ public sealed class ScenarioEngine : IDisposable
         return firstFailure ?? HardwareResult.Ok();
     }
 
+    /// <summary>
+    /// Every state change goes through here, so the Mode key's Turbo On/Off knows which mode was active before the
+    /// current one, however that one was reached (key, popup, scenario or another program).
+    /// </summary>
+    private void PublishStateLocked(ActiveRuntimeState nextState)
+    {
+        ActiveRuntimeState previousState = _state;
+        if (nextState.ActiveMode != previousState.ActiveMode)
+        {
+            _modeBeforeCurrent = previousState.ActiveMode;
+        }
+
+        Volatile.Write(ref _state, nextState);
+    }
+
     private void SyncLogicalStateWhileSuspended(
         ScenarioProfile scenario,
         bool isAutoMatched,
@@ -979,7 +1085,7 @@ public sealed class ScenarioEngine : IDisposable
             ManualModeOverride: manualOverride,
             IsOnAcPower: isOnAcPower,
             AppliedGpuOc: _appliedGpuOc);
-        Volatile.Write(ref _state, nextState);
+        PublishStateLocked(nextState);
 
         if (nextState != previousState)
         {

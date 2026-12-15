@@ -14,6 +14,11 @@ public sealed record GpuModeOption(GpuOperatingMode Mode, string Label)
     public override string ToString() => Label;
 }
 
+public sealed record ModeKeyBehaviorOption(ModeKeyBehavior Behavior, string Label)
+{
+    public override string ToString() => Label;
+}
+
 public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConfirmingViewModel
 {
     private static readonly string[] Tracked =
@@ -31,6 +36,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         nameof(LcdOverdrive),
         nameof(UsbChargingCutoffPercent),
         nameof(SelectedGpuModeOption),
+        nameof(ModeKeyBehavior),
     ];
 
     // Background/system processes that are never useful as scenario triggers.
@@ -79,6 +85,8 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     private bool _isGpuModeAvailable;
     private string _gpuModeNote = string.Empty;
     private string _firmwareNote = string.Empty;
+    private ModeKeyBehavior _modeKeyBehavior = ModeKeyBehavior.CycleModes;
+    private string _modeKeyNote = string.Empty;
     private string _predatorKeyReadout = "MakeCode 0x0075 · E0 Flag (0x0002)";
 
     public ScenariosViewModel(AppRuntimeHost host, Action<Action>? marshalToUi = null, Action? checkForUpdates = null)
@@ -122,6 +130,13 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     public ObservableCollection<string> RunningApps { get; } = [];
     public ObservableCollection<GpuModeOption> GpuModeOptions { get; } = [];
     public IReadOnlyList<int> UsbCutoffOptions { get; } = [.. AcerFirmwareSettings.UsbCutoffPercents.Select(p => (int)p)];
+
+    /// <summary>The same two choices as PredatorSense's "Mode switch key behavior".</summary>
+    public IReadOnlyList<ModeKeyBehaviorOption> ModeKeyBehaviorOptions { get; } =
+    [
+        new(ModeKeyBehavior.CycleModes, "Mode Cycle Switching"),
+        new(ModeKeyBehavior.TurboToggle, "Turbo On/Off"),
+    ];
 
     public RelayCommand AddScenarioCommand { get; }
     public RelayCommand DuplicateScenarioCommand { get; }
@@ -314,6 +329,12 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     /// <summary>Non-empty when some firmware switches could not be read.</summary>
     public string FirmwareNote { get => _firmwareNote; private set => SetProperty(ref _firmwareNote, value); }
     public bool BootAnimationSound { get => _bootAnimationSound; set => SetProperty(ref _bootAnimationSound, value); }
+
+    /// <summary>What a press of the laptop's Mode key does.</summary>
+    public ModeKeyBehavior ModeKeyBehavior { get => _modeKeyBehavior; set => SetProperty(ref _modeKeyBehavior, value); }
+
+    /// <summary>Non-empty while Acer's services handle the Mode key, so this setting isn't used.</summary>
+    public string ModeKeyNote { get => _modeKeyNote; private set => SetProperty(ref _modeKeyNote, value); }
     public bool KeyboardTimeout30s { get => _keyboardTimeout30s; set => SetProperty(ref _keyboardTimeout30s, value); }
     public bool LcdOverdrive { get => _lcdOverdrive; set => SetProperty(ref _lcdOverdrive, value); }
 
@@ -369,6 +390,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         List<ScenarioProfile> scenarios = [.. Scenarios];
         bool showOsd = ShowModeOsd, auto60 = Auto60HzOnBattery, usbOff = UsbPowerOffCharging;
         bool bootSound = BootAnimationSound, kbTimeout = KeyboardTimeout30s, overdrive = LcdOverdrive;
+        ModeKeyBehavior modeKey = ModeKeyBehavior;
         FirmwareSettingsChange firmwareChange = BuildFirmwareChange(_host.CurrentFirmwareSettings);
 
         MarkClean();
@@ -423,6 +445,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
                     BootAnimationSound = bootSound,
                     KeyboardTimeout30s = kbTimeout,
                     LcdOverdrive = overdrive,
+                    ModeKeyBehavior = modeKey,
                 },
                 Scenarios = merged,
             };
@@ -891,6 +914,10 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
 
             ShowModeOsd = cfg.Global.ShowModeOsd;
             Auto60HzOnBattery = cfg.Global.Auto60HzOnBattery;
+            ModeKeyBehavior = cfg.Global.ModeKeyBehavior;
+            ModeKeyNote = _host.AcerHandlesModeKey
+                ? "Acer's services are running, so they handle the Mode key with PredatorSense's own setting."
+                : string.Empty;
             LoadFirmwareFields(cfg);
             PredatorKeyReadout = $"MakeCode 0x{cfg.Global.PredatorKeyMakeCode:X4} · Flags 0x{cfg.Global.PredatorKeyFlags:X4} (E0 Hardware Trigger)";
 

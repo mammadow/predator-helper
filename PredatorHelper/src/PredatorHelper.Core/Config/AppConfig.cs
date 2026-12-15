@@ -12,6 +12,19 @@ public enum KeyboardLightingLayer
     SoftwareEffect,
 }
 
+/// <summary>What a press of the laptop's Mode key does (PredatorSense's "Mode switch key behavior").</summary>
+public enum ModeKeyBehavior
+{
+    /// <summary>Each press goes to the next mode: Quiet, Balanced, Performance, Turbo on AC; Eco to Performance on battery.</summary>
+    CycleModes,
+
+    /// <summary>
+    /// A press switches to Turbo, the next one back to the mode used before. Turbo needs AC power, so on battery
+    /// Performance takes its place.
+    /// </summary>
+    TurboToggle,
+}
+
 public sealed record FanCurvePoint(int TempC, int SpeedPercent);
 
 public sealed record FanCurveConfig(
@@ -159,7 +172,8 @@ public sealed record GlobalHardwareConfig(
     ushort PredatorKeyMakeCode,
     ushort PredatorKeyFlags,
     Dictionary<ThermalMode, ModeLedRule> ModeLedRules,
-    string? AcknowledgedHardwareId = null)
+    string? AcknowledgedHardwareId = null,
+    ModeKeyBehavior ModeKeyBehavior = ModeKeyBehavior.CycleModes)
 {
     /// <summary>
     /// Parameterless JSON deserialization constructor so omitted scalar fields in partial JSON
@@ -180,7 +194,8 @@ public sealed record GlobalHardwareConfig(
             PredatorKeyMakeCode: 0x75,
             PredatorKeyFlags: RawInputParser.RiKeyE0,
             ModeLedRules: [],
-            AcknowledgedHardwareId: null)
+            AcknowledgedHardwareId: null,
+            ModeKeyBehavior: ModeKeyBehavior.CycleModes)
     {
     }
 }
