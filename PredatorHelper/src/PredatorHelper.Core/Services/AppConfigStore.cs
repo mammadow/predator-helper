@@ -410,6 +410,10 @@ public sealed class AppConfigStore
         GlobalHardwareConfig normalizedGlobal = config.Global with
         {
             ModeLedRules = normalizedModeLedRules,
+            // A number this build doesn't know (written by a newer one) falls back to the default.
+            ModeKeyBehavior = Enum.IsDefined(config.Global.ModeKeyBehavior)
+                ? config.Global.ModeKeyBehavior
+                : ModeKeyBehavior.CycleModes,
         };
 
         Dictionary<ThermalMode, GpuClockOffset> defaultGpuOc = AppConfig.CreateDefaultModeGpuOcDefaults();

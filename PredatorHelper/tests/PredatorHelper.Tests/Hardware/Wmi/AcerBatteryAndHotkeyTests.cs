@@ -373,4 +373,39 @@ public class AcerBatteryAndHotkeyTests
         Assert.Equal(2, transport.CreatedSubscriptions.Count);
         Assert.All(transport.CreatedSubscriptions, sub => Assert.True(sub.IsDisposed));
     }
+
+    [Theory]
+    [InlineData("APGeEvent", new byte[] { 0x07, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00 }, true)]
+    [InlineData("APGeEvent", new byte[] { 0x07, 0x05 }, true)]
+    [InlineData("APGeEvent", new byte[] { 0x07, 0x04, 0x01, 0x00 }, false)]
+    [InlineData("APGeEvent", new byte[] { 0x01, 0x05, 0x01, 0x00 }, false)]
+    [InlineData("APGeEvent", new byte[] { 0x07 }, false)]
+    [InlineData("APGeEvent", new byte[0], false)]
+    [InlineData("AcerGenericEvent", new byte[] { 0x07, 0x05, 0x01, 0x00 }, false)]
+    public void AcerModeKeyWatcher_IsModeKeyPress_MatchesOnlyTheModeKeyEvent(string sourceClass, byte[] detail, bool expected)
+    {
+        // 07 05 01 00 … is what one press of the PHN16-71's Mode key sends (recorded on the laptop, BIOS V1.20).
+        Assert.Equal(expected, AcerModeKeyWatcher.IsModeKeyPress(new AcerHotkeyEvent(sourceClass, detail, DateTimeOffset.UtcNow)));
+    }
+
+    [Fact]
+    public void AcerModeKeyWatcher_RaisesOncePerModeKeyEvent_AndStopsAfterDispose()
+    {
+        var transport = new FakeWmiTransport();
+        var watcher = new AcerModeKeyWatcher(transport);
+        int presses = 0;
+        watcher.ModeKeyPressed += () => presses++;
+
+        Assert.True(watcher.Start().IsOk);
+        transport.EventCallbacks["APGeEvent"]([0x07, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        transport.EventCallbacks["APGeEvent"]([0x02, 0x00, 0x00, 0x00]);
+        transport.EventCallbacks["AcerGenericEvent"]([0x07, 0x05, 0x01, 0x00]);
+        transport.EventCallbacks["APGeEvent"]([0x07, 0x05, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
+        Assert.Equal(2, presses);
+
+        watcher.Dispose();
+        Assert.All(transport.CreatedSubscriptions, sub => Assert.True(sub.IsDisposed));
+        transport.EventCallbacks["APGeEvent"]([0x07, 0x05, 0x01, 0x00]);
+        Assert.Equal(2, presses);
+    }
 }

@@ -29,6 +29,10 @@ internal sealed class AppTestRig : IDisposable
     public StubProcessSnapshotProvider ProcessProvider { get; } = new();
     public StubServiceControlBackend ServiceBackend { get; } = new();
     public StubTaskSchedulerBackend TaskSchedulerBackend { get; } = new();
+    public StubModeKeySource ModeKey { get; } = new();
+
+    /// <summary>Stands in for Acer's AcerHardwareService + AcerAgentService running (they then own the Mode key).</summary>
+    public bool AcerHandlesModeKey { get; set; }
 
     public BatteryTelemetry BatteryTelemetryValue { get; set; } = new(82, true, 90090, 78109, 13.30, 207, 0, 0);
     public CpuTelemetry CpuTelemetryValue { get; set; } = new(14.5, 3420);
@@ -97,7 +101,9 @@ internal sealed class AppTestRig : IDisposable
             },
             gpuPowerState: GpuPower,
             firmwareSettings: FirmwareSettings,
-            restarter: Restarter);
+            restarter: Restarter,
+            modeKeySource: ModeKey,
+            isAcerModeKeyHandlerRunning: () => AcerHandlesModeKey);
     }
 
     public Task<HardwareResult> InitializeAsync() => Host.InitializeAsync();
@@ -347,6 +353,20 @@ internal sealed class AppTestRig : IDisposable
         public void RaiseKey(ushort makeCode, ushort flags, ushort vKey) =>
             InputReceived?.Invoke(new RawInputKeyEvent(RawInputEventKind.Keyboard, makeCode, flags, vKey, null, DateTimeOffset.UtcNow));
         public void Dispose() { }
+    }
+
+    internal sealed class StubModeKeySource : IModeKeySource
+    {
+        public int StartCalls { get; private set; }
+        public bool Disposed { get; private set; }
+        public event Action? ModeKeyPressed;
+        public HardwareResult Start()
+        {
+            StartCalls++;
+            return HardwareResult.Ok();
+        }
+        public void Press() => ModeKeyPressed?.Invoke();
+        public void Dispose() => Disposed = true;
     }
 
     internal sealed class StubWindowsKeyFilter : IWindowsKeyFilter

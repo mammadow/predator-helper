@@ -25,6 +25,11 @@ Notes:
 - GPU mode 2 (Discrete only) follows from the supported mask and PredatorSense's list, but was not switched to on
   this laptop.
 - The Mode key's "Mode Cycle Switching" vs "Turbo On/Off" choice changes nothing in the firmware or the registry;
-  Acer's agent handles the key in software.
+  Acer's agent handles the key in software. Each press raises `APGeEvent` with EventDetail `07 05 01 00 00 00 00 00`
+  (no Raw Input) and leaves the mode alone. `AcerHardwareService` subscribes to `APGeEvent`, passes the press to
+  `AcerAgentService` (`kAgtTurboKeyPressed`), and the agent sets the next mode about 450 ms later. With Acer's services
+  stopped the event still arrives but nothing changes, so PredatorHelper handles it then. Recorded on 2026-12-15:
+  Cycle went Performance → Turbo → Quiet → Balanced → Performance on AC (no Eco); Turbo On/Off went
+  Balanced → Turbo → Balanced.
 - PredatorHelper reads every switch back after writing it and reports a mismatch, so a wrong layout on another
   model shows up as an error instead of silently doing nothing.

@@ -62,6 +62,8 @@ public sealed class AppRuntimeHost : IDisposable
     private readonly IGpuPowerStateReader _gpuPowerState;
     private readonly IAcerFirmwareSettings _firmwareSettings;
     private readonly ISystemRestarter _restarter;
+    private readonly IModeKeySource? _modeKeySource;
+    private readonly Func<bool> _isAcerModeKeyHandlerRunning;
     private readonly bool _ownsTelemetryResources;
     private readonly CpuTelemetryReader? _ownedCpuReader;
     private readonly BatterySmartMonitor? _ownedBatteryMonitor;
@@ -113,7 +115,8 @@ public sealed class AppRuntimeHost : IDisposable
         IServiceControlBackend ServiceBackend,
         ITaskSchedulerBackend SchedulerBackend,
         CpuTelemetryReader CpuReader,
-        BatterySmartMonitor BatteryMonitor) live)
+        BatterySmartMonitor BatteryMonitor,
+        IModeKeySource ModeKey) live)
         : this(
             live.ConfigStore,
             live.GamingWmi,
@@ -141,7 +144,8 @@ public sealed class AppRuntimeHost : IDisposable
             readBatteryBasic: live.BatteryMonitor.ReadBatteryBasic,
             gpuPowerState: new PnpGpuPowerStateReader(),
             firmwareSettings: live.FirmwareSettings,
-            restarter: new WindowsSystemRestarter())
+            restarter: new WindowsSystemRestarter(),
+            modeKeySource: live.ModeKey)
     {
     }
 
@@ -171,7 +175,9 @@ public sealed class AppRuntimeHost : IDisposable
         Func<HardwareResult<BatteryTelemetry>>? readBatteryBasic = null,
         IGpuPowerStateReader? gpuPowerState = null,
         IAcerFirmwareSettings? firmwareSettings = null,
-        ISystemRestarter? restarter = null)
+        ISystemRestarter? restarter = null,
+        IModeKeySource? modeKeySource = null,
+        Func<bool>? isAcerModeKeyHandlerRunning = null)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _gamingWmi = gamingWmi ?? throw new ArgumentNullException(nameof(gamingWmi));
@@ -197,6 +203,10 @@ public sealed class AppRuntimeHost : IDisposable
 
         // Never restart the machine unless the live runtime asked for the real restarter.
         _restarter = restarter ?? new NoOpSystemRestarter();
+        _modeKeySource = modeKeySource;
+        // Only a host that listens to the real key looks at the real Acer processes (not tests or --simulate).
+        _isAcerModeKeyHandlerRunning = isAcerModeKeyHandlerRunning ??
+            (modeKeySource is null ? static () => false : AcerModeKeyHandler.IsRunning);
 
         _currentConfig = AppConfig.CreateDefault();
         _currentTelemetry = new LiveHardwareSnapshot(null, null, null, null, [], 0, false, DateTimeOffset.UtcNow);
@@ -235,6 +245,10 @@ public sealed class AppRuntimeHost : IDisposable
 
         _rawInputListener.InputReceived += OnRawInputReceived;
         ModeLedDaemon.ExternalModeObserved += OnExternalEcModeObserved;
+        if (_modeKeySource is not null)
+        {
+            _modeKeySource.ModeKeyPressed += OnModeKeyPressed;
+        }
     }
 
     public AppConfigStore ConfigStore => _configStore;
@@ -356,6 +370,7 @@ public sealed class AppRuntimeHost : IDisposable
         HardwareResult applyRes = await ScenarioEngine.ApplyConfigAsync(loaded.Config, ct).ConfigureAwait(false);
         FanCurveEngine.StartBackgroundLoop();
         ModeLedDaemon.StartBackgroundLoop();
+        StartModeKeySource();
 
         // Read the firmware switches, never write them: the config defaults would overwrite the user's choices.
         _ = RefreshFirmwareSettings();
@@ -870,6 +885,11 @@ public sealed class AppRuntimeHost : IDisposable
 
         _rawInputListener.InputReceived -= OnRawInputReceived;
         ModeLedDaemon.ExternalModeObserved -= OnExternalEcModeObserved;
+        if (_modeKeySource is not null)
+        {
+            _modeKeySource.ModeKeyPressed -= OnModeKeyPressed;
+            SafeRun(() => _modeKeySource.Dispose());
+        }
 
         ITimer? timerToDispose;
         lock (_sync)
@@ -983,6 +1003,90 @@ public sealed class AppRuntimeHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// True when Acer's own software is running and switches the mode on a Mode key press itself (following
+    /// PredatorSense's setting). PredatorHelper then leaves the key to it and only follows the change.
+    /// </summary>
+    public bool AcerHandlesModeKey
+    {
+        get
+        {
+            try
+            {
+                return _isAcerModeKeyHandlerRunning();
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine($"[AppRuntimeHost] Couldn't check for Acer's Mode key handler: {ex.Message}");
+                return false;
+            }
+        }
+    }
+
+    private void StartModeKeySource()
+    {
+        if (_modeKeySource is null)
+        {
+            return;
+        }
+
+        try
+        {
+            HardwareResult res = _modeKeySource.Start();
+            if (!res.IsOk)
+            {
+                Trace.WriteLine($"[AppRuntimeHost] Mode key events unavailable: {res.Message}");
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Trace.WriteLine($"[AppRuntimeHost] Mode key events unavailable: {ex.Message}");
+        }
+    }
+
+    private void OnModeKeyPressed()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        _ = HandleModeKeyPressAsync();
+    }
+
+    /// <summary>
+    /// Acts on a Mode key press as the Global preferences say, unless Acer's software handles the key: it switches the
+    /// mode itself, and the EC poll then follows that change, so acting too would move two steps. Returns true when
+    /// PredatorHelper switched the mode.
+    /// </summary>
+    internal async Task<bool> HandleModeKeyPressAsync()
+    {
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0 || AcerHandlesModeKey)
+            {
+                return false;
+            }
+
+            HardwareResult res = await ScenarioEngine.HandleModeKeyPressAsync().ConfigureAwait(false);
+            if (!res.IsOk)
+            {
+                Trace.WriteLine($"[AppRuntimeHost] Mode key: {res.Message}");
+            }
+
+            return res.IsOk;
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or OperationCanceledException)
+        {
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[AppRuntimeHost] Mode key error: {ex.Message}");
+            return false;
+        }
+    }
+
     internal async Task SyncWmiFallbackModeIfNeededAsync(CancellationToken ct = default)
     {
         if (Volatile.Read(ref _disposed) != 0)
@@ -1049,7 +1153,8 @@ public sealed class AppRuntimeHost : IDisposable
         IServiceControlBackend ServiceBackend,
         ITaskSchedulerBackend SchedulerBackend,
         CpuTelemetryReader CpuReader,
-        BatterySmartMonitor BatteryMonitor) CreateLiveRuntimeParts()
+        BatterySmartMonitor BatteryMonitor,
+        IModeKeySource ModeKey) CreateLiveRuntimeParts()
     {
         var wmiTransport = new SystemManagementWmiTransport();
         var gamingWmi = new AcerGamingWmi(wmiTransport);
@@ -1069,7 +1174,8 @@ public sealed class AppRuntimeHost : IDisposable
             new WindowsServiceControlBackend(),
             new ComTaskSchedulerBackend(),
             new CpuTelemetryReader(),
-            new BatterySmartMonitor());
+            new BatterySmartMonitor(),
+            new AcerModeKeyWatcher(wmiTransport));
     }
 
     private sealed class CalibrationGuardedBatteryWmi : IAcerBatteryWmi
