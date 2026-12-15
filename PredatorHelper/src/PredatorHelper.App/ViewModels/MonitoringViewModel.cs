@@ -21,6 +21,7 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
     private readonly List<double> _cpuTempHistory = [];
     private readonly List<double> _gpuTempHistory = [];
     private bool _disposed;
+    private readonly IDisposable _telemetryLease;
 
     private string _cpuTempText = "-- °C";
     private string _cpuClockText = "-- MHz";
@@ -65,6 +66,7 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
         PollCalibrationCommand = new RelayCommand(PollCalibration);
 
         _host.TelemetryUpdated += OnTelemetryUpdated;
+        _telemetryLease = _host.RequestTelemetryDetail(TelemetryDetail.LiveSensors | TelemetryDetail.StorageHealth);
 
         ApplySnapshot(_host.CurrentTelemetry);
         SyncCalibrationStatus(_host.BatteryCalibration.CurrentStatus);
@@ -204,6 +206,7 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
 
         _disposed = true;
         _host.TelemetryUpdated -= OnTelemetryUpdated;
+        _telemetryLease.Dispose();
     }
 
     private void OnTelemetryUpdated(LiveHardwareSnapshot snap) => _marshalToUi(() =>
@@ -249,11 +252,22 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
                 GpuTempSparkline = BuildSparklinePoints(_gpuTempHistory, 360, 70, 30, 100);
             }
         }
-        else if (snap.Thermal is { GpuTempC: int fallbackGt })
+        else
         {
-            GpuTempText = $"{fallbackGt} °C";
-            PushSample(_gpuTempHistory, fallbackGt);
-            GpuTempSparkline = BuildSparklinePoints(_gpuTempHistory, 360, 70, 30, 100);
+            if (snap.GpuAsleep)
+            {
+                // Reading the GPU would wake it, so it is left alone while it sleeps (as PredatorSense does).
+                GpuClockText = "Asleep";
+                GpuUtilText = "0%";
+                GpuWattsText = "N/A";
+            }
+
+            if (snap.Thermal is { GpuTempC: int fallbackGt })
+            {
+                GpuTempText = $"{fallbackGt} °C";
+                PushSample(_gpuTempHistory, fallbackGt);
+                GpuTempSparkline = BuildSparklinePoints(_gpuTempHistory, 360, 70, 30, 100);
+            }
         }
 
         AppWorkingSetText = $"{snap.WorkingSetMb.ToString("0.0", CultureInfo.InvariantCulture)} MB";

@@ -17,7 +17,30 @@ public sealed record LiveHardwareSnapshot(
     IReadOnlyList<NvmeSmartSummary> NvmeDrives,
     double WorkingSetMb,
     bool EcAvailable,
-    DateTimeOffset Timestamp);
+    DateTimeOffset Timestamp,
+    bool GpuAsleep = false);
+
+/// <summary>
+/// Readings a window needs beyond the always-on background set (mode, fans' safety, tray tooltip).
+/// Windows hold a lease from <see cref="AppRuntimeHost.RequestTelemetryDetail"/> while they show them.
+/// </summary>
+[Flags]
+public enum TelemetryDetail
+{
+    None = 0,
+
+    /// <summary>BIOS temperatures and fan speeds on every tick instead of every 10 s.</summary>
+    Thermals = 1,
+
+    /// <summary>
+    /// CPU load and clock, the NVIDIA GPU (only while it's already awake), battery capacity and rates, app memory.
+    /// Includes <see cref="Thermals"/>.
+    /// </summary>
+    LiveSensors = 2 | Thermals,
+
+    /// <summary>SSD health, refreshed every 30 s.</summary>
+    StorageHealth = 4,
+}
 
 public sealed class AppRuntimeHost : IDisposable
 {
@@ -35,6 +58,8 @@ public sealed class AppRuntimeHost : IDisposable
     private readonly Func<HardwareResult<BatteryTelemetry>> _readBatteryTelemetry;
     private readonly Func<CpuTelemetry> _readCpuTelemetry;
     private readonly Func<IReadOnlyList<NvmeSmartSummary>> _readNvmeSmart;
+    private readonly Func<HardwareResult<BatteryTelemetry>>? _readBatteryBasic;
+    private readonly IGpuPowerStateReader _gpuPowerState;
     private readonly bool _ownsTelemetryResources;
     private readonly CpuTelemetryReader? _ownedCpuReader;
     private readonly BatterySmartMonitor? _ownedBatteryMonitor;
@@ -48,6 +73,20 @@ public sealed class AppRuntimeHost : IDisposable
     private bool _calibrationStartedByApp;
     private int _pollInProgress;
     private int _disposed;
+
+    // Telemetry leases held by open windows, and when the slower readings are next due (Environment.TickCount64).
+    private int _thermalDemand;
+    private int _liveSensorDemand;
+    private int _storageDemand;
+    private int _gpuModeRefreshDue = 1;
+    private long _nextThermalReadTick;
+    private long _nextStorageReadTick;
+    private BatteryTelemetry? _lastFullBattery;
+
+    private static readonly TimeSpan BackgroundPollInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan SharedThermalMaxAge = TimeSpan.FromMilliseconds(2500);
+    private const int IdleThermalIntervalMs = 10_000;
+    private const int StorageHealthIntervalMs = 30_000;
 
     public AppRuntimeHost()
         : this(CreateLiveRuntimeParts())
@@ -93,7 +132,9 @@ public sealed class AppRuntimeHost : IDisposable
             },
             ownsTelemetryResources: true,
             ownedCpuReader: live.CpuReader,
-            ownedBatteryMonitor: live.BatteryMonitor)
+            ownedBatteryMonitor: live.BatteryMonitor,
+            readBatteryBasic: live.BatteryMonitor.ReadBatteryBasic,
+            gpuPowerState: new PnpGpuPowerStateReader())
     {
     }
 
@@ -119,7 +160,9 @@ public sealed class AppRuntimeHost : IDisposable
         BatterySmartMonitor? ownedBatteryMonitor = null,
         IAudioSpectrumProvider? audioProvider = null,
         ITypingActivitySource? typingSource = null,
-        IScreenAmbientSampler? screenSampler = null)
+        IScreenAmbientSampler? screenSampler = null,
+        Func<HardwareResult<BatteryTelemetry>>? readBatteryBasic = null,
+        IGpuPowerStateReader? gpuPowerState = null)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _gamingWmi = gamingWmi ?? throw new ArgumentNullException(nameof(gamingWmi));
@@ -139,6 +182,8 @@ public sealed class AppRuntimeHost : IDisposable
         _readBatteryTelemetry = readBatteryTelemetry ?? (() => HardwareResult<BatteryTelemetry>.Fail(HardwareStatus.Unavailable));
         _readCpuTelemetry = readCpuTelemetry ?? (() => new CpuTelemetry(null, null));
         _readNvmeSmart = readNvmeSmart ?? (() => []);
+        _readBatteryBasic = readBatteryBasic;
+        _gpuPowerState = gpuPowerState ?? UnknownGpuPowerStateReader.Instance;
 
         _currentConfig = AppConfig.CreateDefault();
         _currentTelemetry = new LiveHardwareSnapshot(null, null, null, null, [], 0, false, DateTimeOffset.UtcNow);
@@ -378,61 +423,232 @@ public sealed class AppRuntimeHost : IDisposable
         return await ScenarioEngine.ApplyConfigAsync(updated, ct).ConfigureAwait(false);
     }
 
-    public LiveHardwareSnapshot RefreshTelemetryOnce()
+    /// <summary>
+    /// Takes a full reading of every sensor (used at startup so the first snapshot is complete). It still
+    /// leaves a sleeping NVIDIA GPU alone.
+    /// </summary>
+    public LiveHardwareSnapshot RefreshTelemetryOnce() => RefreshTelemetry(readEverything: true);
+
+    /// <summary>
+    /// Asks for readings beyond the background set while a window shows them. Dispose the lease when the
+    /// window hides or closes. A fresh reading is taken straight away.
+    /// </summary>
+    public IDisposable RequestTelemetryDetail(TelemetryDetail detail)
     {
-        ThermalSnapshot? thermal = null;
-        HardwareResult<ThermalSnapshot> thermRes = _gamingWmi.ReadThermalSnapshot();
-        if (thermRes.IsOk)
+        if ((detail & TelemetryDetail.Thermals) != 0)
         {
-            thermal = thermRes.Value;
+            Interlocked.Increment(ref _thermalDemand);
         }
 
-        CpuTelemetry? cpu = null;
-        try
+        if ((detail & TelemetryDetail.LiveSensors & ~TelemetryDetail.Thermals) != 0)
         {
-            cpu = _readCpuTelemetry();
-        }
-        catch
-        {
-            // Ignore transient PDH errors.
+            Interlocked.Increment(ref _liveSensorDemand);
+            Volatile.Write(ref _gpuModeRefreshDue, 1);
         }
 
-        GpuTelemetry? gpu = null;
-        if (_nvApi.IsAvailable)
+        if ((detail & TelemetryDetail.StorageHealth) != 0)
         {
-            HardwareResult<GpuTelemetry> gpuRes = _nvApi.ReadTelemetry();
-            if (gpuRes.IsOk)
+            Interlocked.Increment(ref _storageDemand);
+            Volatile.Write(ref _nextStorageReadTick, 0);
+        }
+
+        // CPU, GPU, battery details and SSD health may be minutes old, so refresh them now. Temperatures are
+        // at most 10 s old and catch up on the next tick.
+        if ((detail & (TelemetryDetail.LiveSensors | TelemetryDetail.StorageHealth) & ~TelemetryDetail.Thermals) != 0)
+        {
+            lock (_sync)
             {
-                gpu = gpuRes.Value;
+                if (_disposed == 0)
+                {
+                    _ = _pollTimer?.Change(TimeSpan.Zero, BackgroundPollInterval);
+                }
             }
         }
 
-        BatteryTelemetry? battery = null;
-        HardwareResult<BatteryTelemetry> battRes = _readBatteryTelemetry();
-        if (battRes.IsOk)
+        return new TelemetryLease(this, detail);
+    }
+
+    private void ReleaseTelemetryDetail(TelemetryDetail detail)
+    {
+        if ((detail & TelemetryDetail.Thermals) != 0)
         {
-            battery = battRes.Value;
+            Interlocked.Decrement(ref _thermalDemand);
         }
 
-        IReadOnlyList<NvmeSmartSummary> nvme = [];
+        if ((detail & TelemetryDetail.LiveSensors & ~TelemetryDetail.Thermals) != 0)
+        {
+            Interlocked.Decrement(ref _liveSensorDemand);
+        }
+
+        if ((detail & TelemetryDetail.StorageHealth) != 0)
+        {
+            Interlocked.Decrement(ref _storageDemand);
+        }
+    }
+
+    private GpuPowerState ReadGpuPowerState()
+    {
         try
         {
-            nvme = _readNvmeSmart();
+            return _gpuPowerState.Read();
         }
         catch
         {
-            // Ignore transient storage WMI errors.
+            return GpuPowerState.Unknown;
+        }
+    }
+
+    /// <summary>
+    /// Full WMI battery read while a window shows battery details; otherwise only the cheap level/AC read,
+    /// with capacity, wear and cycle count carried over from the last full read.
+    /// </summary>
+    private BatteryTelemetry? ReadBattery(bool live)
+    {
+        if (!live && _readBatteryBasic is not null)
+        {
+            HardwareResult<BatteryTelemetry> basic = _readBatteryBasic();
+            if (basic.IsOk)
+            {
+                return MergeBasicBattery(basic.Value, _lastFullBattery);
+            }
         }
 
-        double workingSetMb = 0;
-        try
+        HardwareResult<BatteryTelemetry> full = _readBatteryTelemetry();
+        if (!full.IsOk)
         {
-            using Process proc = Process.GetCurrentProcess();
-            workingSetMb = Math.Round(proc.WorkingSet64 / (1024.0 * 1024.0), 1);
+            return null;
         }
-        catch
+
+        _lastFullBattery = full.Value;
+        return full.Value;
+    }
+
+    internal static BatteryTelemetry MergeBasicBattery(BatteryTelemetry basic, BatteryTelemetry? lastFull)
+    {
+        if (lastFull is not { } full)
         {
-            // Best-effort memory telemetry.
+            return basic;
+        }
+
+        // Charge and discharge rates are only kept while the charger state is unchanged.
+        bool sameSource = basic.OnAcPower == full.OnAcPower;
+        return basic with
+        {
+            DesignCapacityMwh = full.DesignCapacityMwh,
+            FullChargeCapacityMwh = full.FullChargeCapacityMwh,
+            WearPercent = full.WearPercent,
+            CycleCount = full.CycleCount,
+            ChargeRateMw = sameSource ? full.ChargeRateMw : null,
+            DischargeRateMw = sameSource ? full.DischargeRateMw : null,
+        };
+    }
+
+    private sealed class TelemetryLease(AppRuntimeHost host, TelemetryDetail detail) : IDisposable
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+            {
+                host.ReleaseTelemetryDetail(detail);
+            }
+        }
+    }
+
+    /// <summary>
+    /// One telemetry tick. With no window open only cheap readings are taken: BIOS sensors every 10 s for the
+    /// tray tooltip (or reused from the fan engine), and battery level and AC state without WMI. Everything else
+    /// waits for a <see cref="RequestTelemetryDetail"/> lease, and the NVIDIA GPU is never read while it is asleep,
+    /// because NVAPI calls wake it.
+    /// </summary>
+    internal LiveHardwareSnapshot RefreshTelemetry(bool readEverything)
+    {
+        bool live = readEverything || Volatile.Read(ref _liveSensorDemand) > 0;
+        bool storage = readEverything || Volatile.Read(ref _storageDemand) > 0;
+        long now = Environment.TickCount64;
+        LiveHardwareSnapshot previous;
+        lock (_sync)
+        {
+            previous = _currentTelemetry;
+        }
+
+        ThermalSnapshot? thermal = previous.Thermal;
+        if (FanCurveEngine.TryGetRecentThermalSnapshot(SharedThermalMaxAge, out ThermalSnapshot shared))
+        {
+            thermal = shared;
+            _nextThermalReadTick = now + IdleThermalIntervalMs;
+        }
+        else if (readEverything ||
+                 Volatile.Read(ref _thermalDemand) > 0 ||
+                 RgbAnimationEngine.WantsLiveThermals ||
+                 now >= _nextThermalReadTick)
+        {
+            HardwareResult<ThermalSnapshot> thermRes = _gamingWmi.ReadThermalSnapshot();
+            thermal = thermRes.IsOk ? thermRes.Value : null;
+            _nextThermalReadTick = now + IdleThermalIntervalMs;
+        }
+
+        CpuTelemetry? cpu = previous.Cpu;
+        if (live)
+        {
+            cpu = null;
+            try
+            {
+                cpu = _readCpuTelemetry();
+            }
+            catch
+            {
+                // Ignore transient PDH errors.
+            }
+        }
+
+        GpuTelemetry? gpu = null;
+        bool gpuAsleep = false;
+        if (live && _nvApi.IsAvailable)
+        {
+            if (ReadGpuPowerState() == GpuPowerState.Asleep)
+            {
+                gpuAsleep = true;
+            }
+            else
+            {
+                HardwareResult<GpuTelemetry> gpuRes = _nvApi.ReadTelemetry();
+                if (gpuRes.IsOk)
+                {
+                    gpu = gpuRes.Value;
+                }
+            }
+        }
+
+        BatteryTelemetry? battery = ReadBattery(live);
+
+        IReadOnlyList<NvmeSmartSummary> nvme = previous.NvmeDrives;
+        if (storage && now >= Volatile.Read(ref _nextStorageReadTick))
+        {
+            Volatile.Write(ref _nextStorageReadTick, now + StorageHealthIntervalMs);
+            try
+            {
+                nvme = _readNvmeSmart();
+            }
+            catch
+            {
+                // Ignore transient storage WMI errors.
+            }
+        }
+
+        double workingSetMb = previous.WorkingSetMb;
+        if (live)
+        {
+            try
+            {
+                using Process proc = Process.GetCurrentProcess();
+                workingSetMb = Math.Round(proc.WorkingSet64 / (1024.0 * 1024.0), 1);
+            }
+            catch
+            {
+                // Best-effort memory telemetry.
+            }
         }
 
         RgbAnimationEngine.UpdateLiveTelemetry(thermal, battery?.Percent);
@@ -445,24 +661,29 @@ public sealed class AppRuntimeHost : IDisposable
             nvme,
             workingSetMb,
             _ecClient.IsAvailable,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            gpuAsleep);
 
         lock (_sync)
         {
             _currentTelemetry = snapshot;
         }
 
-        try
+        // The GPU mode only changes across a reboot: read it at startup and when the quick panel opens.
+        if (Interlocked.Exchange(ref _gpuModeRefreshDue, 0) == 1 || readEverything)
         {
-            HardwareResult<byte> gpuMode = _gamingWmi.GetMiscSettingRaw(AcerGamingMiscIds.GpuModeCurrent);
-            lock (_sync)
+            try
             {
-                _currentGpuModeRaw = gpuMode;
+                HardwareResult<byte> gpuMode = _gamingWmi.GetMiscSettingRaw(AcerGamingMiscIds.GpuModeCurrent);
+                lock (_sync)
+                {
+                    _currentGpuModeRaw = gpuMode;
+                }
             }
-        }
-        catch
-        {
-            // Ignore transient WMI MUX query errors.
+            catch
+            {
+                // Ignore transient WMI MUX query errors.
+            }
         }
 
         if (Volatile.Read(ref _disposed) == 0)
@@ -535,8 +756,8 @@ public sealed class AppRuntimeHost : IDisposable
             _pollTimer = TimeProvider.System.CreateTimer(
                 _ => _ = PollBackgroundAsync(),
                 null,
-                TimeSpan.FromSeconds(2),
-                TimeSpan.FromSeconds(2));
+                BackgroundPollInterval,
+                BackgroundPollInterval);
         }
     }
 
@@ -549,7 +770,7 @@ public sealed class AppRuntimeHost : IDisposable
 
         try
         {
-            _ = RefreshTelemetryOnce();
+            _ = RefreshTelemetry(readEverything: false);
 
             if (!_ecClient.IsAvailable)
             {

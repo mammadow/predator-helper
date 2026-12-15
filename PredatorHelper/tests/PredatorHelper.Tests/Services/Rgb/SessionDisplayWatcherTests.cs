@@ -53,7 +53,21 @@ public sealed class SessionDisplayWatcherTests
 
         HardwareResult startRes = watcher.Start();
         Assert.True(startRes.IsOk, startRes.Message);
+
+        // Registering makes Windows report the real screen state, which is "off" if the screen has timed out
+        // while the tests run. Start from a known "on" state instead.
+        nint onPtr = AllocPowerSettingBuffer(GuidConsoleDisplayState, dataLength: 4, dataValue: 1);
+        try
+        {
+            _ = Win32Native.SendMessageW(watcher.WindowHandle, WmPowerBroadcast, PbtPowerSettingChange, onPtr);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(onPtr);
+        }
+
         Assert.False(watcher.IsDisplayOff);
+        displayEvents.Clear();
 
         // Display Off (0)
         nint offPtr = AllocPowerSettingBuffer(GuidConsoleDisplayState, dataLength: 4, dataValue: 0);

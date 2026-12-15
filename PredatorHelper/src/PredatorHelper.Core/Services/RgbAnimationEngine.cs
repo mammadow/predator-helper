@@ -210,6 +210,19 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         }
     }
 
+    /// <summary>True while the temperature-reactive software effect is selected, so sensor readings should stay fresh.</summary>
+    public bool WantsLiveThermals
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _activeConfig is { ActiveLayer: KeyboardLightingLayer.SoftwareEffect } config &&
+                       string.Equals(config.SoftwareEffectId, Rgb.Effects.TempReactiveEffect.EffectId, StringComparison.Ordinal);
+            }
+        }
+    }
+
     public void UpdateLiveTelemetry(ThermalSnapshot? thermal, int? batteryPercent)
     {
         lock (_sync)

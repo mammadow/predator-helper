@@ -27,7 +27,9 @@ public sealed class ModeLedDaemon : IModeLedDaemon
 {
     public static readonly TimeSpan DefaultSettleDelay = IModeLedDaemon.DefaultSettleDelay;
     public static readonly TimeSpan DefaultRgbYieldDuration = IModeLedDaemon.DefaultRgbYieldDuration;
-    public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromMilliseconds(100);
+    // How often the EC mode byte is checked for a change made outside the app (Mode button, other tools).
+    // 250 ms still catches a press well inside the firmware's own LED flash, with 4 wakeups a second instead of 10.
+    public static readonly TimeSpan DefaultPollInterval = TimeSpan.FromMilliseconds(250);
 
     private static readonly TimeSpan DefaultDisposeLockTimeout = TimeSpan.FromSeconds(5);
     private const byte PresetMask = 0x7F;
