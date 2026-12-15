@@ -5,14 +5,15 @@ Cleanup, Live Update and Boot Logo Customization. For each one it covers how Pre
 PHN16-71 (BIOS V1.20), whether PredatorHelper can do the same safely, and roughly how much work that is.
 
 The research ran on 2026-12-15 and 2026-12-16 using only reads: PredatorSense's unpacked Electron code, strings and
-disassembly of Acer's services, Acer's own logs, read-only WMI queries and one read-only DTS RPC call. Nothing was
-written to the firmware, the registry or any setting.
+disassembly of Acer's services, Acer's own logs, read-only WMI queries and read-only DTS RPC calls. The one exception
+is the TrueHarmony test, which changed the DTS preset and then restored it, with the user's OK. Nothing was written to
+the firmware.
 
 ## Summary
 
 | Feature | What PredatorSense uses | Can PredatorHelper do it? | Size | Recommendation |
 |---|---|---|---|---|
-| TrueHarmony | DTS APO service over local RPC, through Xperi's `DtsApoAppWin32DLL.dll` | Yes. Reading the mode already works without admin rights. | Small (1-2 days) | Implement after a short set/read-back test |
+| TrueHarmony | DTS APO service over local RPC, through Xperi's `DtsApoAppWin32DLL.dll` | Yes. Setting, reading back and restoring a preset worked on the laptop without admin rights. | Small (1-2 days) | Implement |
 | In-Game Overlay | A separate Chromium window (`SenseOverlay.exe`) fed by Acer's agent, plus an ETW FPS counter in Acer Service | Yes, natively: key, window and telemetry are mostly there already | Medium (window 1-2 days, FPS 2-3 days) | Implement in two steps (overlay first, FPS second) |
 | Quick Cleanup | `AcerCCAgent.exe` deletes browser caches, `%LOCALAPPDATA%\Temp` and the Recycle Bin | Yes, it's plain file deletion | Small (about 1 day) | Implement, low priority, with care around junctions |
 | Live Update | Acer Service asks Acer's private cloud API for a driver list and installs packages, including BIOS capsules | Only by impersonating Acer Service against a private API | Large, and risky | Skip installing. At most, link to Acer's support page. |
@@ -73,9 +74,18 @@ TrueHarmony is DTS:X processing. The presets are DTS "operating modes":
 - The UI warns that TrueHarmony only applies to the internal speakers and 3.5 mm outputs
   (`MUI_Reminder_DTS_Limitation`).
 
-Measured on this laptop: a read-only call through the DLL, from a non-elevated PowerShell, returned
-`init=True mode=6 apoOnDefaultEndpoint=1`. That's Custom Audio, the same value Acer's hardware-service log shows for
-`kSvcCmdGetDTSSoundMode`.
+Measured on this laptop:
+
+- **Read.** A call through the DLL from a non-elevated PowerShell returned `init=True mode=6 apoOnDefaultEndpoint=1`.
+  That's Custom Audio, the same value Acer's hardware-service log shows for `kSvcCmdGetDTSSoundMode`.
+- **Write.** On 2026-12-16, also non-elevated and with the user's OK:
+  - `SetOperatingMode(0)` read back 0, `SetOperatingMode(10)` read back 10, and both held for 6 s.
+  - Restoring 6 read back 6.
+  - While Music was set, `DtsApoCurrOpMode` changed on two of the ten endpoint keys. The byte at offset 8 is the
+    length of the stored mode name: 0x11 for "APO4-Custom Audio", 0x0A for "APO4-Music". Both keys went back to 0x11
+    after the restore.
+  - So the RPC endpoint accepts writes from a normal user, and the service writes each change to the registry itself.
+  - Whether the sound audibly changed wasn't checked.
 
 ### Can PredatorHelper do it safely?
 
@@ -110,9 +120,8 @@ Caveats:
 
 ### Recommendation
 
-**Implement**, after one short hardware test the user approves: read the mode, set Music (0), read it back, listen,
-then restore the original value (currently 6). Then do the same with Automatic (10). This is the only open question,
-and it's low risk.
+**Implement.** The hardware test (set, read back, restore, for Music and Automatic) passed on 2026-12-16. Its script
+and log are `dts-set-test.ps1` and `dts-set-test.log` in `C:\projects\predator-research\scripts`.
 
 ## 2. In-Game Overlay (Ctrl + Predator key)
 
@@ -362,6 +371,8 @@ copy it to the ESP, and add a restore button. Proving it works needs reboots the
 The read-only helpers written for this are in `C:\projects\predator-research\scripts` (outside the repo):
 
 - `dts-read.ps1` reads the DTS mode through `DtsApoAppWin32DLL.dll`. It changes nothing.
+- `dts-set-test.ps1` sets Music, then Automatic, and restores the original mode in a `finally` block. It's the
+  TrueHarmony hardware test; its output is `dts-set-test.log`.
 - `mddump.ps1` dumps .NET types, P/Invokes and user strings with `System.Reflection.Metadata`. It was used on
   `SenseOverlay.exe`, `InputHookHelper.dll` and `PredatorSenseLauncher.exe`.
 - `ctx.py` prints the context around a regex match in the large minified bundles.
