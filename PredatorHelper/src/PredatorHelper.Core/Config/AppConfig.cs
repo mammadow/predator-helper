@@ -155,6 +155,10 @@ public sealed record ScenarioProfile(
     List<string> LinkedExecutables,
     bool UseFixedFanSpeed = false);
 
+/// <param name="AcknowledgedHardwareId">
+/// Model and BIOS (<see cref="SystemIdentity.Id"/>) the user chose to run on despite the startup
+/// hardware warning; null until then. Another model or BIOS version is asked about again.
+/// </param>
 public sealed record GlobalHardwareConfig(
     bool BatteryChargeLimit80,
     bool UsbPowerOffCharging,
@@ -168,6 +172,7 @@ public sealed record GlobalHardwareConfig(
     ushort PredatorKeyMakeCode,
     ushort PredatorKeyFlags,
     Dictionary<ThermalMode, ModeLedRule> ModeLedRules,
+    string? AcknowledgedHardwareId = null,
     ModeKeyBehavior ModeKeyBehavior = ModeKeyBehavior.CycleModes)
 {
     /// <summary>
@@ -189,6 +194,7 @@ public sealed record GlobalHardwareConfig(
             PredatorKeyMakeCode: 0x75,
             PredatorKeyFlags: RawInputParser.RiKeyE0,
             ModeLedRules: [],
+            AcknowledgedHardwareId: null,
             ModeKeyBehavior: ModeKeyBehavior.CycleModes)
     {
     }

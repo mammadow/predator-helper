@@ -79,11 +79,12 @@ Published binaries land under `PredatorHelper\src\PredatorHelper.App\bin\Release
 
 ## Troubleshooting
 
+- **It warns that this laptop isn't supported, or that the BIOS is untested.** At startup PredatorHelper reads the model and BIOS version (`Win32_ComputerSystem`, `Win32_BIOS`; the same values `msinfo32` shows) before it touches the firmware. An Acer PHN16-71 with BIOS V1.20 starts without a prompt. A PHN16-71 with another BIOS gets a short notice with **Continue** as the default. Any other model, or a model it can't read, gets a warning that the EC layout may differ, with **Exit** as the default and **Continue at my own risk** as the alternative. Continuing is remembered for that model and BIOS (`Global.AcknowledgedHardwareId` in `config.json`), so you're asked again only after a BIOS update or on another laptop; choosing **Exit** isn't remembered. To be asked again, set that value to `null`. `--simulate` skips the check.
 - **Nothing happens when I start it.** The small `win-x64` package needs the [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0); the `self-contained` package doesn't. Only one copy runs at a time: starting it again opens the quick panel of the copy already in the tray.
 - **The mode, fans or Mode LED change back on their own.** PredatorSense's services are still running and override PredatorHelper. The quick panel then shows *Acer services are fighting for control*; click **Fix…** and follow the [migration steps](#safe-reversible-migration-from-predatorsense).
 - **The keyboard or Mode LED shows the wrong colour.** Switch the performance mode once; the firmware re-sends its preset. If the keyboard stays dark, pick a static colour in **RGB Studio**.
 - **My settings were reset.** If `config.json` can't be read, PredatorHelper renames it to `config.json.corrupt` (same folder) and starts with defaults, so the old file is still there to compare.
-- **Anything else.** The log at `%LocalAppData%\PredatorHelper\logs\PredatorHelper.log` records crashes and startup errors, and each run starts with a line giving the app version and Windows build. Attach it to a [bug report](https://github.com/mammadow/predator-helper/issues/new/choose).
+- **Anything else.** The log at `%LocalAppData%\PredatorHelper\logs\PredatorHelper.log` records crashes and startup errors, and each run starts with a line giving the app version, the laptop model and BIOS version, and the Windows build. Attach it to a [bug report](https://github.com/mammadow/predator-helper/issues/new/choose).
 
 ## Uninstall
 

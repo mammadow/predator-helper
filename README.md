@@ -18,9 +18,10 @@ app grew out of.
 </p>
 
 > [!WARNING]
-> **Use at your own risk.** Everything here was built and tested on one PHN16-71 (BIOS V1.20).
-> PredatorHelper does not check the laptop model, and nothing here is supported by Acer.
-> On other models or BIOS versions the EC layout may differ, so don't run it there.
+> **Use at your own risk.** Everything here was built and tested on one PHN16-71 (BIOS V1.20),
+> and nothing here is supported by Acer. On other models or BIOS versions the EC layout may differ,
+> so don't run it there. PredatorHelper checks the model and BIOS at startup and asks before it
+> changes anything on other hardware; predator_i2ec does not check.
 
 ## What's in this repo
 
