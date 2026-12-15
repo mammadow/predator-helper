@@ -1104,7 +1104,9 @@ public sealed class ScenarioEngine : IDisposable
 
     private (ScenarioProfile Scenario, bool IsAutoMatched) ResolveTargetScenario(AppConfig config)
     {
-        IReadOnlySet<string> rawRunning = _processSnapshotProvider.GetRunningProcessNames();
+        // Listing every process costs a few hundred allocations per tick, so skip it when no scenario links a game.
+        bool anyLinkedExecutable = config.Scenarios.Exists(s => s.LinkedExecutables is { Count: > 0 });
+        IReadOnlySet<string>? rawRunning = anyLinkedExecutable ? _processSnapshotProvider.GetRunningProcessNames() : null;
         if (rawRunning is not null && rawRunning.Count > 0)
         {
             var running = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

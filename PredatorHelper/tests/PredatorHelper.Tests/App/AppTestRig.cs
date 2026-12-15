@@ -36,6 +36,12 @@ internal sealed class AppTestRig : IDisposable
         new("Samsung SSD 990 PRO 1TB", "1", true, 49, 0),
     ];
 
+    public StubGpuPowerStateReader GpuPower { get; } = new();
+    public int CpuReads { get; private set; }
+    public int NvmeReads { get; private set; }
+    public int BatteryFullReads { get; private set; }
+    public int BatteryBasicReads { get; private set; }
+
     public AppRuntimeHost Host { get; }
 
     public AppTestRig(AppConfig? initialConfig = null)
@@ -66,9 +72,28 @@ internal sealed class AppTestRig : IDisposable
             ProcessProvider,
             ServiceBackend,
             TaskSchedulerBackend,
-            () => HardwareResult<BatteryTelemetry>.Ok(BatteryTelemetryValue),
-            () => CpuTelemetryValue,
-            () => NvmeDrivesValue);
+            () =>
+            {
+                BatteryFullReads++;
+                return HardwareResult<BatteryTelemetry>.Ok(BatteryTelemetryValue);
+            },
+            () =>
+            {
+                CpuReads++;
+                return CpuTelemetryValue;
+            },
+            () =>
+            {
+                NvmeReads++;
+                return NvmeDrivesValue;
+            },
+            readBatteryBasic: () =>
+            {
+                BatteryBasicReads++;
+                return HardwareResult<BatteryTelemetry>.Ok(new BatteryTelemetry(
+                    BatteryTelemetryValue.Percent, BatteryTelemetryValue.OnAcPower, null, null, null, null, null, null));
+            },
+            gpuPowerState: GpuPower);
     }
 
     public Task<HardwareResult> InitializeAsync() => Host.InitializeAsync();
@@ -131,7 +156,12 @@ internal sealed class AppTestRig : IDisposable
         }
         public HardwareResult<ulong> GetSupportedSensorsMask() => HardwareResult<ulong>.Ok(0x2270000);
         public HardwareResult<ushort> ReadSensorRaw(byte sensorId) => HardwareResult<ushort>.Ok(0);
-        public HardwareResult<ThermalSnapshot> ReadThermalSnapshot() => HardwareResult<ThermalSnapshot>.Ok(Snapshot);
+        public int ThermalReads { get; private set; }
+        public HardwareResult<ThermalSnapshot> ReadThermalSnapshot()
+        {
+            ThermalReads++;
+            return HardwareResult<ThermalSnapshot>.Ok(Snapshot);
+        }
         public HardwareResult SetKeyboardZoneColors(KeyboardZones zones) { ZoneWrites.Add(zones); return HardwareResult.Ok(); }
         public HardwareResult<RgbColor> GetKeyboardZoneColor(byte zoneMask) => HardwareResult<RgbColor>.Ok(default);
         public HardwareResult SetKeyboardPulsarEffect(PulsarEffectConfig config) { PulsarWrites.Add(config); return HardwareResult.Ok(); }
@@ -186,6 +216,12 @@ internal sealed class AppTestRig : IDisposable
         public void Dispose() { }
     }
 
+    internal sealed class StubGpuPowerStateReader : IGpuPowerStateReader
+    {
+        public GpuPowerState State { get; set; } = GpuPowerState.Active;
+        public GpuPowerState Read() => State;
+    }
+
     internal sealed class StubNvApiController : INvApiController
     {
         public bool IsAvailable { get; set; } = true;
@@ -193,7 +229,12 @@ internal sealed class AppTestRig : IDisposable
         public GpuTelemetry Telemetry { get; set; } = new("NVIDIA GeForce RTX 4070 Laptop GPU", 46, 12, 1980, 8000, 34.5);
         public List<GpuClockOffset> OffsetWrites { get; } = [];
 
-        public HardwareResult<GpuTelemetry> ReadTelemetry() => HardwareResult<GpuTelemetry>.Ok(Telemetry);
+        public int TelemetryReads { get; private set; }
+        public HardwareResult<GpuTelemetry> ReadTelemetry()
+        {
+            TelemetryReads++;
+            return HardwareResult<GpuTelemetry>.Ok(Telemetry);
+        }
         public HardwareResult<GpuClockOffset> GetClockOffsets() => HardwareResult<GpuClockOffset>.Ok(CurrentOffset);
         public HardwareResult SetClockOffsets(GpuClockOffset offset)
         {
@@ -269,7 +310,12 @@ internal sealed class AppTestRig : IDisposable
     internal sealed class StubProcessSnapshotProvider : IProcessSnapshotProvider
     {
         public HashSet<string> Running { get; } = new(StringComparer.OrdinalIgnoreCase);
-        public IReadOnlySet<string> GetRunningProcessNames() => Running;
+        public int Snapshots { get; private set; }
+        public IReadOnlySet<string> GetRunningProcessNames()
+        {
+            Snapshots++;
+            return Running;
+        }
     }
 
     internal sealed class StubServiceControlBackend : IServiceControlBackend

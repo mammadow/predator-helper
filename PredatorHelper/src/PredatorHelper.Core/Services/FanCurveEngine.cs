@@ -62,6 +62,8 @@ public sealed class FanCurveEngine : IFanCurveEngine
     private int? _preSuspendManualCpu;
     private int? _preSuspendManualGpu;
 
+    private TimedThermalSnapshot? _lastThermal;
+
     private ITimer? _timer;
     private long _loopGeneration;
     private bool _loopActive;
@@ -85,6 +87,25 @@ public sealed class FanCurveEngine : IFanCurveEngine
     }
 
     public FanControlState CurrentState => Volatile.Read(ref _currentState);
+
+    /// <summary>
+    /// The sensor reading this engine took for its own curve or fixed-speed tick, if it is no older than
+    /// <paramref name="maxAge"/>, so other readers can reuse it instead of asking the BIOS again.
+    /// </summary>
+    public bool TryGetRecentThermalSnapshot(TimeSpan maxAge, out ThermalSnapshot snapshot)
+    {
+        if (Volatile.Read(ref _lastThermal) is { } last &&
+            Environment.TickCount64 - last.ReadAtTickCount64 <= (long)maxAge.TotalMilliseconds)
+        {
+            snapshot = last.Snapshot;
+            return true;
+        }
+
+        snapshot = default;
+        return false;
+    }
+
+    private sealed record TimedThermalSnapshot(ThermalSnapshot Snapshot, long ReadAtTickCount64);
 
     public HardwareResult SetAuto()
     {
@@ -178,6 +199,8 @@ public sealed class FanCurveEngine : IFanCurveEngine
         {
             return HardwareResult.Fail(snapshotRes.Status, snapshotRes.Message, snapshotRes.FirmwareCode);
         }
+
+        Volatile.Write(ref _lastThermal, new TimedThermalSnapshot(snapshotRes.Value, Environment.TickCount64));
 
         ThermalSnapshot snapshot = snapshotRes.Value;
         int hysteresis = Math.Max(0, curve.HysteresisC);
@@ -288,6 +311,8 @@ public sealed class FanCurveEngine : IFanCurveEngine
         {
             return HardwareResult.Fail(snapshotRes.Status, snapshotRes.Message, snapshotRes.FirmwareCode);
         }
+
+        Volatile.Write(ref _lastThermal, new TimedThermalSnapshot(snapshotRes.Value, Environment.TickCount64));
 
         ThermalSnapshot snapshot = snapshotRes.Value;
         bool cpuAtEmergency = snapshot.CpuTempC is int ct && ct >= ManualEmergencyCpuTempC;

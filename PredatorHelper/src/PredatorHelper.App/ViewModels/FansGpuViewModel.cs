@@ -23,6 +23,7 @@ public sealed class FansGpuViewModel : EditorViewModelBase, IDisposable
     private readonly Action<Action> _marshalToUi;
     private readonly Dictionary<ThermalMode, GpuClockOffset> _workingOc = [];
     private bool _disposed;
+    private readonly IDisposable _telemetryLease;
 
     private FanChoice _selectedFanChoice = FanChoice.Auto;
     private int _manualCpuPercent = 50;
@@ -84,6 +85,9 @@ public sealed class FansGpuViewModel : EditorViewModelBase, IDisposable
         _host.TelemetryUpdated += OnTelemetryUpdated;
         _host.ConfigChanged += OnConfigChanged;
         _host.ScenarioEngine.StateChanged += OnScenarioStateChanged;
+
+        // The curve charts mark the current temperatures, so keep the BIOS sensors on every tick while open.
+        _telemetryLease = _host.RequestTelemetryDetail(TelemetryDetail.Thermals);
 
         ReloadFromRuntime();
         SyncTelemetry(_host.CurrentTelemetry);
@@ -293,6 +297,7 @@ public sealed class FansGpuViewModel : EditorViewModelBase, IDisposable
         _host.TelemetryUpdated -= OnTelemetryUpdated;
         _host.ConfigChanged -= OnConfigChanged;
         _host.ScenarioEngine.StateChanged -= OnScenarioStateChanged;
+        _telemetryLease.Dispose();
     }
 
     protected override void ReloadFromRuntime()

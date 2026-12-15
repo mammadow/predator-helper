@@ -7,6 +7,12 @@ namespace PredatorHelper.Tests.App;
 
 public sealed class ScenariosAndMonitoringViewModelTests
 {
+    // Opening the Monitor asks the host for a fresh reading on its timer thread. These tests check the first
+    // render, so later updates are dropped instead of racing the asserts.
+    private static void IgnoreBackgroundUpdates(Action update)
+    {
+    }
+
     [Fact]
     public async Task ScenariosViewModel_CrudMinOneGuard_PriorityReorder_LinkedExesAndOsdHotkeyPersistence()
     {
@@ -71,7 +77,7 @@ public sealed class ScenariosAndMonitoringViewModelTests
         using var rig = new AppTestRig();
         await rig.InitializeAsync();
 
-        using var vm = new MonitoringViewModel(rig.Host);
+        using var vm = new MonitoringViewModel(rig.Host, marshalToUi: IgnoreBackgroundUpdates);
 
         Assert.Equal("N/A (user-mode)", vm.CpuWattsText);
         Assert.Equal(2, vm.NvmeDrives.Count);

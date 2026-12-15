@@ -988,7 +988,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         GpuTempText = GpuTempC is int gt ? $"{gt}°" : "--";
         string gpuClk = snap.Gpu is { CoreClockMhz: int gmhz } ? $"{gmhz / 1000.0:0.00} GHz" : "-- GHz";
         string gpuLoad = snap.Gpu is { UtilizationPercent: int gu } ? $"{gu}%" : "--%";
-        GpuDetailText = $"{gpuClk} · {gpuLoad}";
+        GpuDetailText = snap.Gpu is null && snap.GpuAsleep ? "Asleep" : $"{gpuClk} · {gpuLoad}";
 
         CpuFanRpmText = snap.Thermal?.CpuFanRpm is int cf ? $"{cf:N0}" : "--";
         GpuFanRpmText = snap.Thermal?.GpuFanRpm is int gf ? $"{gf:N0}" : "--";

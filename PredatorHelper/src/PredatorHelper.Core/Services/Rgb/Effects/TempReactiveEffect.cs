@@ -8,8 +8,10 @@ public sealed class TempReactiveEffect : IRgbEffect
     private const double CoolTempC = 40.0;
     private const double HotTempC = 90.0;
 
+    public const string EffectId = "temp-reactive";
+
     public RgbEffectMetadata Metadata { get; } = new(
-        Id: "temp-reactive",
+        Id: EffectId,
         DisplayName: "Temperature Reactive");
 
     public KeyboardZones RenderFrame(RgbFrameContext context)

@@ -14,6 +14,12 @@ namespace PredatorHelper.Tests.App;
 /// </summary>
 public sealed class GuiUsabilityTests
 {
+    // Opening the Monitor asks the host for a fresh reading on its timer thread. These tests check the first
+    // render, so later updates are dropped instead of racing the asserts.
+    private static void IgnoreBackgroundUpdates(Action update)
+    {
+    }
+
     [Fact]
     public void FanChoiceMap_MapsFirmwareModesAndFixedSpeedRoundTrip()
     {
@@ -290,7 +296,7 @@ public sealed class GuiUsabilityTests
         {
             chargingRig.BatteryTelemetryValue = new BatteryTelemetry(82, true, 90090, 84210, 6.5, 143, 18400, 0);
             await chargingRig.InitializeAsync();
-            using var charging = new MonitoringViewModel(chargingRig.Host);
+            using var charging = new MonitoringViewModel(chargingRig.Host, marshalToUi: IgnoreBackgroundUpdates);
             Assert.Equal("+18.4 W", charging.BatteryRateText);
             Assert.Equal("Plugged in", charging.BatteryAcText);
         }
@@ -298,7 +304,7 @@ public sealed class GuiUsabilityTests
         using var rig = new AppTestRig();
         rig.BatteryTelemetryValue = new BatteryTelemetry(64, false, 90090, 84210, 6.5, 143, 0, 23750);
         await rig.InitializeAsync();
-        using var discharging = new MonitoringViewModel(rig.Host);
+        using var discharging = new MonitoringViewModel(rig.Host, marshalToUi: IgnoreBackgroundUpdates);
         Assert.Equal("−23.8 W", discharging.BatteryRateText);
         Assert.Equal("On battery", discharging.BatteryAcText);
     }

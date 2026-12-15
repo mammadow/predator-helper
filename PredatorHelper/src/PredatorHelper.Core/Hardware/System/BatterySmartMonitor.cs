@@ -174,6 +174,41 @@ public sealed class BatterySmartMonitor
             DischargeRateMw: dischargeRateMw));
     }
 
+    /// <summary>
+    /// Charge level and AC state from <c>GetSystemPowerStatus</c> only. It makes no WMI queries, so it is cheap
+    /// enough for every background tick; capacity, wear, cycle count and rates need <see cref="ReadBatteryTelemetry"/>.
+    /// </summary>
+    public HardwareResult<BatteryTelemetry> ReadBatteryBasic()
+    {
+        if (!NativeMethods.GetSystemPowerStatus(out SystemPowerStatus powerStatus))
+        {
+            return HardwareResult<BatteryTelemetry>.Fail(HardwareStatus.Unavailable, "GetSystemPowerStatus failed.");
+        }
+
+        // BatteryFlag 128 = no system battery, 255 = status unknown.
+        if ((powerStatus.BatteryFlag & 128) != 0 || powerStatus.BatteryLifePercent > 100)
+        {
+            return HardwareResult<BatteryTelemetry>.Fail(HardwareStatus.Unavailable, "Windows didn't report a battery charge level.");
+        }
+
+        bool? onAcPower = powerStatus.ACLineStatus switch
+        {
+            0 => false,
+            1 => true,
+            _ => null,
+        };
+
+        return HardwareResult<BatteryTelemetry>.Ok(new BatteryTelemetry(
+            Percent: powerStatus.BatteryLifePercent,
+            OnAcPower: onAcPower,
+            DesignCapacityMwh: null,
+            FullChargeCapacityMwh: null,
+            WearPercent: null,
+            CycleCount: null,
+            ChargeRateMw: null,
+            DischargeRateMw: null));
+    }
+
     public HardwareResult<IReadOnlyList<NvmeSmartSummary>> ReadNvmeHealth()
     {
         try

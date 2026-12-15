@@ -17,6 +17,7 @@ public sealed class WindowCoordinator : IDisposable
 
     private MainPopupViewModel? _popupViewModel;
     private PopupWindow? _popupWindow;
+    private IDisposable? _popupTelemetryLease;
     private OsdToastWindow? _osdToastWindow;
 
     private FansGpuWindow? _fansGpuWindow;
@@ -169,13 +170,31 @@ public sealed class WindowCoordinator : IDisposable
 
         if (_popupWindow is not null)
         {
+            _popupWindow.IsVisibleChanged -= OnPopupVisibleChanged;
             _popupWindow.AllowClose = true;
             SafeClose(_popupWindow);
             _popupWindow = null;
         }
 
+        _popupTelemetryLease?.Dispose();
+        _popupTelemetryLease = null;
+
         try { _popupViewModel?.Dispose(); } catch { }
         _popupViewModel = null;
+    }
+
+    /// <summary>The quick panel is hidden rather than closed, so its live readings follow its visibility.</summary>
+    private void OnPopupVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (e.NewValue is true && !_disposed)
+        {
+            _popupTelemetryLease ??= _host.RequestTelemetryDetail(TelemetryDetail.LiveSensors);
+        }
+        else
+        {
+            _popupTelemetryLease?.Dispose();
+            _popupTelemetryLease = null;
+        }
     }
 
     private static void SafeClose(Window? window)
@@ -435,6 +454,7 @@ public sealed class WindowCoordinator : IDisposable
             inpoutBackupPath: _host.InpoutBackupPath);
 
         _popupWindow = new PopupWindow(_popupViewModel);
+        _popupWindow.IsVisibleChanged += OnPopupVisibleChanged;
         return _popupWindow;
     }
 
