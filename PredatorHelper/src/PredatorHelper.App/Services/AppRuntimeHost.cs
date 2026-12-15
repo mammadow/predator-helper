@@ -60,6 +60,8 @@ public sealed class AppRuntimeHost : IDisposable
     private readonly Func<IReadOnlyList<NvmeSmartSummary>> _readNvmeSmart;
     private readonly Func<HardwareResult<BatteryTelemetry>>? _readBatteryBasic;
     private readonly IGpuPowerStateReader _gpuPowerState;
+    private readonly IAcerFirmwareSettings _firmwareSettings;
+    private readonly ISystemRestarter _restarter;
     private readonly bool _ownsTelemetryResources;
     private readonly CpuTelemetryReader? _ownedCpuReader;
     private readonly BatterySmartMonitor? _ownedBatteryMonitor;
@@ -68,7 +70,9 @@ public sealed class AppRuntimeHost : IDisposable
 
     private AppConfig _currentConfig;
     private LiveHardwareSnapshot _currentTelemetry;
-    private HardwareResult<byte> _currentGpuModeRaw = HardwareResult<byte>.Fail(HardwareStatus.Unavailable);
+    private FirmwareSettingsSnapshot _firmwareSnapshot = FirmwareSettingsSnapshot.Unavailable();
+    private HardwareResult<GpuOperatingMode> _activeGpuMode = HardwareResult<GpuOperatingMode>.Fail(HardwareStatus.Unavailable);
+    private GpuOperatingMode? _requestedGpuMode;
     private ITimer? _pollTimer;
     private bool _calibrationStartedByApp;
     private int _pollInProgress;
@@ -96,6 +100,7 @@ public sealed class AppRuntimeHost : IDisposable
     private AppRuntimeHost((
         AppConfigStore ConfigStore,
         IAcerGamingWmi GamingWmi,
+        IAcerFirmwareSettings FirmwareSettings,
         IAcerBatteryWmi BatteryWmi,
         IIt5570EcClient EcClient,
         INvApiController NvApi,
@@ -134,7 +139,9 @@ public sealed class AppRuntimeHost : IDisposable
             ownedCpuReader: live.CpuReader,
             ownedBatteryMonitor: live.BatteryMonitor,
             readBatteryBasic: live.BatteryMonitor.ReadBatteryBasic,
-            gpuPowerState: new PnpGpuPowerStateReader())
+            gpuPowerState: new PnpGpuPowerStateReader(),
+            firmwareSettings: live.FirmwareSettings,
+            restarter: new WindowsSystemRestarter())
     {
     }
 
@@ -162,7 +169,9 @@ public sealed class AppRuntimeHost : IDisposable
         ITypingActivitySource? typingSource = null,
         IScreenAmbientSampler? screenSampler = null,
         Func<HardwareResult<BatteryTelemetry>>? readBatteryBasic = null,
-        IGpuPowerStateReader? gpuPowerState = null)
+        IGpuPowerStateReader? gpuPowerState = null,
+        IAcerFirmwareSettings? firmwareSettings = null,
+        ISystemRestarter? restarter = null)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _gamingWmi = gamingWmi ?? throw new ArgumentNullException(nameof(gamingWmi));
@@ -184,6 +193,10 @@ public sealed class AppRuntimeHost : IDisposable
         _readNvmeSmart = readNvmeSmart ?? (() => []);
         _readBatteryBasic = readBatteryBasic;
         _gpuPowerState = gpuPowerState ?? UnknownGpuPowerStateReader.Instance;
+        _firmwareSettings = firmwareSettings ?? UnavailableFirmwareSettings.Instance;
+
+        // Never restart the machine unless the live runtime asked for the real restarter.
+        _restarter = restarter ?? new NoOpSystemRestarter();
 
         _currentConfig = AppConfig.CreateDefault();
         _currentTelemetry = new LiveHardwareSnapshot(null, null, null, null, [], 0, false, DateTimeOffset.UtcNow);
@@ -227,9 +240,29 @@ public sealed class AppRuntimeHost : IDisposable
     public AppConfigStore ConfigStore => _configStore;
     public AppConfig CurrentConfig { get { lock (_sync) return _currentConfig; } }
     public LiveHardwareSnapshot CurrentTelemetry { get { lock (_sync) return _currentTelemetry; } }
-    public HardwareResult<byte> CurrentGpuModeRaw { get { lock (_sync) return _currentGpuModeRaw; } }
+
+    /// <summary>The PredatorSense-style switches as the firmware last reported them.</summary>
+    public FirmwareSettingsSnapshot CurrentFirmwareSettings { get { lock (_sync) return _firmwareSnapshot; } }
+
+    /// <summary>The GPU mode Windows is running with (read at startup; changes only across a restart).</summary>
+    public HardwareResult<GpuOperatingMode> ActiveGpuMode { get { lock (_sync) return _activeGpuMode; } }
+
+    /// <summary>The GPU mode the BIOS will switch to at the next restart, or null when nothing is pending.</summary>
+    public GpuOperatingMode? PendingGpuMode
+    {
+        get
+        {
+            lock (_sync)
+            {
+                GpuOperatingMode? next = _requestedGpuMode ??
+                    (_firmwareSnapshot.GpuMode.IsOk ? _firmwareSnapshot.GpuMode.Value : null);
+                return next is { } mode && _activeGpuMode.IsOk && mode != _activeGpuMode.Value ? mode : null;
+            }
+        }
+    }
 
     public IAcerGamingWmi GamingWmi => _gamingWmi;
+    public IAcerFirmwareSettings FirmwareSettings => _firmwareSettings;
     public IAcerBatteryWmi BatteryWmi => _batteryWmi;
     public IIt5570EcClient EcClient => _ecClient;
     public INvApiController NvApiController => _nvApi;
@@ -278,7 +311,9 @@ public sealed class AppRuntimeHost : IDisposable
             sim.TaskSchedulerBackend,
             sim.ReadBatteryTelemetry,
             sim.ReadCpuTelemetry,
-            sim.ReadNvmeSmart)
+            sim.ReadNvmeSmart,
+            firmwareSettings: sim.FirmwareSettings,
+            restarter: sim.Restarter)
         {
             IsSimulated = true,
             ServiceBackupJsonPath = sim.ServiceBackupJsonPath,
@@ -288,6 +323,7 @@ public sealed class AppRuntimeHost : IDisposable
 
     public event Action<LiveHardwareSnapshot>? TelemetryUpdated;
     public event Action<AppConfig>? ConfigChanged;
+    public event Action<FirmwareSettingsSnapshot>? FirmwareSettingsChanged;
     public event Action? PopupToggleRequested;
 
     public async Task<HardwareResult> InitializeAsync(CancellationToken ct = default)
@@ -321,6 +357,8 @@ public sealed class AppRuntimeHost : IDisposable
         FanCurveEngine.StartBackgroundLoop();
         ModeLedDaemon.StartBackgroundLoop();
 
+        // Read the firmware switches, never write them: the config defaults would overwrite the user's choices.
+        _ = RefreshFirmwareSettings();
         RefreshTelemetryOnce();
         StartBackgroundPollTimer();
 
@@ -421,6 +459,130 @@ public sealed class AppRuntimeHost : IDisposable
 
         ConfigChanged?.Invoke(updated);
         return await ScenarioEngine.ApplyConfigAsync(updated, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Re-reads every firmware switch and raises <see cref="FirmwareSettingsChanged"/>.</summary>
+    public FirmwareSettingsSnapshot RefreshFirmwareSettings()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        FirmwareSettingsSnapshot snapshot;
+        try
+        {
+            snapshot = _firmwareSettings.ReadAll();
+        }
+        catch (Exception ex)
+        {
+            snapshot = FirmwareSettingsSnapshot.Unavailable(ex.Message);
+        }
+
+        lock (_sync)
+        {
+            _firmwareSnapshot = snapshot;
+            if (!_activeGpuMode.IsOk && _requestedGpuMode is null && snapshot.GpuMode.IsOk)
+            {
+                _activeGpuMode = snapshot.GpuMode;
+            }
+        }
+
+        if (Volatile.Read(ref _disposed) == 0)
+        {
+            FirmwareSettingsChanged?.Invoke(snapshot);
+        }
+
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Writes the switches that are set in <paramref name="change"/> (null fields are left alone), then re-reads
+    /// all of them. Every requested write is attempted; the first failure is returned.
+    /// </summary>
+    public Task<HardwareResult> ApplyFirmwareSettingsAsync(FirmwareSettingsChange change, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        return Task.Run(() =>
+        {
+            HardwareResult first = HardwareResult.Ok();
+            void Track(string name, Func<HardwareResult> write)
+            {
+                HardwareResult res;
+                try
+                {
+                    res = write();
+                }
+                catch (Exception ex)
+                {
+                    res = HardwareResult.Fail(HardwareStatus.TransportError, ex.Message);
+                }
+
+                if (!res.IsOk)
+                {
+                    Trace.WriteLine($"[AppRuntimeHost] {name} write failed: {res.Status} {res.Message}");
+                    if (first.IsOk)
+                    {
+                        first = HardwareResult.Fail(res.Status, $"{name}: {res.Message}", res.FirmwareCode);
+                    }
+                }
+            }
+
+            if (change.UsbPowerOffCharging is { } usb)
+            {
+                Track("Power-off USB charging", () => _firmwareSettings.SetUsbPowerOffCharging(usb));
+            }
+
+            if (change.LcdOverdrive is { } overdrive)
+            {
+                Track("LCD overdrive", () => _firmwareSettings.SetLcdOverdrive(overdrive));
+            }
+
+            if (change.KeyboardBacklightTimeoutSeconds is { } seconds)
+            {
+                Track("Keyboard backlight timeout", () => _firmwareSettings.SetKeyboardBacklightTimeout(seconds));
+            }
+
+            if (change.BootAnimationSound is { } bootSound)
+            {
+                Track("Boot animation and sound", () => _firmwareSettings.SetBootAnimationSound(bootSound));
+            }
+
+            if (change.GpuMode is { } gpuMode)
+            {
+                Track("GPU mode", () =>
+                {
+                    HardwareResult res = _firmwareSettings.SetGpuMode(gpuMode);
+                    if (res.IsOk)
+                    {
+                        lock (_sync)
+                        {
+                            _requestedGpuMode = gpuMode;
+                        }
+                    }
+
+                    return res;
+                });
+            }
+
+            // Re-read even if some writes failed, so the UI shows what the firmware really kept.
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                _ = RefreshFirmwareSettings();
+            }
+
+            return first;
+        }, ct);
+    }
+
+    /// <summary>Restarts Windows (used after a GPU mode change). A no-op in tests and <c>--simulate</c>.</summary>
+    public HardwareResult RestartWindows() => _restarter.RestartNow();
+
+    private bool NeedsGpuModeRetry()
+    {
+        lock (_sync)
+        {
+            return !_activeGpuMode.IsOk && _requestedGpuMode is null;
+        }
     }
 
     /// <summary>
@@ -669,15 +831,20 @@ public sealed class AppRuntimeHost : IDisposable
             _currentTelemetry = snapshot;
         }
 
-        // The GPU mode only changes across a reboot: read it at startup and when the quick panel opens.
-        if (Interlocked.Exchange(ref _gpuModeRefreshDue, 0) == 1 || readEverything)
+        // The GPU mode only changes across a restart. It is read with the other firmware switches at startup;
+        // retry when the quick panel opens if that failed. After a mode change the firmware may already report
+        // the next boot's mode, so stop retrying then.
+        if ((Interlocked.Exchange(ref _gpuModeRefreshDue, 0) == 1 || readEverything) && NeedsGpuModeRetry())
         {
             try
             {
-                HardwareResult<byte> gpuMode = _gamingWmi.GetMiscSettingRaw(AcerGamingMiscIds.GpuModeCurrent);
+                HardwareResult<GpuOperatingMode> gpuMode = _firmwareSettings.GetGpuMode();
                 lock (_sync)
                 {
-                    _currentGpuModeRaw = gpuMode;
+                    if (!_activeGpuMode.IsOk && _requestedGpuMode is null)
+                    {
+                        _activeGpuMode = gpuMode;
+                    }
                 }
             }
             catch
@@ -869,6 +1036,7 @@ public sealed class AppRuntimeHost : IDisposable
     private static (
         AppConfigStore ConfigStore,
         IAcerGamingWmi GamingWmi,
+        IAcerFirmwareSettings FirmwareSettings,
         IAcerBatteryWmi BatteryWmi,
         IIt5570EcClient EcClient,
         INvApiController NvApi,
@@ -884,9 +1052,11 @@ public sealed class AppRuntimeHost : IDisposable
         BatterySmartMonitor BatteryMonitor) CreateLiveRuntimeParts()
     {
         var wmiTransport = new SystemManagementWmiTransport();
+        var gamingWmi = new AcerGamingWmi(wmiTransport);
         return (
             new AppConfigStore(),
-            new AcerGamingWmi(wmiTransport),
+            gamingWmi,
+            new AcerFirmwareSettings(wmiTransport, gamingWmi),
             new AcerBatteryWmi(wmiTransport),
             new It5570EcClient(new InpoutPortIo()),
             new NvApiController(),

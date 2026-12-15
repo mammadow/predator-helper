@@ -4,9 +4,15 @@ using PredatorHelper.App.Infrastructure;
 using PredatorHelper.App.Services;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Wmi;
 using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.App.ViewModels;
+
+public sealed record GpuModeOption(GpuOperatingMode Mode, string Label)
+{
+    public override string ToString() => Label;
+}
 
 public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConfirmingViewModel
 {
@@ -23,6 +29,8 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         nameof(BootAnimationSound),
         nameof(KeyboardTimeout30s),
         nameof(LcdOverdrive),
+        nameof(UsbChargingCutoffPercent),
+        nameof(SelectedGpuModeOption),
     ];
 
     // Background/system processes that are never useful as scenario triggers.
@@ -36,6 +44,9 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         "smartscreen.exe", "lsaiso.exe", "msmpeng.exe", "nissrv.exe", "searchindexer.exe", "wmiprvse.exe",
         "applicationframehost.exe", "systemsettings.exe", "predatorhelper.exe",
     };
+
+    private const int DefaultUsbCutoffPercent = 30;
+    private const byte KeyboardTimeoutSeconds = 30;
 
     private readonly AppRuntimeHost _host;
     private readonly Action<Action> _marshalToUi;
@@ -59,6 +70,15 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     private bool _bootAnimationSound = true;
     private bool _keyboardTimeout30s = true;
     private bool _lcdOverdrive = true;
+    private int _usbChargingCutoffPercent = DefaultUsbCutoffPercent;
+    private GpuOperatingMode? _gpuMode;
+    private bool _isUsbChargingAvailable;
+    private bool _isLcdOverdriveAvailable;
+    private bool _isKeyboardTimeoutAvailable;
+    private bool _isBootSoundAvailable;
+    private bool _isGpuModeAvailable;
+    private string _gpuModeNote = string.Empty;
+    private string _firmwareNote = string.Empty;
     private string _predatorKeyReadout = "MakeCode 0x0075 · E0 Flag (0x0002)";
 
     public ScenariosViewModel(AppRuntimeHost host, Action<Action>? marshalToUi = null, Action? checkForUpdates = null)
@@ -86,6 +106,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         Scenarios.CollectionChanged += (_, _) => RaiseListCommands();
 
         _host.ConfigChanged += OnConfigChanged;
+        _host.FirmwareSettingsChanged += OnFirmwareSettingsChanged;
         _host.ScenarioEngine.StateChanged += OnScenarioStateChanged;
         ReloadFromRuntime();
         UpdateActiveScenario();
@@ -99,6 +120,8 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     public ObservableCollection<string> LinkedExecutables { get; } = [];
     public ObservableCollection<RefreshRateOption> RefreshRateOptions { get; } = [];
     public ObservableCollection<string> RunningApps { get; } = [];
+    public ObservableCollection<GpuModeOption> GpuModeOptions { get; } = [];
+    public IReadOnlyList<int> UsbCutoffOptions { get; } = [.. AcerFirmwareSettings.UsbCutoffPercents.Select(p => (int)p)];
 
     public RelayCommand AddScenarioCommand { get; }
     public RelayCommand DuplicateScenarioCommand { get; }
@@ -248,7 +271,48 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
 
     public bool ShowModeOsd { get => _showModeOsd; set => SetProperty(ref _showModeOsd, value); }
     public bool Auto60HzOnBattery { get => _auto60HzOnBattery; set => SetProperty(ref _auto60HzOnBattery, value); }
-    public bool UsbPowerOffCharging { get => _usbPowerOffCharging; set => SetProperty(ref _usbPowerOffCharging, value); }
+    public bool UsbPowerOffCharging
+    {
+        get => _usbPowerOffCharging;
+        set
+        {
+            if (SetProperty(ref _usbPowerOffCharging, value))
+            {
+                OnPropertyChanged(nameof(IsUsbCutoffEnabled));
+            }
+        }
+    }
+
+    /// <summary>Battery level (10/20/30 %) at which the firmware stops charging USB devices while off.</summary>
+    public int UsbChargingCutoffPercent { get => _usbChargingCutoffPercent; set => SetProperty(ref _usbChargingCutoffPercent, value); }
+
+    public GpuModeOption? SelectedGpuModeOption
+    {
+        get => GpuModeOptions.FirstOrDefault(o => o.Mode == _gpuMode);
+        set
+        {
+            if (value is not null && value.Mode != _gpuMode)
+            {
+                _gpuMode = value.Mode;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    // Each firmware switch is greyed out when the laptop doesn't answer for it (not an Acer gaming laptop,
+    // no admin rights, or a BIOS that lacks the feature).
+    public bool IsUsbChargingAvailable { get => _isUsbChargingAvailable; private set { if (SetProperty(ref _isUsbChargingAvailable, value)) OnPropertyChanged(nameof(IsUsbCutoffEnabled)); } }
+    public bool IsUsbCutoffEnabled => _isUsbChargingAvailable && _usbPowerOffCharging;
+    public bool IsLcdOverdriveAvailable { get => _isLcdOverdriveAvailable; private set => SetProperty(ref _isLcdOverdriveAvailable, value); }
+    public bool IsKeyboardTimeoutAvailable { get => _isKeyboardTimeoutAvailable; private set => SetProperty(ref _isKeyboardTimeoutAvailable, value); }
+    public bool IsBootSoundAvailable { get => _isBootSoundAvailable; private set => SetProperty(ref _isBootSoundAvailable, value); }
+    public bool IsGpuModeAvailable { get => _isGpuModeAvailable; private set => SetProperty(ref _isGpuModeAvailable, value); }
+
+    /// <summary>Explains that GPU mode changes need a restart, and shows a change that is waiting for one.</summary>
+    public string GpuModeNote { get => _gpuModeNote; private set => SetProperty(ref _gpuModeNote, value); }
+
+    /// <summary>Non-empty when some firmware switches could not be read.</summary>
+    public string FirmwareNote { get => _firmwareNote; private set => SetProperty(ref _firmwareNote, value); }
     public bool BootAnimationSound { get => _bootAnimationSound; set => SetProperty(ref _bootAnimationSound, value); }
     public bool KeyboardTimeout30s { get => _keyboardTimeout30s; set => SetProperty(ref _keyboardTimeout30s, value); }
     public bool LcdOverdrive { get => _lcdOverdrive; set => SetProperty(ref _lcdOverdrive, value); }
@@ -305,8 +369,22 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         List<ScenarioProfile> scenarios = [.. Scenarios];
         bool showOsd = ShowModeOsd, auto60 = Auto60HzOnBattery, usbOff = UsbPowerOffCharging;
         bool bootSound = BootAnimationSound, kbTimeout = KeyboardTimeout30s, overdrive = LcdOverdrive;
+        FirmwareSettingsChange firmwareChange = BuildFirmwareChange(_host.CurrentFirmwareSettings);
 
         MarkClean();
+
+        // The firmware keeps these switches itself; write only the ones that differ from what it reported.
+        HardwareResult firmwareRes = firmwareChange.IsEmpty
+            ? HardwareResult.Ok()
+            : await _host.ApplyFirmwareSettingsAsync(firmwareChange, ct);
+        bool gpuModeChanged = firmwareChange.GpuMode is { } requested && _host.PendingGpuMode == requested;
+
+        // Mirror what the firmware now reports into config (it is only a record; the firmware is authoritative).
+        FirmwareSettingsSnapshot fw = _host.CurrentFirmwareSettings;
+        usbOff = fw.UsbPowerOffCharging.IsOk ? fw.UsbPowerOffCharging.Value.Enabled : usbOff;
+        overdrive = fw.LcdOverdrive.IsOk ? fw.LcdOverdrive.Value : overdrive;
+        kbTimeout = fw.KeyboardBacklightTimeoutSeconds.IsOk ? fw.KeyboardBacklightTimeoutSeconds.Value > 0 : kbTimeout;
+        bootSound = fw.BootAnimationSound.IsOk ? fw.BootAnimationSound.Value : bootSound;
 
         HardwareResult res = await _host.UpdateAndApplyConfigAsync(current =>
         {
@@ -355,11 +433,74 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
             if (!res.IsOk)
             {
                 MarkDirty();
+                SetStatus(res, string.Empty, "Failed saving scenarios.");
+                return;
             }
 
-            SetStatus(res, "Scenarios and settings saved and applied.", "Failed saving scenarios.");
+            if (!firmwareRes.IsOk)
+            {
+                SetStatus($"Saved, but the laptop didn't accept a switch. {firmwareRes.Message}", StatusKind.Warning);
+                return;
+            }
+
+            SetStatus(gpuModeChanged
+                ? "Saved. The new GPU mode starts after the next restart."
+                : "Scenarios and settings saved and applied.", StatusKind.Success);
+
+            if (gpuModeChanged && firmwareChange.GpuMode is { } mode)
+            {
+                OfferRestartForGpuMode(mode);
+            }
         });
-        return res;
+        return res.IsOk ? firmwareRes : res;
+    }
+
+    private FirmwareSettingsChange BuildFirmwareChange(FirmwareSettingsSnapshot fw)
+    {
+        UsbPowerOffChargingState? usb = null;
+        if (fw.UsbPowerOffCharging.IsOk)
+        {
+            UsbPowerOffChargingState current = fw.UsbPowerOffCharging.Value;
+            var wanted = new UsbPowerOffChargingState(UsbPowerOffCharging, (byte)UsbChargingCutoffPercent);
+            if (current.Enabled != wanted.Enabled || (wanted.Enabled && current.BatteryCutoffPercent != wanted.BatteryCutoffPercent))
+            {
+                usb = wanted;
+            }
+        }
+
+        return new FirmwareSettingsChange(
+            UsbPowerOffCharging: usb,
+            LcdOverdrive: fw.LcdOverdrive.IsOk && fw.LcdOverdrive.Value != LcdOverdrive ? LcdOverdrive : null,
+            KeyboardBacklightTimeoutSeconds: fw.KeyboardBacklightTimeoutSeconds.IsOk && (fw.KeyboardBacklightTimeoutSeconds.Value > 0) != KeyboardTimeout30s
+                ? (KeyboardTimeout30s ? KeyboardTimeoutSeconds : (byte)0)
+                : null,
+            BootAnimationSound: fw.BootAnimationSound.IsOk && fw.BootAnimationSound.Value != BootAnimationSound ? BootAnimationSound : null,
+            GpuMode: fw.GpuMode.IsOk && _gpuMode is { } mode && mode != fw.GpuMode.Value ? mode : null);
+    }
+
+    private void OfferRestartForGpuMode(GpuOperatingMode mode)
+    {
+        string typeCWarning = mode == GpuOperatingMode.AutomaticSelection
+            ? string.Empty
+            : "\n\nA display connected to the Type-C port may not work in this mode.";
+
+        // Only restart when a real dialog asked and the user agreed; headless callers never restart.
+        bool restart = Confirm is not null && Confirm(new ConfirmationRequest(
+            "Restart to switch GPU mode?",
+            $"The laptop switches to {mode.ToDisplayName()} at the next restart.{typeCWarning}\n\nSave your work and close other programs before restarting now.",
+            "Restart now",
+            IsDestructive: true,
+            CancelLabel: "Later"));
+        if (!restart)
+        {
+            return;
+        }
+
+        HardwareResult res = _host.RestartWindows();
+        if (!res.IsOk)
+        {
+            SetStatus($"Couldn't restart Windows: {res.Message}", StatusKind.Error);
+        }
     }
 
     public void Dispose()
@@ -371,6 +512,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
 
         _disposed = true;
         _host.ConfigChanged -= OnConfigChanged;
+        _host.FirmwareSettingsChanged -= OnFirmwareSettingsChanged;
         _host.ScenarioEngine.StateChanged -= OnScenarioStateChanged;
     }
 
@@ -633,6 +775,70 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
 
     private void OnScenarioStateChanged(ActiveRuntimeState _) => _marshalToUi(UpdateActiveScenario);
 
+    private void OnFirmwareSettingsChanged(FirmwareSettingsSnapshot _) => _marshalToUi(() =>
+    {
+        // Keep the user's unsaved switch edits; otherwise show what the firmware now reports.
+        if (_disposed || HasUnsavedChanges)
+        {
+            return;
+        }
+
+        using (BeginLoad())
+        {
+            LoadFirmwareFields(_host.CurrentConfig);
+        }
+    });
+
+    /// <summary>
+    /// Shows the firmware's own state for each switch. A switch the firmware didn't answer for keeps the
+    /// value last saved in config and is greyed out.
+    /// </summary>
+    private void LoadFirmwareFields(AppConfig cfg)
+    {
+        FirmwareSettingsSnapshot fw = _host.CurrentFirmwareSettings;
+
+        IsUsbChargingAvailable = fw.UsbPowerOffCharging.IsOk;
+        UsbPowerOffCharging = fw.UsbPowerOffCharging.IsOk ? fw.UsbPowerOffCharging.Value.Enabled : cfg.Global.UsbPowerOffCharging;
+        UsbChargingCutoffPercent = fw.UsbPowerOffCharging.IsOk && UsbCutoffOptions.Contains(fw.UsbPowerOffCharging.Value.BatteryCutoffPercent)
+            ? fw.UsbPowerOffCharging.Value.BatteryCutoffPercent
+            : DefaultUsbCutoffPercent;
+
+        IsLcdOverdriveAvailable = fw.LcdOverdrive.IsOk;
+        LcdOverdrive = fw.LcdOverdrive.IsOk ? fw.LcdOverdrive.Value : cfg.Global.LcdOverdrive;
+
+        IsKeyboardTimeoutAvailable = fw.KeyboardBacklightTimeoutSeconds.IsOk;
+        KeyboardTimeout30s = fw.KeyboardBacklightTimeoutSeconds.IsOk
+            ? fw.KeyboardBacklightTimeoutSeconds.Value > 0
+            : cfg.Global.KeyboardTimeout30s;
+
+        IsBootSoundAvailable = fw.BootAnimationSound.IsOk;
+        BootAnimationSound = fw.BootAnimationSound.IsOk ? fw.BootAnimationSound.Value : cfg.Global.BootAnimationSound;
+
+        IReadOnlyList<GpuOperatingMode> modes = fw.SupportedGpuModes.IsOk && fw.SupportedGpuModes.Value!.Count > 0
+            ? fw.SupportedGpuModes.Value
+            : Enum.GetValues<GpuOperatingMode>();
+        GpuModeOptions.Clear();
+        foreach (GpuOperatingMode mode in modes)
+        {
+            GpuModeOptions.Add(new GpuModeOption(mode, mode.ToDisplayName()));
+        }
+
+        IsGpuModeAvailable = fw.GpuMode.IsOk;
+        _gpuMode = fw.GpuMode.IsOk ? fw.GpuMode.Value : null;
+        OnPropertyChanged(nameof(SelectedGpuModeOption));
+
+        HardwareResult<GpuOperatingMode> active = _host.ActiveGpuMode;
+        GpuModeNote = _host.PendingGpuMode is { } pending && active.IsOk
+            ? $"Running in {active.Value.ToDisplayName()} now; {pending.ToDisplayName()} starts after a restart."
+            : "Changes take effect after a restart.";
+
+        bool allAvailable = fw.UsbPowerOffCharging.IsOk && fw.LcdOverdrive.IsOk && fw.KeyboardBacklightTimeoutSeconds.IsOk &&
+            fw.BootAnimationSound.IsOk && fw.GpuMode.IsOk;
+        FirmwareNote = allAvailable
+            ? string.Empty
+            : "Greyed-out switches couldn't be read from the laptop's firmware.";
+    }
+
     private void UpdateActiveScenario()
     {
         if (_disposed)
@@ -685,10 +891,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
 
             ShowModeOsd = cfg.Global.ShowModeOsd;
             Auto60HzOnBattery = cfg.Global.Auto60HzOnBattery;
-            UsbPowerOffCharging = cfg.Global.UsbPowerOffCharging;
-            BootAnimationSound = cfg.Global.BootAnimationSound;
-            KeyboardTimeout30s = cfg.Global.KeyboardTimeout30s;
-            LcdOverdrive = cfg.Global.LcdOverdrive;
+            LoadFirmwareFields(cfg);
             PredatorKeyReadout = $"MakeCode 0x{cfg.Global.PredatorKeyMakeCode:X4} · Flags 0x{cfg.Global.PredatorKeyFlags:X4} (E0 Hardware Trigger)";
 
             int byId = selectedId is null

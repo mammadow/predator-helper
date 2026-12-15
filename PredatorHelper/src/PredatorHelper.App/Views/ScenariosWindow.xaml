@@ -225,19 +225,49 @@
                         <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding Auto60HzOnBattery}" Margin="0,3,0,3">
                             <TextBlock Text="Switch to 60 Hz on battery" />
                         </CheckBox>
-                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding KeyboardTimeout30s}" Margin="0,3,24,3">
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding KeyboardTimeout30s}" IsEnabled="{Binding IsKeyboardTimeoutAvailable}" Margin="0,3,24,3"
+                                  ToolTip="Stored in the laptop's firmware, like in PredatorSense">
                             <TextBlock Text="Turn keyboard backlight off after 30 s idle" />
                         </CheckBox>
-                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding LcdOverdrive}" Margin="0,3,0,3">
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding LcdOverdrive}" IsEnabled="{Binding IsLcdOverdriveAvailable}" Margin="0,3,0,3"
+                                  ToolTip="Stored in the laptop's firmware, like in PredatorSense">
                             <TextBlock Text="LCD overdrive (less motion blur)" />
                         </CheckBox>
-                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding UsbPowerOffCharging}" Margin="0,3,24,3">
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding UsbPowerOffCharging}" IsEnabled="{Binding IsUsbChargingAvailable}" Margin="0,3,24,3"
+                                  ToolTip="Stored in the laptop's firmware, like in PredatorSense">
                             <TextBlock Text="Charge USB devices while the laptop is off" />
                         </CheckBox>
-                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding BootAnimationSound}" Margin="0,3,0,3">
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding BootAnimationSound}" IsEnabled="{Binding IsBootSoundAvailable}" Margin="0,3,0,3"
+                                  ToolTip="Stored in the laptop's firmware, like in PredatorSense">
                             <TextBlock Text="Boot animation and sound" />
                         </CheckBox>
                     </UniformGrid>
+                    <UniformGrid Columns="2" Margin="0,8,0,0">
+                        <StackPanel Margin="0,0,24,0">
+                            <TextBlock Text="Stop charging USB devices at battery level" Style="{StaticResource LabelText}" />
+                            <ComboBox ItemsSource="{Binding UsbCutoffOptions}" SelectedItem="{Binding UsbChargingCutoffPercent}"
+                                      ItemStringFormat="{}{0} %" IsEnabled="{Binding IsUsbCutoffEnabled}" HorizontalAlignment="Left" MinWidth="120"
+                                      ToolTip="While the laptop is off, USB charging stops when the battery drops to this level" />
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="GPU mode" Style="{StaticResource LabelText}" />
+                            <ComboBox ItemsSource="{Binding GpuModeOptions}" SelectedItem="{Binding SelectedGpuModeOption}"
+                                      DisplayMemberPath="Label" IsEnabled="{Binding IsGpuModeAvailable}" HorizontalAlignment="Left" MinWidth="200"
+                                      ToolTip="Optimus: the NVIDIA GPU sleeps when idle. Discrete only: always the NVIDIA GPU. Automatic Selection: the laptop picks between them." />
+                            <TextBlock Text="{Binding GpuModeNote}" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                    </UniformGrid>
+                    <TextBlock Text="{Binding FirmwareNote}" Margin="0,6,0,0" TextWrapping="Wrap">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock" BasedOn="{StaticResource HintText}">
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding FirmwareNote}" Value="">
+                                        <Setter Property="Visibility" Value="Collapsed" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
                     <Border BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Margin="0,10,0,0" Padding="0,10,0,0">
                         <DockPanel>
                             <Button DockPanel.Dock="Right" Content="Check for updates" Command="{Binding CheckForUpdatesCommand}" Padding="14,5"

@@ -64,10 +64,10 @@ public sealed class RawInputHotkeyTests
         byte[] expected =
         [
             AcerGamingMiscIds.Setting01,
-            AcerGamingMiscIds.Setting02,
-            AcerGamingMiscIds.Setting06,
+            AcerGamingMiscIds.GpuMode,
+            AcerGamingMiscIds.BootAnimationSound,
             AcerGamingMiscIds.Setting07,
-            AcerGamingMiscIds.GpuModeCurrent,
+            AcerGamingMiscIds.Setting08,
             AcerGamingMiscIds.GpuModeSupported,
             AcerGamingMiscIds.SupportedProfiles,
             AcerGamingMiscIds.PlatformProfile,

@@ -706,7 +706,8 @@ internal static class Program
 
     private static string GetMiscSettingLabel(byte id) => id switch
     {
-        AcerGamingMiscIds.GpuModeCurrent => nameof(AcerGamingMiscIds.GpuModeCurrent),
+        AcerGamingMiscIds.GpuMode => nameof(AcerGamingMiscIds.GpuMode),
+        AcerGamingMiscIds.BootAnimationSound => nameof(AcerGamingMiscIds.BootAnimationSound),
         AcerGamingMiscIds.GpuModeSupported => nameof(AcerGamingMiscIds.GpuModeSupported),
         AcerGamingMiscIds.SupportedProfiles => nameof(AcerGamingMiscIds.SupportedProfiles),
         AcerGamingMiscIds.PlatformProfile => nameof(AcerGamingMiscIds.PlatformProfile),

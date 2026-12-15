@@ -510,16 +510,18 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         return true;
     }
 
-    public static string FormatGpuMode(HardwareResult<byte> raw) =>
-        raw.IsOk
-            ? raw.Value switch
-            {
-                0x01 => "Optimus",
-                0x02 => "Discrete (NVIDIA Only)",
-                0x03 => "Auto Select",
-                _ => $"Mode 0x{raw.Value:X2}",
-            }
-            : "Unavailable";
+    /// <summary>"Optimus", or "Optimus (Automatic Selection after restart)" while a change waits for a restart.</summary>
+    public static string FormatGpuMode(HardwareResult<GpuOperatingMode> active, GpuOperatingMode? pending = null)
+    {
+        if (!active.IsOk)
+        {
+            return pending is { } next ? $"{next.ToDisplayName()} after restart" : "Unavailable";
+        }
+
+        return pending is { } after && after != active.Value
+            ? $"{active.Value.ToDisplayName()} ({after.ToDisplayName()} after restart)"
+            : active.Value.ToDisplayName();
+    }
 
     public void CommitLightingBrightness()
     {
@@ -893,7 +895,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
                 ? $"{state.AppliedGpuOc.CoreMhz:+#;-#;0} / {state.AppliedGpuOc.MemoryMhz:+#;-#;0} MHz"
                 : "Stock Clocks";
 
-            GpuModeText = FormatGpuMode(_host.CurrentGpuModeRaw);
+            GpuModeText = FormatGpuMode(_host.ActiveGpuMode, _host.PendingGpuMode);
 
             if (cfg.Global.ModeLedRules.TryGetValue(state.ActiveMode, out ModeLedRule? ledRule))
             {
