@@ -16,6 +16,8 @@ internal sealed class AppTestRig : IDisposable
     public string FakeExePath { get; }
     public AppConfigStore ConfigStore { get; }
     public StubGamingWmi GamingWmi { get; } = new();
+    public StubFirmwareSettings FirmwareSettings { get; } = new();
+    public NoOpSystemRestarter Restarter { get; } = new();
     public StubBatteryWmi BatteryWmi { get; } = new();
     public StubEcClient EcClient { get; } = new();
     public StubNvApiController NvApi { get; } = new();
@@ -93,7 +95,9 @@ internal sealed class AppTestRig : IDisposable
                 return HardwareResult<BatteryTelemetry>.Ok(new BatteryTelemetry(
                     BatteryTelemetryValue.Percent, BatteryTelemetryValue.OnAcPower, null, null, null, null, null, null));
             },
-            gpuPowerState: GpuPower);
+            gpuPowerState: GpuPower,
+            firmwareSettings: FirmwareSettings,
+            restarter: Restarter);
     }
 
     public Task<HardwareResult> InitializeAsync() => Host.InitializeAsync();
@@ -111,6 +115,51 @@ internal sealed class AppTestRig : IDisposable
         catch
         {
             // Ignore temp directory cleanup errors.
+        }
+    }
+
+    /// <summary>In-memory firmware switches; GPU mode writes are recorded but the active mode stays put.</summary>
+    internal sealed class StubFirmwareSettings : IAcerFirmwareSettings
+    {
+        public UsbPowerOffChargingState Usb { get; set; } = new(false, 30);
+        public bool Overdrive { get; set; } = true;
+        public byte KeyboardTimeoutSeconds { get; set; }
+        public bool BootSound { get; set; }
+        public GpuOperatingMode GpuMode { get; set; } = GpuOperatingMode.AutomaticSelection;
+        public byte SupportedGpuMask { get; set; } = 0x07;
+        public HardwareStatus ReadStatus { get; set; } = HardwareStatus.Ok;
+        public HardwareResult FailNextWrite { get; set; } = HardwareResult.Ok();
+        public List<string> Writes { get; } = [];
+
+        public HardwareResult<UsbPowerOffChargingState> GetUsbPowerOffCharging() => Read(Usb);
+        public HardwareResult<bool> GetLcdOverdrive() => Read(Overdrive);
+        public HardwareResult<byte> GetKeyboardBacklightTimeout() => Read(KeyboardTimeoutSeconds);
+        public HardwareResult<bool> GetBootAnimationSound() => Read(BootSound);
+        public HardwareResult<GpuOperatingMode> GetGpuMode() => Read(GpuMode);
+        public HardwareResult<IReadOnlyList<GpuOperatingMode>> GetSupportedGpuModes() =>
+            Read(AcerFirmwareSettings.DecodeSupportedGpuModes(SupportedGpuMask));
+
+        public HardwareResult SetUsbPowerOffCharging(UsbPowerOffChargingState state) => Write($"usb={state.Enabled}/{state.BatteryCutoffPercent}", () => Usb = state);
+        public HardwareResult SetLcdOverdrive(bool enabled) => Write($"overdrive={enabled}", () => Overdrive = enabled);
+        public HardwareResult SetKeyboardBacklightTimeout(byte seconds) => Write($"kbTimeout={seconds}", () => KeyboardTimeoutSeconds = seconds);
+        public HardwareResult SetBootAnimationSound(bool enabled) => Write($"bootSound={enabled}", () => BootSound = enabled);
+        public HardwareResult SetGpuMode(GpuOperatingMode mode) => Write($"gpu={mode}", () => GpuMode = mode);
+
+        private HardwareResult<T> Read<T>(T value) =>
+            ReadStatus == HardwareStatus.Ok ? HardwareResult<T>.Ok(value) : HardwareResult<T>.Fail(ReadStatus, "stub read failure");
+
+        private HardwareResult Write(string what, Action apply)
+        {
+            Writes.Add(what);
+            if (!FailNextWrite.IsOk)
+            {
+                HardwareResult fail = FailNextWrite;
+                FailNextWrite = HardwareResult.Ok();
+                return fail;
+            }
+
+            apply();
+            return HardwareResult.Ok();
         }
     }
 

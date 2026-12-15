@@ -379,7 +379,7 @@ public sealed class AcerGamingWmi : IAcerGamingWmi
         return HardwareResult<ulong>.Ok(value);
     }
 
-    private static bool TryConvertToUInt64(object? rawValue, out ulong value)
+    internal static bool TryConvertToUInt64(object? rawValue, out ulong value)
     {
         value = 0;
         switch (rawValue)

@@ -116,8 +116,23 @@ public sealed class WindowCoordinator : IDisposable
     public void OpenRgbStudio() =>
         _marshalToUi(() => OpenOrActivate(() => _rgbStudioWindow, v => _rgbStudioWindow = v, () => new RgbStudioWindow(new RgbStudioViewModel(_host))));
 
-    public void OpenScenarios() =>
+    public void OpenScenarios()
+    {
         _marshalToUi(() => OpenOrActivate(() => _scenariosWindow, v => _scenariosWindow = v, () => new ScenariosWindow(new ScenariosViewModel(_host, checkForUpdates: () => _ = CheckForUpdatesAsync(_scenariosWindow)))));
+
+        // The firmware switches can also be changed by PredatorSense or the BIOS setup; show their current state.
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                _ = _host.RefreshFirmwareSettings();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Shutting down.
+            }
+        });
+    }
 
     public void OpenMonitoring() =>
         _marshalToUi(() => OpenOrActivate(() => _monitoringWindow, v => _monitoringWindow = v, () => new MonitoringWindow(new MonitoringViewModel(_host))));

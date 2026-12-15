@@ -25,6 +25,7 @@ internal sealed class SimulatedHardware
         Directory.CreateDirectory(sandboxDirectory);
 
         GamingWmi = new SimGamingWmi(this);
+        FirmwareSettings = new SimFirmwareSettings();
         NvApi = new SimNvApiController(this);
         ServiceBackend = new SimServiceControlBackend(sandboxDirectory);
         ServiceBackend.AddService("AASSvc", ServiceGroup.AcerBloatware);
@@ -42,6 +43,8 @@ internal sealed class SimulatedHardware
     public string InpoutBackupPath => Path.Combine(SandboxDirectory, "drivers", "inpoutx64.sys");
 
     public SimGamingWmi GamingWmi { get; }
+    public SimFirmwareSettings FirmwareSettings { get; }
+    public NoOpSystemRestarter Restarter { get; } = new();
     public SimBatteryWmi BatteryWmi { get; } = new();
     public SimEcClient EcClient { get; } = new();
     public SimNvApiController NvApi { get; private set; } = null!;
@@ -174,10 +177,12 @@ internal sealed class SimulatedHardware
         public HardwareResult SetKeyboardPulsarEffect(PulsarEffectConfig config) => HardwareResult.Ok();
         public HardwareResult<byte[]> GetKeyboardPulsarEffectRaw() => HardwareResult<byte[]>.Ok([]);
 
-        public HardwareResult<byte> GetMiscSettingRaw(byte settingId) =>
-            settingId == AcerGamingMiscIds.GpuModeCurrent
-                ? HardwareResult<byte>.Ok(0x01)
-                : HardwareResult<byte>.Ok(0);
+        public HardwareResult<byte> GetMiscSettingRaw(byte settingId) => settingId switch
+        {
+            AcerGamingMiscIds.GpuMode => HardwareResult<byte>.Ok((byte)GpuOperatingMode.AutomaticSelection),
+            AcerGamingMiscIds.GpuModeSupported => HardwareResult<byte>.Ok(0x07),
+            _ => HardwareResult<byte>.Ok(0),
+        };
 
         public HardwareResult SetMiscSettingRaw(byte settingId, byte value) => HardwareResult.Ok();
 
@@ -187,6 +192,53 @@ internal sealed class SimulatedHardware
             FanMode.Custom => 1500 + (manualPercent * 45),
             _ => Math.Clamp(1400 + ((tempC - 45) * 110), 0, 5800),
         };
+    }
+
+    /// <summary>In-memory firmware switches. GPU mode writes are kept as "next boot" and never change the active mode.</summary>
+    internal sealed class SimFirmwareSettings : IAcerFirmwareSettings
+    {
+        private readonly object _sync = new();
+        private UsbPowerOffChargingState _usb = new(false, 30);
+        private bool _overdrive = true;
+        private byte _keyboardTimeout;
+        private bool _bootSound;
+
+        public GpuOperatingMode ActiveGpuMode { get; } = GpuOperatingMode.AutomaticSelection;
+        public GpuOperatingMode? NextBootGpuMode { get; private set; }
+
+        public HardwareResult<UsbPowerOffChargingState> GetUsbPowerOffCharging() { lock (_sync) return HardwareResult<UsbPowerOffChargingState>.Ok(_usb); }
+        public HardwareResult<bool> GetLcdOverdrive() { lock (_sync) return HardwareResult<bool>.Ok(_overdrive); }
+        public HardwareResult<byte> GetKeyboardBacklightTimeout() { lock (_sync) return HardwareResult<byte>.Ok(_keyboardTimeout); }
+        public HardwareResult<bool> GetBootAnimationSound() { lock (_sync) return HardwareResult<bool>.Ok(_bootSound); }
+
+        public HardwareResult<GpuOperatingMode> GetGpuMode()
+        {
+            lock (_sync) return HardwareResult<GpuOperatingMode>.Ok(NextBootGpuMode ?? ActiveGpuMode);
+        }
+
+        public HardwareResult<IReadOnlyList<GpuOperatingMode>> GetSupportedGpuModes() =>
+            HardwareResult<IReadOnlyList<GpuOperatingMode>>.Ok(AcerFirmwareSettings.DecodeSupportedGpuModes(0x07));
+
+        public HardwareResult SetUsbPowerOffCharging(UsbPowerOffChargingState state)
+        {
+            if (!AcerFirmwareSettings.UsbCutoffPercents.Contains(state.BatteryCutoffPercent))
+            {
+                return HardwareResult.Fail(HardwareStatus.InvalidArgument, "Unsupported battery cut-off.");
+            }
+
+            lock (_sync) _usb = state;
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult SetLcdOverdrive(bool enabled) { lock (_sync) _overdrive = enabled; return HardwareResult.Ok(); }
+        public HardwareResult SetKeyboardBacklightTimeout(byte seconds) { lock (_sync) _keyboardTimeout = seconds; return HardwareResult.Ok(); }
+        public HardwareResult SetBootAnimationSound(bool enabled) { lock (_sync) _bootSound = enabled; return HardwareResult.Ok(); }
+
+        public HardwareResult SetGpuMode(GpuOperatingMode mode)
+        {
+            lock (_sync) NextBootGpuMode = mode;
+            return HardwareResult.Ok();
+        }
     }
 
     internal sealed class SimBatteryWmi : IAcerBatteryWmi

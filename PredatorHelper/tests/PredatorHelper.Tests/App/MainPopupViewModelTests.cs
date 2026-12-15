@@ -118,12 +118,15 @@ public sealed class MainPopupViewModelTests
 
         using var vm = new MainPopupViewModel(rig.Host, executablePathProvider: () => rig.FakeExePath);
 
-        // GPU/MUX mode readout from GamingWmi misc setting 0x08 (stub returns 0 -> Mode 0x00, check known mappings too)
-        Assert.Equal("Optimus", MainPopupViewModel.FormatGpuMode(HardwareResult<byte>.Ok(0x01)));
-        Assert.Equal("Discrete (NVIDIA Only)", MainPopupViewModel.FormatGpuMode(HardwareResult<byte>.Ok(0x02)));
-        Assert.Equal("Auto Select", MainPopupViewModel.FormatGpuMode(HardwareResult<byte>.Ok(0x03)));
-        Assert.Equal("Unavailable", MainPopupViewModel.FormatGpuMode(HardwareResult<byte>.Fail(HardwareStatus.Unavailable)));
-        Assert.False(string.IsNullOrWhiteSpace(vm.GpuModeText));
+        // GPU mode readout uses PredatorSense's names (misc setting 0x02), plus a mode waiting for a restart.
+        Assert.Equal("Optimus", MainPopupViewModel.FormatGpuMode(HardwareResult<GpuOperatingMode>.Ok(GpuOperatingMode.Optimus)));
+        Assert.Equal("Discrete only", MainPopupViewModel.FormatGpuMode(HardwareResult<GpuOperatingMode>.Ok(GpuOperatingMode.DiscreteOnly)));
+        Assert.Equal("Automatic Selection", MainPopupViewModel.FormatGpuMode(HardwareResult<GpuOperatingMode>.Ok(GpuOperatingMode.AutomaticSelection)));
+        Assert.Equal(
+            "Automatic Selection (Optimus after restart)",
+            MainPopupViewModel.FormatGpuMode(HardwareResult<GpuOperatingMode>.Ok(GpuOperatingMode.AutomaticSelection), GpuOperatingMode.Optimus));
+        Assert.Equal("Unavailable", MainPopupViewModel.FormatGpuMode(HardwareResult<GpuOperatingMode>.Fail(HardwareStatus.Unavailable)));
+        Assert.Equal("Automatic Selection", vm.GpuModeText);
 
         // Eco mode + Turbo OC badge
         Assert.True((await vm.SetThermalModeAsync(ThermalMode.Eco)).IsOk);
