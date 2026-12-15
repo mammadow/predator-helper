@@ -21,13 +21,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Compile predator_i2ec (warnings as errors)
         run: make CFLAGS="-O2 -Wall -Wextra -Werror"
 
       - name: Upload predator_i2ec
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: predator_i2ec-linux-x64
           path: predator_i2ec
@@ -38,13 +38,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Compile predator_i2ec.exe (warnings as errors)
         run: mingw32-make CFLAGS="-O2 -Wall -Wextra -Werror"
 
       - name: Upload predator_i2ec.exe
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: predator_i2ec-windows-x64
           path: predator_i2ec.exe
@@ -58,10 +58,10 @@ jobs:
       DOTNET_CLI_TELEMETRY_OPTOUT: true
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up .NET 10
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
 
@@ -78,7 +78,7 @@ jobs:
 
       - name: Upload test results
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: predatorhelper-test-results
           path: TestResults
@@ -87,7 +87,7 @@ jobs:
         run: dotnet publish PredatorHelper/src/PredatorHelper.App/PredatorHelper.App.csproj -c Release -r win-x64 --no-self-contained -o publish
 
       - name: Upload PredatorHelper build
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: PredatorHelper-win-x64
           path: publish
