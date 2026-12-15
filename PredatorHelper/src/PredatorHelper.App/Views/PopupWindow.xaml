@@ -20,6 +20,7 @@
         <infra:BoolToVisibilityConverter x:Key="BoolToVis" />
         <infra:InverseBoolConverter x:Key="InvBool" />
         <infra:ModeToBrushConverter x:Key="ModeBrush" />
+        <infra:ModeToTrayIconConverter x:Key="ModeTrayIcon" />
         <infra:TemperatureToBrushConverter x:Key="TempBrush" />
         <infra:HexToBrushConverter x:Key="HexBrush" />
         <infra:EmptyToCollapsedConverter x:Key="EmptyToCollapsed" />
@@ -95,8 +96,9 @@
                         </StackPanel>
 
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse Width="10" Height="10" Margin="0,0,8,0" VerticalAlignment="Center"
-                                     Fill="{Binding SelectedMode, Converter={StaticResource ModeBrush}}" />
+                            <Image Width="16" Height="16" Margin="0,0,7,0" VerticalAlignment="Center"
+                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                   Source="{Binding SelectedMode, Converter={StaticResource ModeTrayIcon}}" />
                             <TextBlock Text="PredatorHelper" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
                             <Border Style="{StaticResource PillBorderStyle}"
                                     Margin="8,0,0,0"

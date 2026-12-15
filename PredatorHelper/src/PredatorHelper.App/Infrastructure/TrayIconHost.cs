@@ -323,63 +323,11 @@ public sealed class TrayIconHost : IDisposable
     }
 
     /// <summary>
-    /// Draws an anti-aliased mode-colored disc with a white center diamond at the exact tray size,
-    /// so the icon stays crisp at 125/150/200% scaling instead of being upscaled from 16 px.
+    /// Draws the app's fan rotor in dark on a disc in the mode's color, at the exact tray size, so the
+    /// icon stays crisp at 125/150/200% scaling instead of being upscaled from 16 px.
     /// </summary>
-    internal static uint[] RenderModeIconPixels(ThermalMode mode, int size)
-    {
-        uint modeArgb = ModeVisuals.GetArgb(mode);
-        byte mr = (byte)(modeArgb >> 16);
-        byte mg = (byte)(modeArgb >> 8);
-        byte mb = (byte)modeArgb;
-
-        var pixels = new uint[size * size];
-        double center = size / 2.0;
-        double radius = (size / 2.0) - 0.5;
-        double diamond = size * 0.22;
-        const int samples = 4;
-
-        for (int y = 0; y < size; y++)
-        {
-            for (int x = 0; x < size; x++)
-            {
-                int discHits = 0;
-                int diamondHits = 0;
-                for (int sy = 0; sy < samples; sy++)
-                {
-                    for (int sx = 0; sx < samples; sx++)
-                    {
-                        double px = x + ((sx + 0.5) / samples) - center;
-                        double py = y + ((sy + 0.5) / samples) - center;
-                        if ((px * px) + (py * py) <= radius * radius)
-                        {
-                            discHits++;
-                            if (Math.Abs(px) + Math.Abs(py) <= diamond)
-                            {
-                                diamondHits++;
-                            }
-                        }
-                    }
-                }
-
-                const int total = samples * samples;
-                if (discHits == 0)
-                {
-                    pixels[(y * size) + x] = 0;
-                    continue;
-                }
-
-                double whiteShare = diamondHits / (double)discHits;
-                byte r = (byte)Math.Round((mr * (1 - whiteShare)) + (0xF8 * whiteShare));
-                byte g = (byte)Math.Round((mg * (1 - whiteShare)) + (0xFA * whiteShare));
-                byte b = (byte)Math.Round((mb * (1 - whiteShare)) + (0xFC * whiteShare));
-                byte a = (byte)Math.Round(255.0 * discHits / total);
-                pixels[(y * size) + x] = ((uint)a << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
-            }
-        }
-
-        return pixels;
-    }
+    internal static uint[] RenderModeIconPixels(ThermalMode mode, int size) =>
+        AppIconRenderer.RenderTrayIcon(size, ModeVisuals.GetArgb(mode));
 
     private static unsafe nint CreateModeIconHandle(ThermalMode mode, int size)
     {

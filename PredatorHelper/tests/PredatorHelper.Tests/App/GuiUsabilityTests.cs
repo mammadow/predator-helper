@@ -312,8 +312,9 @@ public sealed class GuiUsabilityTests
     [Theory]
     [InlineData(16)]
     [InlineData(20)]
+    [InlineData(24)]
     [InlineData(32)]
-    public void TrayIcon_RendersCrispModeDiscAtEverySize(int size)
+    public void TrayIcon_RendersCrispModeDiscWithFanAtEverySize(int size)
     {
         foreach (ThermalMode mode in new[] { ThermalMode.Eco, ThermalMode.Quiet, ThermalMode.Balanced, ThermalMode.Performance, ThermalMode.Turbo })
         {
@@ -326,17 +327,29 @@ public sealed class GuiUsabilityTests
             Assert.Equal(0u, pixels[(size - 1) * size]);
             Assert.Equal(0u, pixels[(size * size) - 1]);
 
-            // Center is the near-white diamond, opaque.
-            uint center = pixels[((size / 2) * size) + (size / 2)];
-            Assert.Equal(0xFFu, center >> 24);
-            Assert.True(((center >> 16) & 0xFF) > 0xE0);
+            // Past the blade tips, the outer band of the disc is the mode color all the way round.
+            uint modeRgb = ModeVisuals.GetArgb(mode) & 0x00FFFFFF;
+            int bandPixels = 0;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    double fromCenter = Math.Sqrt(Math.Pow(x + 0.5 - (size / 2.0), 2) + Math.Pow(y + 0.5 - (size / 2.0), 2)) / (size / 2.0);
+                    if (fromCenter is >= 0.90 and <= 0.93)
+                    {
+                        uint pixel = pixels[(y * size) + x];
+                        Assert.NotEqual(0u, pixel >> 24);
+                        Assert.Equal(modeRgb, pixel & 0x00FFFFFF);
+                        bandPixels++;
+                    }
+                }
+            }
 
-            // Between diamond and rim the disc carries the mode color.
-            uint modeArgb = ModeVisuals.GetArgb(mode) & 0x00FFFFFF;
-            int ringX = (size / 2) + (int)(size * 0.36);
-            uint ring = pixels[((size / 2) * size) + ringX];
-            Assert.Equal(0xFFu, ring >> 24);
-            Assert.Equal(modeArgb, ring & 0x00FFFFFF);
+            Assert.True(bandPixels >= 8);
+
+            // The fan rotor inside is drawn dark, so it reads on the mode color on light and dark taskbars.
+            int darkPixels = pixels.Count(p => p >> 24 == 0xFF && ((p >> 16) & 0xFF) < 0x20 && ((p >> 8) & 0xFF) < 0x20 && (p & 0xFF) < 0x20);
+            Assert.InRange(darkPixels, size * size / 10, size * size / 2);
         }
 
         Assert.NotEqual(

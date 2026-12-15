@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using PredatorHelper.Core.Hardware;
 
 namespace PredatorHelper.App.Infrastructure;
@@ -121,6 +122,33 @@ public sealed class ModeToBrushConverter : IValueConverter
         }
 
         return ModeVisuals.GetBrush(ThermalMode.Balanced);
+    }
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        Binding.DoNothing;
+}
+
+/// <summary>Thermal mode → the tray icon as an image (the app's fan on a disc in the mode's color).</summary>
+public sealed class ModeToTrayIconConverter : IValueConverter
+{
+    // Big enough for a 16 px image at 300% scaling; WPF scales it down smoothly at lower scaling.
+    internal const int RenderSize = 48;
+
+    // Converters run on the UI thread, so the cache needs no locking.
+    private static readonly Dictionary<ThermalMode, BitmapSource> Cache = [];
+
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture)
+    {
+        ThermalMode mode = value is ThermalMode m ? m : ThermalMode.Balanced;
+        if (!Cache.TryGetValue(mode, out BitmapSource? image))
+        {
+            uint[] pixels = AppIconRenderer.RenderTrayIcon(RenderSize, ModeVisuals.GetArgb(mode));
+            image = BitmapSource.Create(RenderSize, RenderSize, 96, 96, PixelFormats.Bgra32, null, pixels, RenderSize * 4);
+            image.Freeze();
+            Cache[mode] = image;
+        }
+
+        return image;
     }
 
     public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>

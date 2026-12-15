@@ -21,6 +21,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- AppIconTests checks that the generated icon still matches the renderer that draws it. -->
+    <None Include="..\..\src\PredatorHelper.App\Assets\PredatorHelper.ico" Link="PredatorHelper.ico" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\PredatorHelper.Core\PredatorHelper.Core.csproj" />
     <ProjectReference Include="..\..\src\PredatorHelper.Probe\PredatorHelper.Probe.csproj" />
     <ProjectReference Include="..\..\src\PredatorHelper.App\PredatorHelper.App.csproj" />

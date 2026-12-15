@@ -1,3 +1,5 @@
+<img src="docs/images/app-icon.png" width="72" align="right" alt="PredatorHelper icon: a cyan fan in a ring on a dark rounded square">
+
 # Predator Helper
 
 [![CI](https://github.com/mammadow/predator-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/mammadow/predator-helper/actions/workflows/ci.yml)

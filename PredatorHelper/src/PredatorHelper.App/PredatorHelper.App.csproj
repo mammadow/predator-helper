@@ -8,6 +8,9 @@
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Generated from Infrastructure/AppIconRenderer.cs by Assets/make-icon.ps1. WPF windows without
+         an Icon of their own show this one too. -->
+    <ApplicationIcon>Assets\PredatorHelper.ico</ApplicationIcon>
     <AssemblyName>PredatorHelper</AssemblyName>
     <RootNamespace>PredatorHelper.App</RootNamespace>
   </PropertyGroup>
