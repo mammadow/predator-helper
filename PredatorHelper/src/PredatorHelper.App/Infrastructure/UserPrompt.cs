@@ -6,7 +6,8 @@ public sealed record ConfirmationRequest(
     string Message,
     string ConfirmLabel,
     bool IsDestructive = false,
-    string CancelLabel = "Cancel");
+    string CancelLabel = "Cancel",
+    bool CancelIsDefault = false);
 
 /// <summary>
 /// View models expose <c>Func&lt;ConfirmationRequest, bool&gt;? Confirm</c>; windows wire it to the themed

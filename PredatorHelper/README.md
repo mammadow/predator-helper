@@ -91,4 +91,4 @@ Published binaries land under `PredatorHelper\src\PredatorHelper.App\bin\Release
 1. In the quick panel, turn off **Start with Windows**. This removes the `\PredatorHelper\PredatorHelperAutoStart` scheduled task.
 2. If you disabled Acer's services, open **Services** and click **Restore Acer services…**.
 3. Exit from the tray menu. The fans return to firmware Auto.
-4. Delete the app folder, `%LocalAppData%\PredatorHelper` (settings and logs) and `%ProgramData%\PredatorHelper` (driver backup).
+4. Delete the app folder (`C:\Program Files\PredatorHelper` if you followed the install steps), `%LocalAppData%\PredatorHelper` (settings and logs) and `%ProgramData%\PredatorHelper` (driver backup).

@@ -60,10 +60,16 @@ app grew out of.
    - `PredatorHelper-<version>-win-x64.zip` is small but needs the
      [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0).
    - `PredatorHelper-<version>-win-x64-self-contained.zip` is one larger `.exe` that needs nothing else.
-2. Extract it to a folder that stays put, such as `C:\Tools\PredatorHelper`, and run
-   `PredatorHelper.exe`. It asks for Administrator rights because BIOS WMI and the EC need them.
+2. Extract it to `C:\Program Files\PredatorHelper` (Windows asks for admin permission to create
+   the folder) and run `PredatorHelper.exe`. It asks for Administrator rights because BIOS WMI and
+   the EC need them.
 3. Left-click the tray icon to open the quick panel. Turn on **Start with Windows** there.
    Later, **Check for Updates…** in the tray menu downloads and installs new releases for you.
+
+   Start with Windows runs PredatorHelper as administrator at sign-in without a UAC prompt. In
+   `C:\Program Files` only administrators can change its files. In a folder such as Downloads or
+   `C:\Tools`, any program running under your account could swap them and get admin rights, so the
+   app warns you before turning Start with Windows on from there.
 4. If PredatorSense is installed, follow the
    [migration steps](PredatorHelper/README.md#safe-reversible-migration-from-predatorsense) so its
    services stop overriding your mode, fans and LED.
