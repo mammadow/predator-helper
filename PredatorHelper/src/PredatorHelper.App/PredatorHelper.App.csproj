@@ -15,6 +15,26 @@
     <RootNamespace>PredatorHelper.App</RootNamespace>
   </PropertyGroup>
 
+  <!--
+    The Start with Windows task starts this app elevated, in the signed-in user's environment, and
+    any program the user runs can change that environment (HKCU\Environment) without admin rights.
+    The settings below stop DOTNET_STARTUP_HOOKS and DOTNET_ROOT / DOTNET_ROOT_X64 from loading
+    code into the elevated process.
+  -->
+  <PropertyGroup Condition="'$(Configuration)' != 'Debug'">
+    <!-- Ignore DOTNET_STARTUP_HOOKS. Debug builds keep startup hooks for Hot Reload and dotnet watch. -->
+    <StartupHookSupport>false</StartupHookSupport>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' != 'Debug' And '$(SelfContained)' != 'true'">
+    <!--
+      Framework-dependent builds: find .NET only where an admin installed it (the registered location,
+      else Program Files), never through DOTNET_ROOT or DOTNET_ROOT_X64. Self-contained builds carry
+      their own runtime, and limiting their search this way would stop a non-single-file publish from
+      finding it.
+    -->
+    <AppHostDotNetSearch>Global</AppHostDotNetSearch>
+  </PropertyGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="PredatorHelper.Tests" />
   </ItemGroup>

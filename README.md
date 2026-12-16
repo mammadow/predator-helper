@@ -61,7 +61,8 @@ app grew out of.
 1. Download the latest release from [Releases](https://github.com/mammadow/predator-helper/releases):
    - `PredatorHelper-<version>-win-x64.zip` is small but needs the
      [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0).
-   - `PredatorHelper-<version>-win-x64-self-contained.zip` is one larger `.exe` that needs nothing else.
+   - `PredatorHelper-<version>-win-x64-self-contained.zip` is larger and needs nothing else. Keep
+     `PredatorHelper.exe` and the `*_cor3.dll` files from the zip in the same folder.
 2. Extract it to `C:\Program Files\PredatorHelper` (Windows asks for admin permission to create
    the folder) and run `PredatorHelper.exe`. It asks for Administrator rights because BIOS WMI and
    the EC need them.

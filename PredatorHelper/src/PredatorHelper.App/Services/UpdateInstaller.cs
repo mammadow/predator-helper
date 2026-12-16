@@ -15,7 +15,7 @@ public enum InstallFlavor
     /// <summary><c>PredatorHelper-&lt;v&gt;-win-x64.zip</c>: needs the .NET Desktop Runtime.</summary>
     FrameworkDependent,
 
-    /// <summary><c>PredatorHelper-&lt;v&gt;-win-x64-self-contained.zip</c>: one bundled <c>.exe</c>.</summary>
+    /// <summary><c>PredatorHelper-&lt;v&gt;-win-x64-self-contained.zip</c>: a single-file <c>.exe</c> plus WPF's native DLLs.</summary>
     SelfContained,
 }
 

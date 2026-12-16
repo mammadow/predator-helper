@@ -58,8 +58,11 @@ jobs:
       - name: Publish PredatorHelper (framework-dependent)
         run: dotnet publish PredatorHelper/src/PredatorHelper.App/PredatorHelper.App.csproj -c Release -r win-x64 --no-self-contained -p:Version=${{ env.VERSION }} -o out/app
 
+      # WPF's native DLLs (*_cor3.dll) ship next to the exe rather than inside it. Bundled native DLLs
+      # get unpacked to %TEMP%\.net (or DOTNET_BUNDLE_EXTRACT_BASE_DIR), where any program the user
+      # runs can replace them before the elevated Start with Windows task loads them.
       - name: Publish PredatorHelper (self-contained single file)
-        run: dotnet publish PredatorHelper/src/PredatorHelper.App/PredatorHelper.App.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:Version=${{ env.VERSION }} -o out/app-sc
+        run: dotnet publish PredatorHelper/src/PredatorHelper.App/PredatorHelper.App.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:Version=${{ env.VERSION }} -o out/app-sc
 
       - name: Publish PredatorHelper.Probe
         run: dotnet publish PredatorHelper/src/PredatorHelper.Probe/PredatorHelper.Probe.csproj -c Release -r win-x64 --no-self-contained -p:Version=${{ env.VERSION }} -o out/probe
@@ -148,7 +151,7 @@ jobs:
           | File | What it is |
           |---|---|
           | \`PredatorHelper-${version}-win-x64.zip\` | PredatorHelper. Needs the [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0). |
-          | \`PredatorHelper-${version}-win-x64-self-contained.zip\` | PredatorHelper as one \`.exe\`, no runtime needed. |
+          | \`PredatorHelper-${version}-win-x64-self-contained.zip\` | PredatorHelper with the .NET runtime built in, no runtime needed. Keep \`PredatorHelper.exe\` and the \`*_cor3.dll\` files together. |
           | \`PredatorHelper.Probe-${version}-win-x64.zip\` | Hardware check tool (\`readonly\` by default). |
           | \`predator_i2ec-${version}-windows-x64.zip\`, \`predator_i2ec-${version}-linux-x64.tar.gz\` | The command-line tool. |
           | \`SHA256SUMS.txt\` | Checksums. Builds are also attested: \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\` |

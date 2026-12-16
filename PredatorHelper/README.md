@@ -54,8 +54,10 @@ dotnet test .\PredatorHelper\PredatorHelper.sln -c Release --no-build --blame-ha
 # Framework-dependent Release publish
 dotnet publish .\PredatorHelper\src\PredatorHelper.App\PredatorHelper.App.csproj -c Release -r win-x64 --no-self-contained
 
-# Self-contained single-file publish (no .NET runtime needed on the target PC)
-dotnet publish .\PredatorHelper\src\PredatorHelper.App\PredatorHelper.App.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true
+# Self-contained single-file publish (no .NET runtime needed on the target PC).
+# WPF's native *_cor3.dll files stay next to PredatorHelper.exe; don't add
+# -p:IncludeNativeLibrariesForSelfExtract=true, which unpacks them to a user-writable %TEMP% folder.
+dotnet publish .\PredatorHelper\src\PredatorHelper.App\PredatorHelper.App.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true
 ```
 
 The version comes from `PredatorHelper/Directory.Build.props`; local builds are tagged `-dev`. Pass `-p:Version=1.2.3` to override it. Pushing a `v*` tag runs the release workflow, which builds, tests and publishes both packages plus the `predator_i2ec` binaries to a GitHub release.
