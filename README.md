@@ -9,7 +9,7 @@
 
 An open-source replacement for PredatorSense on the **Acer Predator Helios Neo 16 (PHN16-71)**.
 One small tray app covers performance modes, fan curves, GPU overclock, 4-zone keyboard RGB,
-Mode-button LED colours and per-game profiles. It talks to the BIOS and the embedded controller
+Mode-button LED colours, per-game profiles and an in-game overlay. It talks to the BIOS and the embedded controller
 directly, so Acer's background services can be switched off.
 
 The repo also holds the reverse-engineering notes and the Linux/Windows command-line tool the
@@ -29,7 +29,7 @@ app grew out of.
 
 | Part | What it is | Runs on |
 |---|---|---|
-| [**PredatorHelper**](PredatorHelper/README.md) | Tray app: modes, fans, GPU overclock, keyboard RGB, Mode LED, scenarios, monitoring, PredatorSense migration | Windows 11 x64 |
+| [**PredatorHelper**](PredatorHelper/README.md) | Tray app: modes, fans, GPU overclock, keyboard RGB, Mode LED, scenarios, in-game overlay, monitoring, PredatorSense migration | Windows 11 x64 |
 | [**predator_i2ec**](docs/predator_i2ec.md) | Single-file C tool: read and switch modes, Mode-LED presets and effects, keyboard RGB | Linux, Windows |
 | [**EC research notes**](docs/ec-research.md) | Where the EC keeps the mode, how the Mode-button LED is driven, and what didn't work | – |
 
@@ -45,16 +45,25 @@ app grew out of.
 - **Keyboard lighting:** 4-zone static colours, the firmware effects, and software effects such as
   rainbow wave, audio visualizer, screen ambient sync, temperature colours and a battery bar.
 - **Mode-button LED:** any of its 128 palette colours per mode, plus breathing and colour cycle.
-- **Scenarios:** per-game profiles that switch on while a linked `.exe` is running.
+- **Scenarios:** per-game profiles that switch on while a linked `.exe` is running, including the
+  DTS:X Ultra sound mode (PredatorSense's TrueHarmony presets).
+- **In-game overlay:** Ctrl + Predator key shows temperatures, loads, clocks, memory, fan speeds
+  and the game's frame rate in a corner of the screen.
 - **Monitoring:** CPU, GPU and fan sensors with history, battery health and calibration, SSD
-  health, and an 80 % charge limit.
+  health, an 80 % charge limit, a quick cleanup of temporary files, browser caches and the
+  Recycle Bin, and the BIOS version with links to driver and BIOS updates.
 - **PredatorSense migration:** backs up and disables Acer's services in reversible steps.
 
 | Fans & GPU | RGB Studio |
 |---|---|
 | ![Fans & GPU window with draggable CPU and GPU fan curves](docs/images/fans-gpu.png) | ![RGB Studio with four keyboard zones and Mode LED colours](docs/images/rgb-studio.png) |
 | **Scenarios** | **Monitoring** |
-| ![Scenarios window with per-game profiles and global preferences](docs/images/scenarios.png) | ![Monitoring window with CPU and GPU sensors, battery and SSD health](docs/images/monitoring.png) |
+| ![Scenarios window with per-game profiles, the DTS:X Ultra sound mode and global preferences including the in-game overlay](docs/images/scenarios.png) | ![Monitoring window with CPU and GPU sensors, battery and SSD health, and the In-game overlay button](docs/images/monitoring.png) |
+
+<p align="center">
+  <img src="docs/images/overlay.png" width="276" alt="In-game overlay: Balanced mode at 141 FPS, CPU and GPU temperature, load and clock, memory use and fan speeds">
+  <br><sub>The in-game overlay (Ctrl + Predator key)</sub>
+</p>
 
 ### Install
 

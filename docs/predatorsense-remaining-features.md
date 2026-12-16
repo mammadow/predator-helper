@@ -1,6 +1,6 @@
-# PredatorSense features PredatorHelper doesn't have yet
+# PredatorSense features PredatorHelper didn't have
 
-This maps the five PredatorSense features PredatorHelper still lacks: TrueHarmony, the In-Game Overlay, Quick
+This maps the five PredatorSense features PredatorHelper lacked up to version 2.2.0: TrueHarmony, the In-Game Overlay, Quick
 Cleanup, Live Update and Boot Logo Customization. For each one it covers how PredatorSense 5.0.1463 does it on a
 PHN16-71 (BIOS V1.20), whether PredatorHelper can do the same safely, and roughly how much work that is.
 
@@ -8,6 +8,18 @@ The research ran on 2026-12-15 and 2026-12-16 using only reads: PredatorSense's 
 disassembly of Acer's services, Acer's own logs, read-only WMI queries and read-only DTS RPC calls. The one exception
 is the TrueHarmony test, which changed the DTS preset and then restored it, with the user's OK. Nothing was written to
 the firmware.
+
+## Status
+
+| Feature | Status |
+|---|---|
+| TrueHarmony | Done: a *Sound mode (DTS:X Ultra)* choice per scenario, applied when the scenario switches and read back afterwards. |
+| In-Game Overlay | Done, with the FPS counter: Ctrl + Predator key, the tray menu or the Monitor window. Settings: corner, opacity, FPS on/off and the hotkey. |
+| Quick Cleanup | Done: a card in the Monitor window. |
+| Live Update | The read-only subset is done: model, BIOS version and date, and links to Acer's support site and Windows Update's optional updates. Nothing is installed. |
+| Boot Logo | Skipped, for the reasons in [section 5](#5-boot-logo-customization). |
+
+The sections below are the research as it was done, before the work.
 
 ## Summary
 
