@@ -317,6 +317,7 @@ public sealed class AppBootstrapAndServiceRecoveryTests : IDisposable
     private sealed class FakeTaskSchedulerBackend : ITaskSchedulerBackend
     {
         public HardwareResult<bool> TaskExists(string taskPath) => HardwareResult<bool>.Ok(false);
+        public HardwareResult<LogonTaskAction?> GetTaskAction(string taskPath) => HardwareResult<LogonTaskAction?>.Ok(null);
         public HardwareResult RegisterLogonTask(LogonTaskDefinition definition) => HardwareResult.Ok();
         public HardwareResult DeleteTask(string taskPath) => HardwareResult.Ok();
     }

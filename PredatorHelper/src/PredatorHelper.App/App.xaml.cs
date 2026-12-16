@@ -4,6 +4,7 @@ using System.Windows.Threading;
 using PredatorHelper.App.Infrastructure;
 using PredatorHelper.App.Services;
 using PredatorHelper.App.Views;
+using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.System;
 using PredatorHelper.Core.Services;
 
@@ -91,6 +92,11 @@ public partial class App : Application
             UpdateInstaller.CleanUpAfterUpdate(installDirectory, UpdateInstaller.StagingRootFor(installDirectory));
         }
 
+        if (!simulate)
+        {
+            MoveAutoStartToLauncher(_runtimeHost.TaskScheduler);
+        }
+
         _trayIconHost = new TrayIconHost(simulate ? "PredatorHelper (Simulated)" : "PredatorHelper");
         _trayIconHost.ExitRequested += OnExitRequested;
         _windowCoordinator = new WindowCoordinator(_runtimeHost, _trayIconHost) { StartupArguments = e.Args };
@@ -123,6 +129,32 @@ public partial class App : Application
     /// Warns once on hardware other than the tested PHN16-71 + BIOS. Returns false when the user picks
     /// Exit, or when the check itself fails (fail closed: nothing has touched the firmware yet).
     /// </summary>
+    /// <summary>
+    /// Start with Windows used to run PredatorHelper.exe itself. Moves such a task to the launcher next
+    /// to it, which keeps the user's .NET environment variables out of the elevated process. Runs off
+    /// the UI thread; failures only get logged, and the task keeps working as before.
+    /// </summary>
+    private static void MoveAutoStartToLauncher(TaskSchedulerHelper scheduler)
+    {
+        if (Environment.ProcessPath is not { } exePath)
+        {
+            return;
+        }
+
+        _ = Task.Run(() =>
+        {
+            HardwareResult<bool> moved = scheduler.MoveAutoStartToLauncher(exePath);
+            if (!moved.IsOk)
+            {
+                CrashLog.Write("AutoStart", null, $"Couldn't move Start with Windows to {TaskSchedulerHelper.LauncherFileName}: {moved.Message}");
+            }
+            else if (moved.Value)
+            {
+                CrashLog.Write("AutoStart", null, $"Start with Windows now runs {TaskSchedulerHelper.LauncherFileName}");
+            }
+        });
+    }
+
     private static bool PassHardwareCheck(HardwareCompatibilityReport hardware)
     {
         try

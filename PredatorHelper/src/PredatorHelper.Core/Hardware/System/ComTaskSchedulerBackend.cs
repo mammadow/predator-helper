@@ -1,5 +1,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Xml;
+using System.Xml.Linq;
 
 namespace PredatorHelper.Core.Hardware.System;
 
@@ -20,6 +22,7 @@ public sealed class ComTaskSchedulerBackend : ITaskSchedulerBackend
     private const int HResultAlreadyExists = unchecked((int)0x800700B7);
 
     private static readonly char[] InvalidSegmentChars = Path.GetInvalidFileNameChars();
+    private static readonly XNamespace TaskXmlNamespace = "http://schemas.microsoft.com/windows/2004/02/mit/task";
 
     private readonly Func<object?> _serviceFactory;
     private readonly Func<object, bool> _isComObject;
@@ -67,6 +70,69 @@ public sealed class ComTaskSchedulerBackend : ITaskSchedulerBackend
                     ReleaseComObject(taskObj);
                 }
             });
+    }
+
+    public HardwareResult<LogonTaskAction?> GetTaskAction(string taskPath)
+    {
+        LogonTaskAction? found = null;
+        HardwareResult<bool> result = WithTargetFolder(
+            taskPath,
+            operation: $"read scheduled task '{taskPath}'",
+            createMissingFolders: false,
+            treatNotFoundAsOkFalse: true,
+            action: (_, targetFolder, taskName) =>
+            {
+                object? taskObj = null;
+                try
+                {
+                    taskObj = targetFolder.GetTask(taskName);
+                    if (taskObj is null)
+                    {
+                        return false;
+                    }
+
+                    // The task's XML has the actions without walking the 1-based COM action collection.
+                    dynamic task = taskObj;
+                    string? xml = task.Xml;
+                    found = ParseFirstExecAction(xml);
+                    return found is not null;
+                }
+                finally
+                {
+                    ReleaseComObject(taskObj);
+                }
+            });
+
+        return result.IsOk
+            ? HardwareResult<LogonTaskAction?>.Ok(found)
+            : HardwareResult<LogonTaskAction?>.Fail(result.Status, result.Message, result.FirmwareCode);
+    }
+
+    /// <summary>First <c>&lt;Exec&gt;</c> action in a task's XML, or null if it has none or the XML is unreadable.</summary>
+    internal static LogonTaskAction? ParseFirstExecAction(string? taskXml)
+    {
+        if (string.IsNullOrWhiteSpace(taskXml))
+        {
+            return null;
+        }
+
+        XElement? exec;
+        try
+        {
+            exec = XDocument.Parse(taskXml).Root?.Element(TaskXmlNamespace + "Actions")?.Element(TaskXmlNamespace + "Exec");
+        }
+        catch (XmlException)
+        {
+            return null;
+        }
+
+        string? command = exec?.Element(TaskXmlNamespace + "Command")?.Value.Trim().Trim('"');
+        if (exec is null || string.IsNullOrEmpty(command))
+        {
+            return null;
+        }
+
+        return new LogonTaskAction(command, exec.Element(TaskXmlNamespace + "Arguments")?.Value ?? string.Empty);
     }
 
     public HardwareResult RegisterLogonTask(LogonTaskDefinition definition)

@@ -43,6 +43,9 @@ jobs:
       - name: Compile predator_i2ec.exe (warnings as errors)
         run: mingw32-make CFLAGS="-O2 -Wall -Wextra -Werror"
 
+      - name: Build and test PredatorHelperLauncher.exe (warnings as errors)
+        run: mingw32-make -C PredatorHelper/src/PredatorHelper.Launcher test CFLAGS="-O2 -Wall -Wextra -Werror"
+
       - name: Upload predator_i2ec.exe
         uses: actions/upload-artifact@v7
         with:

@@ -72,7 +72,9 @@ app grew out of.
    Start with Windows runs PredatorHelper as administrator at sign-in without a UAC prompt. In
    `C:\Program Files` only administrators can change its files. In a folder such as Downloads or
    `C:\Tools`, any program running under your account could swap them and get admin rights, so the
-   app warns you before turning Start with Windows on from there.
+   app warns you before turning Start with Windows on from there. The task starts
+   `PredatorHelperLauncher.exe` from the same folder, which keeps .NET settings that any program can
+   put in your user environment out of the elevated app.
 4. If PredatorSense is installed, follow the
    [migration steps](PredatorHelper/README.md#safe-reversible-migration-from-predatorsense) so its
    services stop overriding your mode, fans and LED.

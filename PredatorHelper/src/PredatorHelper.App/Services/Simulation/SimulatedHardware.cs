@@ -498,19 +498,21 @@ internal sealed class SimulatedHardware
 
     internal sealed class SimTaskSchedulerBackend : ITaskSchedulerBackend
     {
-        private bool _registered;
+        private LogonTaskAction? _registered;
 
-        public HardwareResult<bool> TaskExists(string taskPath) => HardwareResult<bool>.Ok(_registered);
+        public HardwareResult<bool> TaskExists(string taskPath) => HardwareResult<bool>.Ok(_registered is not null);
+
+        public HardwareResult<LogonTaskAction?> GetTaskAction(string taskPath) => HardwareResult<LogonTaskAction?>.Ok(_registered);
 
         public HardwareResult RegisterLogonTask(LogonTaskDefinition definition)
         {
-            _registered = true;
+            _registered = new LogonTaskAction(definition.ExecutablePath, definition.Arguments);
             return HardwareResult.Ok();
         }
 
         public HardwareResult DeleteTask(string taskPath)
         {
-            _registered = false;
+            _registered = null;
             return HardwareResult.Ok();
         }
     }

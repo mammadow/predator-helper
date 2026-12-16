@@ -58,11 +58,15 @@ dotnet publish .\PredatorHelper\src\PredatorHelper.App\PredatorHelper.App.csproj
 # WPF's native *_cor3.dll files stay next to PredatorHelper.exe; don't add
 # -p:IncludeNativeLibrariesForSelfExtract=true, which unpacks them to a user-writable %TEMP% folder.
 dotnet publish .\PredatorHelper\src\PredatorHelper.App\PredatorHelper.App.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true
+
+# The Start with Windows launcher (MinGW-w64). Copy PredatorHelperLauncher.exe next to PredatorHelper.exe;
+# without it, Start with Windows runs PredatorHelper.exe directly.
+mingw32-make -C .\PredatorHelper\src\PredatorHelper.Launcher test
 ```
 
 The version comes from `PredatorHelper/Directory.Build.props`; local builds are tagged `-dev`. Pass `-p:Version=1.2.3` to override it. Pushing a `v*` tag runs the release workflow, which builds, tests and publishes both packages plus the `predator_i2ec` binaries to a GitHub release.
 
-Published binaries land under `PredatorHelper\src\PredatorHelper.App\bin\Release\net10.0-windows\win-x64\publish\PredatorHelper.exe` (and `...\net10.0-windows\PredatorHelper.exe` for standard Release builds). Launching with `--minimized` starts directly in the system tray (used by the elevated `ONLOGON` scheduled task).
+Published binaries land under `PredatorHelper\src\PredatorHelper.App\bin\Release\net10.0-windows\win-x64\publish\PredatorHelper.exe` (and `...\net10.0-windows\PredatorHelper.exe` for standard Release builds). Launching with `--minimized` starts directly in the system tray. The elevated `ONLOGON` scheduled task runs `PredatorHelperLauncher.exe --minimized` from the same folder: a small native program that starts `PredatorHelper.exe` with the user's `DOTNET_*`, `COMPlus_*` and `CORECLR_*` variables removed and `PATH` and the `ProgramFiles` variables taken from the system environment, then waits for it. Those variables would otherwise let any program running as the user load code into the elevated app. Tasks registered by older versions are moved to the launcher the next time PredatorHelper starts.
 
 ## Safe Reversible Migration from PredatorSense
 

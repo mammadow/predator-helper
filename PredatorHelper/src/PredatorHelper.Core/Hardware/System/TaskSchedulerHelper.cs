@@ -4,6 +4,13 @@ public sealed class TaskSchedulerHelper
 {
     public const string DefaultTaskPath = @"\PredatorHelper\PredatorHelperAutoStart";
 
+    /// <summary>
+    /// Native program shipped next to PredatorHelper.exe. The logon task runs it instead of the app: it
+    /// starts the app without the user's .NET environment variables (DOTNET_STARTUP_HOOKS,
+    /// CORECLR_PROFILER_PATH, ...), which would otherwise load code into the elevated process.
+    /// </summary>
+    public const string LauncherFileName = "PredatorHelperLauncher.exe";
+
     private readonly ITaskSchedulerBackend _backend;
     private readonly string _taskPath;
     private readonly Func<string, bool> _fileExists;
@@ -63,13 +70,87 @@ public sealed class TaskSchedulerHelper
                 $"Executable not found at '{fullPath}'.");
         }
 
-        var definition = new LogonTaskDefinition(
-            TaskPath: _taskPath,
-            ExecutablePath: fullPath,
-            Arguments: arguments ?? string.Empty,
-            RunHighestLevel: true);
+        return Register(LaunchTargetFor(fullPath), arguments ?? string.Empty);
+    }
 
-        return _backend.RegisterLogonTask(definition);
+    /// <summary>
+    /// The program the task should start for <paramref name="fullExecutablePath"/>: the launcher next
+    /// to it, or the exe itself when there is no launcher (a local build that didn't make one).
+    /// </summary>
+    public string LaunchTargetFor(string fullExecutablePath)
+    {
+        string? directory = Path.GetDirectoryName(fullExecutablePath);
+        if (directory is null)
+        {
+            return fullExecutablePath;
+        }
+
+        string launcher = Path.Combine(directory, LauncherFileName);
+        return _fileExists(launcher) ? launcher : fullExecutablePath;
+    }
+
+    /// <summary>
+    /// Versions before the launcher registered PredatorHelper.exe itself. If the task still starts this
+    /// copy's exe and the launcher is next to it, re-registers the task to start the launcher with the
+    /// same arguments. Tasks that start anything else are left alone, so running a second copy from
+    /// another folder never moves Start with Windows to that folder. Returns true if it changed the task.
+    /// </summary>
+    public HardwareResult<bool> MoveAutoStartToLauncher(string executablePath)
+    {
+        if (!TryGetFullPath(executablePath, out string fullPath))
+        {
+            return HardwareResult<bool>.Fail(HardwareStatus.InvalidArgument, $"Invalid executable path '{executablePath}'.");
+        }
+
+        string launcher = LaunchTargetFor(fullPath);
+        if (string.Equals(launcher, fullPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return HardwareResult<bool>.Ok(false);
+        }
+
+        HardwareResult<LogonTaskAction?> current = _backend.GetTaskAction(_taskPath);
+        if (!current.IsOk)
+        {
+            return HardwareResult<bool>.Fail(current.Status, current.Message, current.FirmwareCode);
+        }
+
+        if (current.Value is not { } action
+            || !TryGetFullPath(action.ExecutablePath, out string registered)
+            || !string.Equals(registered, fullPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return HardwareResult<bool>.Ok(false);
+        }
+
+        HardwareResult moved = Register(launcher, action.Arguments);
+        return moved.IsOk
+            ? HardwareResult<bool>.Ok(true)
+            : HardwareResult<bool>.Fail(moved.Status, moved.Message, moved.FirmwareCode);
+    }
+
+    private HardwareResult Register(string executablePath, string arguments) =>
+        _backend.RegisterLogonTask(new LogonTaskDefinition(
+            TaskPath: _taskPath,
+            ExecutablePath: executablePath,
+            Arguments: arguments,
+            RunHighestLevel: true));
+
+    private static bool TryGetFullPath(string? path, out string fullPath)
+    {
+        fullPath = string.Empty;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            fullPath = Path.GetFullPath(path);
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     public HardwareResult DisableAutoStart()

@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Xml.Linq;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.Ec;
@@ -58,8 +59,20 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
         public List<string> DeleteCalls { get; } = [];
 
         public HardwareResult<bool>? TaskExistsOverride { get; set; }
+        public HardwareResult<LogonTaskAction?>? GetActionOverride { get; set; }
         public HardwareResult? RegisterOverride { get; set; }
         public HardwareResult? DeleteOverride { get; set; }
+
+        public HardwareResult<LogonTaskAction?> GetTaskAction(string taskPath)
+        {
+            if (GetActionOverride.HasValue)
+            {
+                return GetActionOverride.Value;
+            }
+
+            return HardwareResult<LogonTaskAction?>.Ok(
+                _tasks.TryGetValue(taskPath, out LogonTaskDefinition? task) ? new LogonTaskAction(task.ExecutablePath, task.Arguments) : null);
+        }
 
         public HardwareResult<bool> TaskExists(string taskPath)
         {
@@ -386,6 +399,25 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
 
         public string Name { get; }
         public FakeTaskDefinition Definition { get; }
+
+        /// <summary>Like IRegisteredTask.Xml: the definition as Task Scheduler XML (actions only).</summary>
+        public string Xml
+        {
+            get
+            {
+                XNamespace ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+                return new XDocument(
+                    new XElement(ns + "Task",
+                        new XAttribute("version", "1.2"),
+                        new XElement(ns + "Actions",
+                            Definition.Actions.Items.Select(a => new XElement(ns + "Exec",
+                                new XElement(ns + "Command", a.Path),
+                                new XElement(ns + "Arguments", a.Arguments),
+                                new XElement(ns + "WorkingDirectory", a.WorkingDirectory))))))
+                    .ToString();
+            }
+        }
+
         public int Flags { get; }
         public object? UserId { get; }
         public object? Password { get; }
@@ -458,6 +490,138 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
         HardwareResult missingRes = helper.EnableAutoStart(missingExe);
         Assert.Equal(HardwareStatus.Unavailable, missingRes.Status);
         Assert.Empty(backend.RegisterCalls);
+    }
+
+    [Fact]
+    public void TaskSchedulerHelper_EnableAutoStart_RegistersTheLauncherWhenItIsNextToTheExe()
+    {
+        var backend = new FakeTaskSchedulerBackend();
+        var helper = new TaskSchedulerHelper(backend);
+        string exePath = CreateDummyExecutable("PredatorHelper.exe");
+
+        // No launcher (a local build): the task starts the exe itself.
+        Assert.True(helper.EnableAutoStart(exePath).IsOk);
+        Assert.Equal(Path.GetFullPath(exePath), backend.RegisterCalls[^1].ExecutablePath);
+
+        string launcherPath = CreateDummyExecutable(TaskSchedulerHelper.LauncherFileName);
+        HardwareResult result = helper.EnableAutoStart(exePath);
+
+        Assert.True(result.IsOk, result.Message);
+        LogonTaskDefinition registered = backend.RegisterCalls[^1];
+        Assert.Equal(Path.GetFullPath(launcherPath), registered.ExecutablePath);
+        Assert.Equal("--minimized", registered.Arguments);
+        Assert.True(registered.RunHighestLevel);
+        Assert.Equal(Path.GetFullPath(launcherPath), helper.LaunchTargetFor(Path.GetFullPath(exePath)));
+    }
+
+    [Fact]
+    public void TaskSchedulerHelper_MoveAutoStartToLauncher_MovesOnlyATaskThatStartsThisExe()
+    {
+        string exePath = Path.GetFullPath(CreateDummyExecutable("PredatorHelper.exe"));
+        string launcherPath = Path.GetFullPath(Path.Combine(_tempDir, TaskSchedulerHelper.LauncherFileName));
+
+        // No launcher next to the exe: nothing to move to, and the task isn't even read.
+        var backend = new FakeTaskSchedulerBackend();
+        var helper = new TaskSchedulerHelper(backend);
+        backend.RegisterLogonTask(new LogonTaskDefinition(TaskSchedulerHelper.DefaultTaskPath, exePath, "--minimized", true));
+        backend.GetActionOverride = HardwareResult<LogonTaskAction?>.Fail(HardwareStatus.AccessDenied, "should not be read");
+        Assert.Equal(HardwareResult<bool>.Ok(false), helper.MoveAutoStartToLauncher(exePath));
+        backend.GetActionOverride = null;
+
+        CreateDummyExecutable(TaskSchedulerHelper.LauncherFileName);
+
+        // An old task for this copy moves to the launcher and keeps its arguments.
+        backend.RegisterCalls.Clear();
+        backend.RegisterLogonTask(new LogonTaskDefinition(TaskSchedulerHelper.DefaultTaskPath, exePath.ToUpperInvariant(), "--minimized --x", true));
+        HardwareResult<bool> moved = helper.MoveAutoStartToLauncher(exePath);
+        Assert.True(moved.IsOk, moved.Message);
+        Assert.True(moved.Value);
+        LogonTaskDefinition registered = backend.RegisterCalls[^1];
+        Assert.Equal(launcherPath, registered.ExecutablePath);
+        Assert.Equal("--minimized --x", registered.Arguments);
+        Assert.True(registered.RunHighestLevel);
+        Assert.Equal(TaskSchedulerHelper.DefaultTaskPath, registered.TaskPath);
+
+        // Already on the launcher: left alone.
+        backend.RegisterCalls.Clear();
+        Assert.Equal(HardwareResult<bool>.Ok(false), helper.MoveAutoStartToLauncher(exePath));
+        Assert.Empty(backend.RegisterCalls);
+
+        // A task for another copy (say, one in Program Files while this one runs from Downloads): left alone.
+        backend.RegisterLogonTask(new LogonTaskDefinition(TaskSchedulerHelper.DefaultTaskPath, @"C:\Program Files\PredatorHelper\PredatorHelper.exe", "--minimized", true));
+        backend.RegisterCalls.Clear();
+        Assert.Equal(HardwareResult<bool>.Ok(false), helper.MoveAutoStartToLauncher(exePath));
+        Assert.Empty(backend.RegisterCalls);
+
+        // No task, or an unreadable path in it: nothing to do.
+        backend.DeleteTask(TaskSchedulerHelper.DefaultTaskPath);
+        Assert.Equal(HardwareResult<bool>.Ok(false), helper.MoveAutoStartToLauncher(exePath));
+        backend.GetActionOverride = HardwareResult<LogonTaskAction?>.Ok(new LogonTaskAction("\0bad", string.Empty));
+        Assert.Equal(HardwareResult<bool>.Ok(false), helper.MoveAutoStartToLauncher(exePath));
+        Assert.Empty(backend.RegisterCalls);
+
+        // Failures reading or re-registering the task are reported.
+        backend.GetActionOverride = HardwareResult<LogonTaskAction?>.Fail(HardwareStatus.AccessDenied, "COM 0x80070005");
+        Assert.Equal(HardwareStatus.AccessDenied, helper.MoveAutoStartToLauncher(exePath).Status);
+        backend.GetActionOverride = HardwareResult<LogonTaskAction?>.Ok(new LogonTaskAction(exePath, "--minimized"));
+        backend.RegisterOverride = HardwareResult.Fail(HardwareStatus.AccessDenied, "COM 0x80070005");
+        Assert.Equal(HardwareStatus.AccessDenied, helper.MoveAutoStartToLauncher(exePath).Status);
+
+        Assert.Equal(HardwareStatus.InvalidArgument, helper.MoveAutoStartToLauncher("  ").Status);
+    }
+
+    [Fact]
+    public void ComTaskSchedulerBackend_GetTaskAction_ReadsTheRegisteredExecAction()
+    {
+        var fakeService = new FakeScheduleService();
+        var backend = new ComTaskSchedulerBackend(
+            serviceFactory: () => fakeService,
+            isComObject: _ => false,
+            finalReleaseComObject: _ => { });
+        string exePath = CreateDummyExecutable("PredatorHelperLauncher.exe");
+
+        Assert.Equal(HardwareResult<LogonTaskAction?>.Ok(null), backend.GetTaskAction(TaskSchedulerHelper.DefaultTaskPath));
+
+        Assert.True(backend.RegisterLogonTask(new LogonTaskDefinition(TaskSchedulerHelper.DefaultTaskPath, exePath, "--minimized", true)).IsOk);
+        HardwareResult<LogonTaskAction?> read = backend.GetTaskAction(TaskSchedulerHelper.DefaultTaskPath);
+        Assert.True(read.IsOk, read.Message);
+        Assert.Equal(new LogonTaskAction(Path.GetFullPath(exePath), "--minimized"), read.Value);
+
+        Assert.Equal(HardwareResult<LogonTaskAction?>.Ok(null), backend.GetTaskAction(@"\PredatorHelper\Missing"));
+
+        fakeService.RootFolder.SubFolders["PredatorHelper"].GetTaskException = new COMException("denied", unchecked((int)0x80070005));
+        Assert.Equal(HardwareStatus.AccessDenied, backend.GetTaskAction(TaskSchedulerHelper.DefaultTaskPath).Status);
+    }
+
+    [Fact]
+    public void ComTaskSchedulerBackend_ParseFirstExecAction_HandlesRealTaskXml()
+    {
+        const string xml = """
+            <?xml version="1.0" encoding="UTF-16"?>
+            <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <Principals><Principal id="Author"><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+              <Actions Context="Author">
+                <ComHandler><ClassId>{00000000-0000-0000-0000-000000000000}</ClassId></ComHandler>
+                <Exec>
+                  <Command>"C:\Program Files\PredatorHelper\PredatorHelper.exe"</Command>
+                  <Arguments>--minimized</Arguments>
+                  <WorkingDirectory>C:\Program Files\PredatorHelper</WorkingDirectory>
+                </Exec>
+              </Actions>
+            </Task>
+            """;
+
+        Assert.Equal(
+            new LogonTaskAction(@"C:\Program Files\PredatorHelper\PredatorHelper.exe", "--minimized"),
+            ComTaskSchedulerBackend.ParseFirstExecAction(xml));
+
+        string noArguments = xml.Replace("<Arguments>--minimized</Arguments>", string.Empty);
+        Assert.Equal(string.Empty, ComTaskSchedulerBackend.ParseFirstExecAction(noArguments)!.Arguments);
+
+        Assert.Null(ComTaskSchedulerBackend.ParseFirstExecAction(null));
+        Assert.Null(ComTaskSchedulerBackend.ParseFirstExecAction("<Task"));
+        Assert.Null(ComTaskSchedulerBackend.ParseFirstExecAction(
+            "<Task xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\"><Actions><ComHandler /></Actions></Task>"));
     }
 
     [Fact]

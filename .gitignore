@@ -1,6 +1,8 @@
 # build outputs (make / mingw32-make)
 /predator_i2ec
 /predator_i2ec.exe
+/PredatorHelper/src/PredatorHelper.Launcher/*.exe
+/PredatorHelper/src/PredatorHelper.Launcher/*.res
 
 # old tool and notes (kept only locally)
 /orig_backup/

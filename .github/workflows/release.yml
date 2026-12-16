@@ -70,6 +70,11 @@ jobs:
       - name: Build predator_i2ec.exe
         run: mingw32-make CFLAGS="-O2 -Wall -Wextra -Werror"
 
+      # What the Start with Windows task runs: it starts PredatorHelper.exe without the user's .NET
+      # environment variables. The tests include an end-to-end run of the built launcher.
+      - name: Build and test PredatorHelperLauncher.exe
+        run: mingw32-make -C PredatorHelper/src/PredatorHelper.Launcher test CFLAGS="-O2 -Wall -Wextra -Werror"
+
       - name: Package
         shell: pwsh
         run: |
@@ -77,6 +82,7 @@ jobs:
           New-Item -ItemType Directory -Force dist, out/i2ec | Out-Null
           Copy-Item predator_i2ec.exe, docs/predator_i2ec.md out/i2ec/
           foreach ($dir in 'out/app', 'out/app-sc', 'out/probe', 'out/i2ec') { Copy-Item LICENSE $dir/ }
+          foreach ($dir in 'out/app', 'out/app-sc') { Copy-Item PredatorHelper/src/PredatorHelper.Launcher/PredatorHelperLauncher.exe $dir/ }
           Compress-Archive -Path out/app/*    -DestinationPath "dist/PredatorHelper-$v-win-x64.zip"
           Compress-Archive -Path out/app-sc/* -DestinationPath "dist/PredatorHelper-$v-win-x64-self-contained.zip"
           Compress-Archive -Path out/probe/*  -DestinationPath "dist/PredatorHelper.Probe-$v-win-x64.zip"

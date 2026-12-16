@@ -487,6 +487,8 @@ internal sealed class AppTestRig : IDisposable
         public LogonTaskDefinition? LastDefinition { get; private set; }
 
         public HardwareResult<bool> TaskExists(string taskPath) => HardwareResult<bool>.Ok(Registered);
+        public HardwareResult<LogonTaskAction?> GetTaskAction(string taskPath) =>
+            HardwareResult<LogonTaskAction?>.Ok(Registered && LastDefinition is { } d ? new LogonTaskAction(d.ExecutablePath, d.Arguments) : null);
         public HardwareResult RegisterLogonTask(LogonTaskDefinition definition)
         {
             Registered = true;

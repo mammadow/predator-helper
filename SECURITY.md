@@ -36,6 +36,9 @@ Only the latest release gets security fixes.
   on, the app checks whether accounts without admin rights can change that folder, its files or
   its parent folders, and warns if they can. Install to `C:\Program Files\PredatorHelper` to
   avoid this.
+- The task starts `PredatorHelperLauncher.exe`, which removes .NET runtime variables from the
+  user's environment before starting PredatorHelper. Starting `PredatorHelper.exe` yourself and
+  accepting the UAC prompt passes your environment as it is.
 - `inpoutx64.sys` is Acer's driver, installed by PredatorSense. It lets any local program do raw
   port I/O without elevation. PredatorHelper uses it but didn't create the problem and can't fix
   it; report it to Acer. Uninstalling PredatorSense and deleting the driver removes it, but
