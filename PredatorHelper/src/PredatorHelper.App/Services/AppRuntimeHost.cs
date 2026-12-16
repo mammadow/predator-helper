@@ -153,7 +153,8 @@ public sealed class AppRuntimeHost : IDisposable
             audioPresets: new DtsAudioPresetController(),
             quickCleanup: QuickCleanup.CreateForCurrentUser(live.ProcessProvider),
             isKeyDown: OverlayHotkey.IsKeyDownNow,
-            frameRate: new EtwFrameRateMonitor())
+            frameRate: new EtwFrameRateMonitor(),
+            firmwareInfo: WmiFirmwareInfoReader.Instance)
     {
     }
 
@@ -190,7 +191,8 @@ public sealed class AppRuntimeHost : IDisposable
         QuickCleanup? quickCleanup = null,
         Func<int, bool>? isKeyDown = null,
         Func<bool>? acerOpensOverlay = null,
-        IFrameRateSource? frameRate = null)
+        IFrameRateSource? frameRate = null,
+        IFirmwareInfoReader? firmwareInfo = null)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _gamingWmi = gamingWmi ?? throw new ArgumentNullException(nameof(gamingWmi));
@@ -227,6 +229,7 @@ public sealed class AppRuntimeHost : IDisposable
         _acerOpensOverlay = acerOpensOverlay ??
             (modeKeySource is null ? static () => false : AcerOverlay.OpensOnHotkey);
         _frameRate = frameRate ?? new NoFrameRateSource();
+        FirmwareInfo = firmwareInfo ?? UnavailableFirmwareInfoReader.Instance;
         // Only a host that listens to the real key looks at the real Acer processes (not tests or --simulate).
         _isAcerModeKeyHandlerRunning = isAcerModeKeyHandlerRunning ??
             (modeKeySource is null ? static () => false : AcerModeKeyHandler.IsRunning);
@@ -316,6 +319,9 @@ public sealed class AppRuntimeHost : IDisposable
     /// <summary>PredatorSense's Quick Cleanup: temporary files, browser caches and the Recycle Bin.</summary>
     public QuickCleanup QuickCleanup { get; }
 
+    /// <summary>The laptop model and BIOS version, for the Live Update card. Read only when that card opens.</summary>
+    public IFirmwareInfoReader FirmwareInfo { get; }
+
     /// <summary>Counts games' frames for the in-game overlay; runs only while the overlay shows them.</summary>
     public IFrameRateSource FrameRate => _frameRate;
 
@@ -384,7 +390,8 @@ public sealed class AppRuntimeHost : IDisposable
             audioPresets: sim.AudioPresets,
             quickCleanup: sim.CreateQuickCleanup(),
             isKeyDown: OverlayHotkey.IsKeyDownNow,
-            frameRate: sim.FrameRate)
+            frameRate: sim.FrameRate,
+            firmwareInfo: sim.FirmwareInfo)
         {
             IsSimulated = true,
             ServiceBackupJsonPath = sim.ServiceBackupJsonPath,

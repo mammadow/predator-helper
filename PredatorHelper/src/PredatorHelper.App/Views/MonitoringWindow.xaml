@@ -265,6 +265,39 @@
                         </ItemsControl>
                     </StackPanel>
                 </Border>
+
+                <!-- BIOS and updates (read-only) -->
+                <Border Style="{StaticResource CardBorderStyle}" Padding="16" DataContext="{Binding LiveUpdate}">
+                    <StackPanel>
+                        <TextBlock Text="BIOS &amp; updates" Style="{StaticResource SectionTitleText}" />
+                        <TextBlock Style="{StaticResource HintText}" TextWrapping="Wrap" Margin="0,0,0,10"
+                                   Text="PredatorHelper doesn't download or install updates. Acer posts BIOS and driver updates on its support site, and Windows Update offers many of the same drivers as optional updates." />
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="MODEL" Style="{StaticResource MetricLabel}" />
+                                <TextBlock Text="{Binding ModelText}" Style="{StaticResource MetricValue}" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1">
+                                <TextBlock Text="BIOS" Style="{StaticResource MetricLabel}" />
+                                <TextBlock Text="{Binding BiosText}" Style="{StaticResource MetricValue}" />
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock Text="{Binding BiosNote}" Foreground="{StaticResource AccentAmberBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8"
+                                   Visibility="{Binding BiosNote, Converter={StaticResource EmptyToCollapsed}}" />
+                        <WrapPanel>
+                            <Button Content="Acer drivers &amp; BIOS" Command="{Binding OpenAcerSupportCommand}" Padding="14,5" Margin="0,0,8,0"
+                                    ToolTip="Opens Acer's support site in your browser. Enter the laptop's serial number or let the site detect it." />
+                            <Button Content="Optional updates" Command="{Binding OpenOptionalUpdatesCommand}" Padding="14,5" Margin="0,0,8,0"
+                                    ToolTip="Opens Windows Update's optional updates, where driver updates wait for you to pick them" />
+                            <Button Content="Windows Update" Command="{Binding OpenWindowsUpdateCommand}" Style="{StaticResource GhostButtonStyle}"
+                                    ToolTip="Opens Windows Update in Settings" />
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
             </StackPanel>
         </ScrollViewer>
 

@@ -67,6 +67,7 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
         PollCalibrationCommand = new RelayCommand(PollCalibration);
 
         Cleanup = new QuickCleanupViewModel(_host.QuickCleanup, () => Confirm, _marshalToUi);
+        LiveUpdate = new LiveUpdateViewModel(_host.FirmwareInfo, _marshalToUi);
 
         _host.TelemetryUpdated += OnTelemetryUpdated;
         _telemetryLease = _host.RequestTelemetryDetail(TelemetryDetail.LiveSensors | TelemetryDetail.StorageHealth);
@@ -74,6 +75,7 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
         ApplySnapshot(_host.CurrentTelemetry);
         SyncCalibrationStatus(_host.BatteryCalibration.CurrentStatus);
         _ = Cleanup.MeasureAsync();
+        _ = LiveUpdate.LoadAsync();
     }
 
     public Func<ConfirmationRequest, bool>? Confirm { get; set; }
@@ -82,6 +84,9 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
 
     /// <summary>The Quick cleanup card.</summary>
     public QuickCleanupViewModel Cleanup { get; }
+
+    /// <summary>The BIOS version and where to get updates (PredatorSense's Live Update, read-only).</summary>
+    public LiveUpdateViewModel LiveUpdate { get; }
 
     /// <summary>Shows or hides the in-game overlay, the same as Ctrl + Predator key.</summary>
     public RelayCommand ToggleOverlayCommand { get; }

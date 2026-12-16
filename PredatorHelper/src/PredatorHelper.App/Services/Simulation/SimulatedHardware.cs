@@ -60,6 +60,7 @@ internal sealed class SimulatedHardware
     public SimRecycleBin RecycleBin { get; } = new();
     public SimFrameRateSource FrameRate => _frameRate ??= new SimFrameRateSource(this);
     private SimFrameRateSource? _frameRate;
+    public SimFirmwareInfoReader FirmwareInfo { get; } = new();
 
     /// <summary>Stand-in for the user's app data folder, filled with junk for Quick cleanup to find.</summary>
     public string LocalAppDataDirectory => Path.Combine(SandboxDirectory, "LocalAppData");
@@ -168,6 +169,12 @@ internal sealed class SimulatedHardware
             IsRunning ? Math.Round(141 + (_owner.Wobble(7) * 4)) : null;
 
         public void Dispose() => IsRunning = false;
+    }
+
+    internal sealed class SimFirmwareInfoReader : IFirmwareInfoReader
+    {
+        public HardwareResult<FirmwareInfo> Read() => HardwareResult<FirmwareInfo>.Ok(
+            new FirmwareInfo("Predator PHN16-71 (simulated)", "Insyde Corp.", HardwareCompatibility.TestedBiosVersion, new DateOnly(2024, 5, 17)));
     }
 
     internal sealed class SimRecycleBin : IRecycleBin

@@ -86,7 +86,7 @@ public static class HardwareCompatibility
     }
 
     // Acer writes the version as "V1.20"; accept "1.20" too.
-    private static bool IsTestedBios(string biosVersion) =>
+    public static bool IsTestedBios(string biosVersion) =>
         string.Equals(
             StripVersionPrefix(biosVersion),
             StripVersionPrefix(TestedBiosVersion),
