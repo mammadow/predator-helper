@@ -30,6 +30,23 @@ public static class WindowChromeHelper
     /// </summary>
     public static bool IsAppExiting { get; set; }
 
+    /// <summary>
+    /// Shrinks a window that is designed larger than the screen's work area (a small or highly scaled screen), so its
+    /// title bar and buttons stay on screen. It never goes below the window's minimum size.
+    /// </summary>
+    internal static void FitToWorkArea(Window window, Size workArea)
+    {
+        if (workArea.Width > 0 && window.Width > workArea.Width)
+        {
+            window.Width = Math.Max(window.MinWidth, workArea.Width);
+        }
+
+        if (workArea.Height > 0 && window.Height > workArea.Height)
+        {
+            window.Height = Math.Max(window.MinHeight, workArea.Height);
+        }
+    }
+
     public static void AttachSecondaryWindow(Window window, object viewModel)
     {
         ArgumentNullException.ThrowIfNull(window);
@@ -37,6 +54,7 @@ public static class WindowChromeHelper
 
         bool closeConfirmed = false;
 
+        FitToWorkArea(window, SystemParameters.WorkArea.Size);
         window.SourceInitialized += (_, _) => ApplyDarkTitleBar(window);
 
         if (viewModel is IConfirmingViewModel confirming)
