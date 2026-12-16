@@ -1,6 +1,7 @@
 <Window x:Class="PredatorHelper.App.Views.MonitoringWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:infra="clr-namespace:PredatorHelper.App.Infrastructure"
         Style="{StaticResource SecondaryWindowStyle}"
         Title="Monitoring &amp; health · PredatorHelper"
         Width="900"
@@ -9,6 +10,7 @@
         MinHeight="540"
         WindowStartupLocation="CenterScreen">
     <Window.Resources>
+        <infra:EmptyToCollapsedConverter x:Key="EmptyToCollapsed" />
         <Style x:Key="BigValue" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
             <Setter Property="FontSize" Value="24" />
@@ -40,7 +42,7 @@
             <StackPanel>
                 <TextBlock Text="Monitoring &amp; health" Style="{StaticResource PageTitleText}" />
                 <TextBlock Style="{StaticResource PageSubtitleText}"
-                           Text="Live sensors, battery health and SSD health. Everything here is read-only except battery calibration." />
+                           Text="Live sensors, battery and SSD health, and a quick cleanup. Nothing here changes anything until you click a button." />
             </StackPanel>
         </Border>
 
@@ -215,6 +217,43 @@
                                                 <TextBlock Text="{Binding Model}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                                                 <TextBlock Text="{Binding HealthText}" Style="{StaticResource HintText}" />
                                             </StackPanel>
+                                        </DockPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+                </Border>
+
+                <!-- Quick cleanup -->
+                <Border Style="{StaticResource CardBorderStyle}" Padding="16" DataContext="{Binding Cleanup}">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="Check again" Command="{Binding MeasureCommand}" Style="{StaticResource GhostButtonStyle}" Margin="0,0,6,0"
+                                        ToolTip="Measure the folders again" />
+                                <Button Content="Clean up…" Command="{Binding CleanCommand}" Style="{StaticResource AccentButtonStyle}" Padding="14,6"
+                                        ToolTip="Delete the ticked items (asks first)" />
+                            </StackPanel>
+                            <StackPanel Margin="0,0,16,0">
+                                <TextBlock Text="Quick cleanup" Style="{StaticResource SectionTitleText}" />
+                                <TextBlock Text="{Binding SummaryText}" Style="{StaticResource HintText}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </DockPanel>
+                        <ItemsControl ItemsSource="{Binding Areas}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource InsetBorderStyle}" Padding="12,8" Margin="0,0,0,6">
+                                        <DockPanel>
+                                            <TextBlock DockPanel.Dock="Right" Text="{Binding SizeText}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="12,0,0,0" />
+                                            <CheckBox IsChecked="{Binding IsSelected}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Title}">
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" />
+                                                    <TextBlock Text="{Binding Description}" Style="{StaticResource HintText}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding Note}" Foreground="{StaticResource AccentAmberBrush}" FontSize="11" TextWrapping="Wrap"
+                                                               Visibility="{Binding Note, Converter={StaticResource EmptyToCollapsed}}" />
+                                                </StackPanel>
+                                            </CheckBox>
                                         </DockPanel>
                                     </Border>
                                 </DataTemplate>

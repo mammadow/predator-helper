@@ -57,6 +57,57 @@ internal sealed class SimulatedHardware
     public SimServiceControlBackend ServiceBackend { get; }
     public SimTaskSchedulerBackend TaskSchedulerBackend { get; } = new();
     public SimAudioPresetController AudioPresets { get; } = new();
+    public SimRecycleBin RecycleBin { get; } = new();
+
+    /// <summary>Stand-in for the user's app data folder, filled with junk for Quick cleanup to find.</summary>
+    public string LocalAppDataDirectory => Path.Combine(SandboxDirectory, "LocalAppData");
+
+    /// <summary>
+    /// A Quick cleanup that works on <see cref="LocalAppDataDirectory"/> only, refilled with old temporary files and
+    /// browser cache files each time the simulation starts.
+    /// </summary>
+    public QuickCleanup CreateQuickCleanup()
+    {
+        SeedJunk();
+        return new QuickCleanup(
+            () => CleanupLocations.ForLocalAppData(LocalAppDataDirectory),
+            RecycleBin,
+            ProcessProvider,
+            SafeFileDeleter.Instance);
+    }
+
+    private void SeedJunk()
+    {
+        DateTime old = DateTime.UtcNow.AddDays(-9);
+        string temp = Path.Combine(LocalAppDataDirectory, "Temp");
+        for (int i = 0; i < 24; i++)
+        {
+            WriteJunk(Path.Combine(temp, i % 3 == 0 ? $"setup-{i:x4}" : string.Empty, $"tmp{i:x4}.tmp"), 48_000 + (i * 7_300), old);
+        }
+
+        WriteJunk(Path.Combine(temp, "still-in-use.log"), 12_000, DateTime.UtcNow);
+
+        string edge = Path.Combine(LocalAppDataDirectory, "Microsoft", "Edge", "User Data", "Default");
+        string firefox = Path.Combine(LocalAppDataDirectory, "Mozilla", "Firefox", "Profiles", "sim.default-release", "cache2", "entries");
+        for (int i = 0; i < 30; i++)
+        {
+            WriteJunk(Path.Combine(edge, "Cache", "Cache_Data", $"f_{i:x6}"), 96_000 + (i * 4_100), old);
+            WriteJunk(Path.Combine(firefox, $"{i:X16}"), 40_000 + (i * 2_900), old);
+        }
+    }
+
+    private static void WriteJunk(string path, int length, DateTime lastWriteUtc)
+    {
+        string full = Path.GetFullPath(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        if (!File.Exists(full))
+        {
+            using FileStream stream = File.Create(full);
+            stream.SetLength(length);
+        }
+
+        File.SetLastWriteTimeUtc(full, lastWriteUtc);
+    }
 
     /// <summary>Slow sine wobble (−1..1) so live readouts and sparklines visibly move.</summary>
     internal double Wobble(double periodSeconds, double phase = 0) =>
@@ -93,6 +144,19 @@ internal sealed class SimulatedHardware
         new NvmeSmartSummary("Micron 3400 1TB (simulated)", "0", true, 46 + (int)(Wobble(40) * 3), 2),
         new NvmeSmartSummary("Samsung SSD 990 PRO 2TB (simulated)", "1", true, 41 + (int)(Wobble(55, 0.7) * 2), 0),
     ];
+
+    internal sealed class SimRecycleBin : IRecycleBin
+    {
+        private RecycleBinContents _contents = new(186_000_000, 27);
+
+        public HardwareResult<RecycleBinContents> Query() => HardwareResult<RecycleBinContents>.Ok(_contents);
+
+        public HardwareResult Empty()
+        {
+            _contents = new RecycleBinContents(0, 0);
+            return HardwareResult.Ok();
+        }
+    }
 
     /// <summary>DTS:X Ultra as it is on the PHN16-71: present, on the speakers, starting in Custom Audio.</summary>
     internal sealed class SimAudioPresetController : IAudioPresetController

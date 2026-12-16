@@ -147,7 +147,8 @@ public sealed class AppRuntimeHost : IDisposable
             firmwareSettings: live.FirmwareSettings,
             restarter: new WindowsSystemRestarter(),
             modeKeySource: live.ModeKey,
-            audioPresets: new DtsAudioPresetController())
+            audioPresets: new DtsAudioPresetController(),
+            quickCleanup: QuickCleanup.CreateForCurrentUser(live.ProcessProvider))
     {
     }
 
@@ -180,7 +181,8 @@ public sealed class AppRuntimeHost : IDisposable
         ISystemRestarter? restarter = null,
         IModeKeySource? modeKeySource = null,
         Func<bool>? isAcerModeKeyHandlerRunning = null,
-        IAudioPresetController? audioPresets = null)
+        IAudioPresetController? audioPresets = null,
+        QuickCleanup? quickCleanup = null)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _gamingWmi = gamingWmi ?? throw new ArgumentNullException(nameof(gamingWmi));
@@ -208,6 +210,9 @@ public sealed class AppRuntimeHost : IDisposable
         _restarter = restarter ?? new NoOpSystemRestarter();
         _modeKeySource = modeKeySource;
         _audioPresets = audioPresets ?? UnavailableAudioPresetController.Instance;
+
+        // Only the live runtime cleans the real user's folders.
+        QuickCleanup = quickCleanup ?? QuickCleanup.CreateEmpty(processProvider);
         // Only a host that listens to the real key looks at the real Acer processes (not tests or --simulate).
         _isAcerModeKeyHandlerRunning = isAcerModeKeyHandlerRunning ??
             (modeKeySource is null ? static () => false : AcerModeKeyHandler.IsRunning);
@@ -293,6 +298,9 @@ public sealed class AppRuntimeHost : IDisposable
 
     /// <summary>DTS:X Ultra sound modes (PredatorSense's TrueHarmony presets).</summary>
     public IAudioPresetController AudioPresets => _audioPresets;
+
+    /// <summary>PredatorSense's Quick Cleanup: temporary files, browser caches and the Recycle Bin.</summary>
+    public QuickCleanup QuickCleanup { get; }
     public FanCurveEngine FanCurveEngine { get; }
     public ModeLedDaemon ModeLedDaemon { get; }
     public RgbAnimationEngine RgbAnimationEngine { get; }
@@ -336,7 +344,8 @@ public sealed class AppRuntimeHost : IDisposable
             sim.ReadNvmeSmart,
             firmwareSettings: sim.FirmwareSettings,
             restarter: sim.Restarter,
-            audioPresets: sim.AudioPresets)
+            audioPresets: sim.AudioPresets,
+            quickCleanup: sim.CreateQuickCleanup())
         {
             IsSimulated = true,
             ServiceBackupJsonPath = sim.ServiceBackupJsonPath,

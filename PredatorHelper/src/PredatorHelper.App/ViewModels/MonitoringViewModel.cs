@@ -65,16 +65,22 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
         CancelCalibrationCommand = new RelayCommand(() => _ = CancelCalibration());
         PollCalibrationCommand = new RelayCommand(PollCalibration);
 
+        Cleanup = new QuickCleanupViewModel(_host.QuickCleanup, () => Confirm, _marshalToUi);
+
         _host.TelemetryUpdated += OnTelemetryUpdated;
         _telemetryLease = _host.RequestTelemetryDetail(TelemetryDetail.LiveSensors | TelemetryDetail.StorageHealth);
 
         ApplySnapshot(_host.CurrentTelemetry);
         SyncCalibrationStatus(_host.BatteryCalibration.CurrentStatus);
+        _ = Cleanup.MeasureAsync();
     }
 
     public Func<ConfirmationRequest, bool>? Confirm { get; set; }
 
     public ObservableCollection<NvmeDriveItem> NvmeDrives { get; } = [];
+
+    /// <summary>The Quick cleanup card.</summary>
+    public QuickCleanupViewModel Cleanup { get; }
     public RelayCommand StartCalibrationCommand { get; }
     public RelayCommand CancelCalibrationCommand { get; }
     public RelayCommand PollCalibrationCommand { get; }
@@ -207,6 +213,7 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
         _disposed = true;
         _host.TelemetryUpdated -= OnTelemetryUpdated;
         _telemetryLease.Dispose();
+        Cleanup.Dispose();
     }
 
     private void OnTelemetryUpdated(LiveHardwareSnapshot snap) => _marshalToUi(() =>
