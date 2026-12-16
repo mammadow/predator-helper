@@ -4,6 +4,7 @@ using PredatorHelper.App.Infrastructure;
 using PredatorHelper.App.Services;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.System;
 using PredatorHelper.Core.Hardware.Wmi;
 using PredatorHelper.Core.Services;
 
@@ -19,6 +20,12 @@ public sealed record ModeKeyBehaviorOption(ModeKeyBehavior Behavior, string Labe
     public override string ToString() => Label;
 }
 
+/// <summary>A DTS:X Ultra sound mode for a scenario; a null preset leaves the sound mode alone.</summary>
+public sealed record AudioPresetOption(AudioPreset? Preset, string Label)
+{
+    public override string ToString() => Label;
+}
+
 public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConfirmingViewModel
 {
     private static readonly string[] Tracked =
@@ -28,6 +35,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         nameof(DcMode),
         nameof(RefreshRateOverrideHz),
         nameof(LockWindowsKey),
+        nameof(SelectedAudioPresetOption),
         nameof(ShowModeOsd),
         nameof(Auto60HzOnBattery),
         nameof(UsbPowerOffCharging),
@@ -65,6 +73,9 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     private ThermalMode _dcMode = ThermalMode.Balanced;
     private int? _refreshRateOverrideHz;
     private bool _lockWindowsKey;
+    private AudioPreset? _audioPreset;
+    private bool _isAudioPresetAvailable;
+    private string _audioPresetNote = "Checking DTS:X Ultra…";
     private string _newExecutableName = string.Empty;
     private int _selectedExecutableIndex = -1;
     private string _activeScenarioId = string.Empty;
@@ -118,6 +129,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         _host.ScenarioEngine.StateChanged += OnScenarioStateChanged;
         ReloadFromRuntime();
         UpdateActiveScenario();
+        _ = RefreshAudioStatusAsync();
     }
 
     public Func<ConfirmationRequest, bool>? Confirm { get; set; }
@@ -129,6 +141,12 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     public ObservableCollection<RefreshRateOption> RefreshRateOptions { get; } = [];
     public ObservableCollection<string> RunningApps { get; } = [];
     public ObservableCollection<GpuModeOption> GpuModeOptions { get; } = [];
+
+    public IReadOnlyList<AudioPresetOption> AudioPresetOptions { get; } =
+    [
+        new(null, "Don't change"),
+        .. AudioPresetExtensions.All.Select(p => new AudioPresetOption(p, p.ToDisplayName())),
+    ];
     public IReadOnlyList<int> UsbCutoffOptions { get; } = [.. AcerFirmwareSettings.UsbCutoffPercents.Select(p => (int)p)];
 
     /// <summary>The same two choices as PredatorSense's "Mode switch key behavior".</summary>
@@ -269,6 +287,45 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
             }
         }
     }
+
+    public AudioPresetOption SelectedAudioPresetOption
+    {
+        get => AudioPresetOptions.FirstOrDefault(o => o.Preset == _audioPreset) ?? AudioPresetOptions[0];
+        set
+        {
+            if (value is null || value.Preset == _audioPreset)
+            {
+                return;
+            }
+
+            _audioPreset = value.Preset;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsAudioPresetEditable));
+            if (!IsLoading)
+            {
+                UpdateCurrentScenario(s => s with { AudioPreset = value.Preset });
+            }
+        }
+    }
+
+    /// <summary>True when DTS:X Ultra answered, so a sound mode can be switched.</summary>
+    public bool IsAudioPresetAvailable
+    {
+        get => _isAudioPresetAvailable;
+        private set
+        {
+            if (SetProperty(ref _isAudioPresetAvailable, value))
+            {
+                OnPropertyChanged(nameof(IsAudioPresetEditable));
+            }
+        }
+    }
+
+    /// <summary>Greyed out without DTS, unless a preset is set and the user may want to clear it.</summary>
+    public bool IsAudioPresetEditable => _isAudioPresetAvailable || _audioPreset is not null;
+
+    /// <summary>The current DTS sound mode and where presets apply, or why they can't be used.</summary>
+    public string AudioPresetNote { get => _audioPresetNote; private set => SetProperty(ref _audioPresetNote, value); }
 
     public string NewExecutableName { get => _newExecutableName; set => SetProperty(ref _newExecutableName, value); }
 
@@ -429,6 +486,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
                             DcMode = edited.DcMode,
                             RefreshRateOverrideHz = edited.RefreshRateOverrideHz,
                             LockWindowsKey = edited.LockWindowsKey,
+                            AudioPreset = edited.AudioPreset,
                             LinkedExecutables = [.. edited.LinkedExecutables],
                         };
                 })
@@ -465,6 +523,8 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
                 SetStatus($"Saved, but the laptop didn't accept a switch. {firmwareRes.Message}", StatusKind.Warning);
                 return;
             }
+
+            _ = RefreshAudioStatusAsync();
 
             SetStatus(gpuModeChanged
                 ? "Saved. The new GPU mode starts after the next restart."
@@ -537,6 +597,46 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         _host.ConfigChanged -= OnConfigChanged;
         _host.FirmwareSettingsChanged -= OnFirmwareSettingsChanged;
         _host.ScenarioEngine.StateChanged -= OnScenarioStateChanged;
+    }
+
+    /// <summary>
+    /// Asks DTS for its current sound mode off the UI thread (the DTS service is a separate process and may be
+    /// slow or stopped) and shows the answer next to the preset choice.
+    /// </summary>
+    internal async Task RefreshAudioStatusAsync()
+    {
+        IAudioPresetController dts = _host.AudioPresets;
+        (HardwareResult<AudioPreset> current, HardwareResult<bool> onOutput) = await Task.Run(() =>
+        {
+            HardwareResult<AudioPreset> preset = dts.GetPreset();
+            return (preset, preset.IsOk ? dts.IsOnDefaultOutput() : HardwareResult<bool>.Fail(preset.Status, preset.Message));
+        }).ConfigureAwait(false);
+
+        _marshalToUi(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            IsAudioPresetAvailable = current.IsOk;
+            AudioPresetNote = DescribeAudioStatus(current, onOutput);
+        });
+    }
+
+    internal static string DescribeAudioStatus(HardwareResult<AudioPreset> current, HardwareResult<bool> onOutput)
+    {
+        if (!current.IsOk)
+        {
+            return string.IsNullOrWhiteSpace(current.Message)
+                ? "DTS:X Ultra didn't answer, so the sound mode can't be changed."
+                : current.Message;
+        }
+
+        string now = $"DTS:X Ultra is on {current.Value.ToDisplayName()} now.";
+        return onOutput.IsOk && !onOutput.Value
+            ? $"{now} The sound output in use (HDMI, USB or Bluetooth) doesn't go through DTS, so presets only change the built-in speakers and headphone jack."
+            : $"{now} Presets change the built-in speakers and headphone jack, not HDMI, USB or Bluetooth audio.";
     }
 
     /// <summary>Adds an executable chosen from a file dialog (full path or bare name).</summary>
@@ -953,6 +1053,9 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
             RefreshRateOverrideHz = s.RefreshRateOverrideHz;
             OnPropertyChanged(nameof(SelectedRefreshOption));
             LockWindowsKey = s.LockWindowsKey;
+            _audioPreset = s.AudioPreset;
+            OnPropertyChanged(nameof(SelectedAudioPresetOption));
+            OnPropertyChanged(nameof(IsAudioPresetEditable));
 
             LinkedExecutables.Clear();
             foreach (string exe in s.LinkedExecutables)

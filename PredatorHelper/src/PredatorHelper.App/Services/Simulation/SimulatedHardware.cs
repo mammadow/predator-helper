@@ -56,6 +56,7 @@ internal sealed class SimulatedHardware
     public SimProcessSnapshotProvider ProcessProvider { get; } = new();
     public SimServiceControlBackend ServiceBackend { get; }
     public SimTaskSchedulerBackend TaskSchedulerBackend { get; } = new();
+    public SimAudioPresetController AudioPresets { get; } = new();
 
     /// <summary>Slow sine wobble (−1..1) so live readouts and sparklines visibly move.</summary>
     internal double Wobble(double periodSeconds, double phase = 0) =>
@@ -92,6 +93,32 @@ internal sealed class SimulatedHardware
         new NvmeSmartSummary("Micron 3400 1TB (simulated)", "0", true, 46 + (int)(Wobble(40) * 3), 2),
         new NvmeSmartSummary("Samsung SSD 990 PRO 2TB (simulated)", "1", true, 41 + (int)(Wobble(55, 0.7) * 2), 0),
     ];
+
+    /// <summary>DTS:X Ultra as it is on the PHN16-71: present, on the speakers, starting in Custom Audio.</summary>
+    internal sealed class SimAudioPresetController : IAudioPresetController
+    {
+        private readonly object _sync = new();
+        private AudioPreset _preset = AudioPreset.CustomAudio;
+
+        public HardwareResult<AudioPreset> GetPreset()
+        {
+            lock (_sync)
+            {
+                return HardwareResult<AudioPreset>.Ok(_preset);
+            }
+        }
+
+        public HardwareResult SetPreset(AudioPreset preset)
+        {
+            lock (_sync)
+            {
+                _preset = preset;
+                return HardwareResult.Ok();
+            }
+        }
+
+        public HardwareResult<bool> IsOnDefaultOutput() => HardwareResult<bool>.Ok(true);
+    }
 
     internal sealed class SimGamingWmi : IAcerGamingWmi
     {

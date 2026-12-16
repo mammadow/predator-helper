@@ -475,6 +475,8 @@ public sealed class AppConfigStore
                 GpuOcOverride = normalizedOverride,
                 Lighting = normalizedLighting,
                 LinkedExecutables = [.. scenario.LinkedExecutables],
+                // A sound mode this build doesn't know (written by a newer one) leaves the sound mode alone.
+                AudioPreset = scenario.AudioPreset is { } preset && Enum.IsDefined(preset) ? preset : null,
             });
         }
 

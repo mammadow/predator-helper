@@ -30,6 +30,7 @@ internal sealed class AppTestRig : IDisposable
     public StubServiceControlBackend ServiceBackend { get; } = new();
     public StubTaskSchedulerBackend TaskSchedulerBackend { get; } = new();
     public StubModeKeySource ModeKey { get; } = new();
+    public StubAudioPresets Audio { get; } = new();
 
     /// <summary>Stands in for Acer's AcerHardwareService + AcerAgentService running (they then own the Mode key).</summary>
     public bool AcerHandlesModeKey { get; set; }
@@ -103,7 +104,8 @@ internal sealed class AppTestRig : IDisposable
             firmwareSettings: FirmwareSettings,
             restarter: Restarter,
             modeKeySource: ModeKey,
-            isAcerModeKeyHandlerRunning: () => AcerHandlesModeKey);
+            isAcerModeKeyHandlerRunning: () => AcerHandlesModeKey,
+            audioPresets: Audio);
     }
 
     public Task<HardwareResult> InitializeAsync() => Host.InitializeAsync();
@@ -122,6 +124,35 @@ internal sealed class AppTestRig : IDisposable
         {
             // Ignore temp directory cleanup errors.
         }
+    }
+
+    /// <summary>DTS:X Ultra in memory. Set <see cref="Missing"/> to act like a PC without DTS.</summary>
+    internal sealed class StubAudioPresets : IAudioPresetController
+    {
+        public AudioPreset Current { get; set; } = AudioPreset.CustomAudio;
+        public bool Missing { get; set; }
+        public bool OnDefaultOutput { get; set; } = true;
+        public List<AudioPreset> SetCalls { get; } = [];
+
+        public HardwareResult<AudioPreset> GetPreset() => Missing
+            ? HardwareResult<AudioPreset>.Fail(HardwareStatus.Unavailable, "DTS:X Ultra audio isn't installed on this PC.")
+            : HardwareResult<AudioPreset>.Ok(Current);
+
+        public HardwareResult SetPreset(AudioPreset preset)
+        {
+            SetCalls.Add(preset);
+            if (Missing)
+            {
+                return HardwareResult.Fail(HardwareStatus.Unavailable, "DTS:X Ultra audio isn't installed on this PC.");
+            }
+
+            Current = preset;
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult<bool> IsOnDefaultOutput() => Missing
+            ? HardwareResult<bool>.Fail(HardwareStatus.Unavailable, "DTS:X Ultra audio isn't installed on this PC.")
+            : HardwareResult<bool>.Ok(OnDefaultOutput);
     }
 
     /// <summary>In-memory firmware switches; GPU mode writes are recorded but the active mode stays put.</summary>

@@ -322,6 +322,34 @@ public sealed class ScenarioEngineTests
         }
     }
 
+    private sealed class FakeAudioPresets : IAudioPresetController
+    {
+        public AudioPreset Current { get; set; } = AudioPreset.CustomAudio;
+        public List<AudioPreset> SetCalls { get; } = [];
+        public HardwareResult? NextSetResult { get; set; }
+        public int GetCalls { get; private set; }
+
+        public HardwareResult<AudioPreset> GetPreset()
+        {
+            GetCalls++;
+            return HardwareResult<AudioPreset>.Ok(Current);
+        }
+
+        public HardwareResult SetPreset(AudioPreset preset)
+        {
+            SetCalls.Add(preset);
+            if (NextSetResult is { } forced)
+            {
+                return forced;
+            }
+
+            Current = preset;
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult<bool> IsOnDefaultOutput() => HardwareResult<bool>.Ok(true);
+    }
+
     private sealed class EngineHarness : IDisposable
     {
         public FakeAcerGamingWmi GamingWmi { get; } = new();
@@ -333,9 +361,10 @@ public sealed class ScenarioEngineTests
         public FakePowerPlanWatcher PowerWatcher { get; } = new();
         public FakeProcessSnapshotProvider Processes { get; } = new();
         public FakeWindowsKeyFilter WinKey { get; } = new();
+        public FakeAudioPresets Audio { get; } = new();
         public ScenarioEngine Engine { get; }
 
-        public EngineHarness(bool onAcPower = true, bool includeBatteryWmi = true)
+        public EngineHarness(bool onAcPower = true, bool includeBatteryWmi = true, bool includeAudio = false)
         {
             PowerWatcher.IsOnAcPower = onAcPower;
             Engine = new ScenarioEngine(
@@ -347,7 +376,9 @@ public sealed class ScenarioEngineTests
                 PowerWatcher,
                 Processes,
                 WinKey,
-                includeBatteryWmi ? BatteryWmi : null);
+                includeBatteryWmi ? BatteryWmi : null,
+                rgbAnimationEngine: null,
+                audioPresets: includeAudio ? Audio : null);
         }
 
         public void Dispose() => Engine.Dispose();
@@ -1659,5 +1690,76 @@ public sealed class ScenarioEngineTests
 
         Assert.Equal(HardwareStatus.Unavailable, result.Status);
         Assert.Empty(harness.GamingWmi.SetThermalModeCalls);
+    }
+
+    private static AppConfig AudioConfig(AudioPreset? dailyPreset, AudioPreset? gamingPreset)
+    {
+        AppConfig defaults = AppConfig.CreateDefault();
+        return defaults with
+        {
+            ActiveBaseScenarioId = "daily-use",
+            Scenarios =
+            [
+                defaults.Scenarios[0] with { AudioPreset = dailyPreset },
+                defaults.Scenarios[1] with { AudioPreset = gamingPreset, LinkedExecutables = ["game.exe"] },
+                defaults.Scenarios[2],
+            ],
+        };
+    }
+
+    [Fact]
+    public async Task AudioPreset_IsSetWhenTheScenarioTurnsOn_AndNotAgainOnReapply()
+    {
+        using var harness = new EngineHarness(includeAudio: true);
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(AudioConfig(AudioPreset.Music, AudioPreset.Shooter))).IsOk);
+        Assert.Equal([AudioPreset.Music], harness.Audio.SetCalls);
+
+        // Unplugging re-applies the same scenario: a sound mode picked in the DTS app meanwhile is kept.
+        harness.Audio.Current = AudioPreset.Movie;
+        Assert.True((await harness.Engine.HandlePowerSourceChangedAsync(false)).IsOk);
+        Assert.Equal([AudioPreset.Music], harness.Audio.SetCalls);
+
+        // A linked game turns its scenario on, with its own sound mode.
+        harness.Processes.RunningProcesses.Add("game");
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal([AudioPreset.Music, AudioPreset.Shooter], harness.Audio.SetCalls);
+
+        // The game closes: back to the base scenario and its sound mode.
+        harness.Processes.RunningProcesses.Clear();
+        Assert.True((await harness.Engine.EvaluateRunningProcessesAsync()).IsOk);
+        Assert.Equal([AudioPreset.Music, AudioPreset.Shooter, AudioPreset.Music], harness.Audio.SetCalls);
+    }
+
+    [Fact]
+    public async Task AudioPreset_NullLeavesDtsAlone_AndAMatchingModeIsNotWrittenAgain()
+    {
+        using var harness = new EngineHarness(includeAudio: true);
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(AudioConfig(null, AudioPreset.CustomAudio))).IsOk);
+        Assert.Equal(0, harness.Audio.GetCalls);
+        Assert.Empty(harness.Audio.SetCalls);
+
+        // DTS is already on Custom Audio, so switching to Gaming reads but doesn't write.
+        Assert.True((await harness.Engine.SelectBaseScenarioAsync("gaming")).IsOk);
+        Assert.Equal(1, harness.Audio.GetCalls);
+        Assert.Empty(harness.Audio.SetCalls);
+    }
+
+    [Fact]
+    public async Task AudioPreset_MissingDtsDoesNotFailTheScenario_ButARejectedModeIsReported()
+    {
+        using var harness = new EngineHarness(includeAudio: true);
+        harness.Audio.NextSetResult = HardwareResult.Fail(HardwareStatus.Unavailable, "not installed");
+
+        Assert.True((await harness.Engine.ApplyConfigAsync(AudioConfig(AudioPreset.Music, null))).IsOk);
+        Assert.Equal("daily-use", harness.Engine.State.ActiveScenarioId);
+
+        // A failed attempt is retried on the next apply, and a real rejection is reported.
+        harness.Audio.NextSetResult = HardwareResult.Fail(HardwareStatus.RejectedByFirmware, "DTS stayed on Movie");
+        HardwareResult result = await harness.Engine.HandlePowerSourceChangedAsync(false);
+        Assert.Equal(HardwareStatus.RejectedByFirmware, result.Status);
+        Assert.Equal(2, harness.Audio.SetCalls.Count);
+        Assert.Equal("daily-use", harness.Engine.State.ActiveScenarioId);
     }
 }

@@ -63,6 +63,7 @@ public sealed class AppRuntimeHost : IDisposable
     private readonly IAcerFirmwareSettings _firmwareSettings;
     private readonly ISystemRestarter _restarter;
     private readonly IModeKeySource? _modeKeySource;
+    private readonly IAudioPresetController _audioPresets;
     private readonly Func<bool> _isAcerModeKeyHandlerRunning;
     private readonly bool _ownsTelemetryResources;
     private readonly CpuTelemetryReader? _ownedCpuReader;
@@ -145,7 +146,8 @@ public sealed class AppRuntimeHost : IDisposable
             gpuPowerState: new PnpGpuPowerStateReader(),
             firmwareSettings: live.FirmwareSettings,
             restarter: new WindowsSystemRestarter(),
-            modeKeySource: live.ModeKey)
+            modeKeySource: live.ModeKey,
+            audioPresets: new DtsAudioPresetController())
     {
     }
 
@@ -177,7 +179,8 @@ public sealed class AppRuntimeHost : IDisposable
         IAcerFirmwareSettings? firmwareSettings = null,
         ISystemRestarter? restarter = null,
         IModeKeySource? modeKeySource = null,
-        Func<bool>? isAcerModeKeyHandlerRunning = null)
+        Func<bool>? isAcerModeKeyHandlerRunning = null,
+        IAudioPresetController? audioPresets = null)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _gamingWmi = gamingWmi ?? throw new ArgumentNullException(nameof(gamingWmi));
@@ -204,6 +207,7 @@ public sealed class AppRuntimeHost : IDisposable
         // Never restart the machine unless the live runtime asked for the real restarter.
         _restarter = restarter ?? new NoOpSystemRestarter();
         _modeKeySource = modeKeySource;
+        _audioPresets = audioPresets ?? UnavailableAudioPresetController.Instance;
         // Only a host that listens to the real key looks at the real Acer processes (not tests or --simulate).
         _isAcerModeKeyHandlerRunning = isAcerModeKeyHandlerRunning ??
             (modeKeySource is null ? static () => false : AcerModeKeyHandler.IsRunning);
@@ -241,7 +245,8 @@ public sealed class AppRuntimeHost : IDisposable
             processProvider,
             windowsKeyFilter,
             calibrationGuardedBattery,
-            RgbAnimationEngine);
+            RgbAnimationEngine,
+            _audioPresets);
 
         _rawInputListener.InputReceived += OnRawInputReceived;
         ModeLedDaemon.ExternalModeObserved += OnExternalEcModeObserved;
@@ -285,6 +290,9 @@ public sealed class AppRuntimeHost : IDisposable
     public ISessionDisplayWatcher SessionDisplayWatcher => _sessionWatcher;
     public IProcessSnapshotProvider ProcessProvider => _processProvider;
     public IWindowsKeyFilter WindowsKeyFilter => _windowsKeyFilter;
+
+    /// <summary>DTS:X Ultra sound modes (PredatorSense's TrueHarmony presets).</summary>
+    public IAudioPresetController AudioPresets => _audioPresets;
     public FanCurveEngine FanCurveEngine { get; }
     public ModeLedDaemon ModeLedDaemon { get; }
     public RgbAnimationEngine RgbAnimationEngine { get; }
@@ -327,7 +335,8 @@ public sealed class AppRuntimeHost : IDisposable
             sim.ReadCpuTelemetry,
             sim.ReadNvmeSmart,
             firmwareSettings: sim.FirmwareSettings,
-            restarter: sim.Restarter)
+            restarter: sim.Restarter,
+            audioPresets: sim.AudioPresets)
         {
             IsSimulated = true,
             ServiceBackupJsonPath = sim.ServiceBackupJsonPath,

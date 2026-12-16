@@ -339,7 +339,20 @@ internal static class Program
         Console.WriteLine($"CPU effective clock: {FormatOpt(cpuTelemetry.EffectiveClockMhz, " MHz")}");
         Console.WriteLine();
 
-        // 8. AcerServiceManager snapshot
+        // 8. DTS:X Ultra sound mode (read only)
+        Console.WriteLine("--- Audio: DTS:X Ultra ---");
+        var dts = new DtsAudioPresetController();
+        HardwareResult<AudioPreset> dtsPreset = dts.GetPreset();
+        Console.WriteLine(dtsPreset.IsOk
+            ? $"Sound mode:          {dtsPreset.Value.ToDisplayName()} ({(int)dtsPreset.Value})"
+            : $"Sound mode:          unavailable ({dtsPreset.Message})");
+        HardwareResult<bool> dtsOnOutput = dts.IsOnDefaultOutput();
+        Console.WriteLine(dtsOnOutput.IsOk
+            ? $"On default output:   {dtsOnOutput.Value}"
+            : $"On default output:   unknown ({dtsOnOutput.Message})");
+        Console.WriteLine();
+
+        // 9. AcerServiceManager snapshot
         Console.WriteLine("--- Services: AcerServiceManager ---");
         var serviceManager = new AcerServiceManager();
         IReadOnlyList<ServiceEntryStatus> services = serviceManager.GetStatusSnapshot();

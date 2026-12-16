@@ -48,6 +48,7 @@ public sealed class ScenarioEngine : IDisposable
     private readonly IWindowsKeyFilter _windowsKeyFilter;
     private readonly IAcerBatteryWmi? _batteryWmi;
     private readonly IRgbAnimationEngine? _rgbAnimationEngine;
+    private readonly IAudioPresetController? _audioPresets;
 
     private readonly SemaphoreSlim _operationLock = new(1, 1);
     private readonly CancellationTokenSource _disposeCts = new();
@@ -65,6 +66,10 @@ public sealed class ScenarioEngine : IDisposable
     private GpuClockOffset _appliedGpuOc = GpuClockOffset.Stock;
     private ActiveRuntimeState _state;
     private ThermalMode? _modeBeforeCurrent;
+
+    // The scenario and DTS sound mode last switched to. The sound mode is set when the scenario (or its preset)
+    // changes, not on every re-apply, so a mode picked in the DTS app afterwards isn't undone by unplugging.
+    private (string ScenarioId, AudioPreset Preset)? _appliedAudio;
     private int _suspended;
     private int _disposed;
 
@@ -78,7 +83,8 @@ public sealed class ScenarioEngine : IDisposable
         IProcessSnapshotProvider processSnapshotProvider,
         IWindowsKeyFilter windowsKeyFilter,
         IAcerBatteryWmi? batteryWmi = null,
-        IRgbAnimationEngine? rgbAnimationEngine = null)
+        IRgbAnimationEngine? rgbAnimationEngine = null,
+        IAudioPresetController? audioPresets = null)
     {
         ArgumentNullException.ThrowIfNull(gamingWmi);
         ArgumentNullException.ThrowIfNull(nvApi);
@@ -99,6 +105,7 @@ public sealed class ScenarioEngine : IDisposable
         _windowsKeyFilter = windowsKeyFilter;
         _batteryWmi = batteryWmi;
         _rgbAnimationEngine = rgbAnimationEngine;
+        _audioPresets = audioPresets;
 
         _isOnAcPower = powerPlanWatcher.IsOnAcPower;
         _state = new ActiveRuntimeState(
@@ -1013,6 +1020,13 @@ public sealed class ScenarioEngine : IDisposable
             }
         }
 
+        RecordOptionalFailure(ref firstFailure, ApplyScenarioAudioPreset(scenario));
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            return HardwareResult.Ok();
+        }
+
         ActiveRuntimeState previousState = _state;
         _activeScenarioId = scenario.Id;
         _isAutoMatchedScenario = isAutoMatched;
@@ -1049,6 +1063,27 @@ public sealed class ScenarioEngine : IDisposable
         }
 
         return firstFailure ?? HardwareResult.Ok();
+    }
+
+    private HardwareResult ApplyScenarioAudioPreset(ScenarioProfile scenario)
+    {
+        if (_audioPresets is null || scenario.AudioPreset is not { } preset)
+        {
+            _appliedAudio = null;
+            return HardwareResult.Ok();
+        }
+
+        if (_appliedAudio == (scenario.Id, preset))
+        {
+            return HardwareResult.Ok();
+        }
+
+        HardwareResult<AudioPreset> current = _audioPresets.GetPreset();
+        HardwareResult result = current.IsOk && current.Value == preset
+            ? HardwareResult.Ok()
+            : _audioPresets.SetPreset(preset);
+        _appliedAudio = result.IsOk ? (scenario.Id, preset) : null;
+        return result;
     }
 
     /// <summary>

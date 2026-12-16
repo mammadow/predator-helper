@@ -934,4 +934,47 @@ public sealed class AppConfigStoreTests : IDisposable
         Assert.Equal(new SoftwareEffectParameters(CustomKeyframes: []), new SoftwareEffectParameters(CustomKeyframes: []));
         Assert.NotEqual(new SoftwareEffectParameters(CustomKeyframes: null), new SoftwareEffectParameters(CustomKeyframes: []));
     }
+
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("\"Shooter\"", AudioPreset.Shooter)]
+    [InlineData("10", AudioPreset.Automatic)]
+    [InlineData("7", null)]
+    [InlineData("null", null)]
+    public void AudioPreset_IsReadBack_AndUnknownNumbersLeaveTheSoundModeAlone(string? json, AudioPreset? expected)
+    {
+        string configPath = Path.Combine(_tempDir, "audio", "config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        JsonNode root = JsonNode.Parse(JsonSerializer.Serialize(AppConfig.CreateDefault(), TestJsonOptions))!;
+        JsonObject gaming = root["Scenarios"]![1]!.AsObject();
+        gaming.Remove(nameof(ScenarioProfile.AudioPreset));
+        if (json is not null)
+        {
+            // A config written before this field existed has no AudioPreset at all (the null case above).
+            gaming[nameof(ScenarioProfile.AudioPreset)] = JsonNode.Parse(json);
+        }
+
+        File.WriteAllText(configPath, root.ToJsonString(TestJsonOptions));
+
+        ConfigLoadResult loaded = new AppConfigStore(configPath).Load();
+
+        Assert.False(loaded.RecoveredFromCorruption);
+        Assert.Equal(expected, loaded.Config.Scenarios[1].AudioPreset);
+    }
+
+    [Fact]
+    public void AudioPreset_SurvivesSaveAndLoad()
+    {
+        string configPath = Path.Combine(_tempDir, "audio-roundtrip", "config.json");
+        var store = new AppConfigStore(configPath);
+        AppConfig cfg = AppConfig.CreateDefault();
+        cfg = cfg with { Scenarios = [cfg.Scenarios[0] with { AudioPreset = AudioPreset.Rpg }, .. cfg.Scenarios.Skip(1)] };
+
+        Assert.True(store.Save(cfg).IsOk);
+        AppConfig loaded = store.Load().Config;
+
+        Assert.Equal(AudioPreset.Rpg, loaded.Scenarios[0].AudioPreset);
+        Assert.Null(loaded.Scenarios[1].AudioPreset);
+        Assert.Contains("\"AudioPreset\": \"Rpg\"", File.ReadAllText(configPath));
+    }
 }

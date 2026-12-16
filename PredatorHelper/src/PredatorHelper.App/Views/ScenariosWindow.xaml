@@ -145,6 +145,15 @@
                             </StackPanel>
                         </Grid>
 
+                        <StackPanel Margin="0,0,0,14">
+                            <TextBlock Text="Sound mode (DTS:X Ultra)" Style="{StaticResource LabelText}" />
+                            <ComboBox ItemsSource="{Binding AudioPresetOptions}" SelectedItem="{Binding SelectedAudioPresetOption}"
+                                      DisplayMemberPath="Label" IsEnabled="{Binding IsAudioPresetEditable}" HorizontalAlignment="Left" MinWidth="200"
+                                      AutomationProperties.Name="Sound mode"
+                                      ToolTip="PredatorSense calls these TrueHarmony presets. DTS switches to this sound mode when the scenario turns on." />
+                            <TextBlock Text="{Binding AudioPresetNote}" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+
                         <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding LockWindowsKey}" Margin="0,0,0,16">
                             <StackPanel>
                                 <TextBlock Text="Block the Windows key" />

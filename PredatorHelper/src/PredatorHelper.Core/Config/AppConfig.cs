@@ -139,6 +139,10 @@ public sealed record KeyboardLightingConfig(
     bool PauseSoftwareOnBattery = true,
     SoftwareEffectParameters? SoftwareParameters = null);
 
+/// <param name="AudioPreset">
+/// DTS:X Ultra sound mode (PredatorSense's TrueHarmony preset) to switch to with this scenario; null leaves the
+/// sound mode alone.
+/// </param>
 public sealed record ScenarioProfile(
     string Id,
     string Name,
@@ -153,7 +157,8 @@ public sealed record ScenarioProfile(
     int? RefreshRateOverrideHz,
     bool LockWindowsKey,
     List<string> LinkedExecutables,
-    bool UseFixedFanSpeed = false);
+    bool UseFixedFanSpeed = false,
+    AudioPreset? AudioPreset = null);
 
 /// <param name="AcknowledgedHardwareId">
 /// Model and BIOS (<see cref="SystemIdentity.Id"/>) the user chose to run on despite the startup

@@ -1,6 +1,7 @@
 using PredatorHelper.App.ViewModels;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.System;
 using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.Tests.App;
@@ -130,5 +131,77 @@ public sealed class ScenariosAndMonitoringViewModelTests
         Assert.True(rig.Host.StartBatteryCalibration().IsOk);
         rig.Host.Dispose();
         Assert.Contains(false, rig.BatteryWmi.CalibrationWrites);
+    }
+
+    [Fact]
+    public async Task ScenariosViewModel_SoundMode_IsSavedWithTheScenario_AndAppliedWhenItTurnsOn()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+        using var vm = new ScenariosViewModel(rig.Host, marshalToUi: a => a());
+        await vm.RefreshAudioStatusAsync();
+
+        Assert.True(vm.IsAudioPresetAvailable);
+        Assert.True(vm.IsAudioPresetEditable);
+        Assert.Contains("Custom Audio", vm.AudioPresetNote);
+        Assert.Equal("Don't change", vm.SelectedAudioPresetOption.Label);
+        Assert.Equal(9, vm.AudioPresetOptions.Count);
+
+        int gaming = vm.Scenarios.Select((s, i) => (s, i)).First(t => t.s.Id == "gaming").i;
+        vm.SelectedScenarioIndex = gaming;
+        vm.SelectedAudioPresetOption = vm.AudioPresetOptions.First(o => o.Preset == AudioPreset.Shooter);
+        Assert.True(vm.HasUnsavedChanges);
+        Assert.Equal(AudioPreset.Shooter, vm.Scenarios[gaming].AudioPreset);
+
+        Assert.True((await vm.SaveAsync()).IsOk);
+        Assert.Equal(AudioPreset.Shooter, rig.ConfigStore.Load().Config.Scenarios.First(s => s.Id == "gaming").AudioPreset);
+        Assert.Empty(rig.Audio.SetCalls);
+
+        Assert.True((await vm.UseSelectedScenarioNowAsync()).IsOk);
+        Assert.Equal([AudioPreset.Shooter], rig.Audio.SetCalls);
+
+        // Picking another scenario shows its own choice.
+        vm.SelectedScenarioIndex = vm.Scenarios.Select((s, i) => (s, i)).First(t => t.s.Id == "quiet").i;
+        Assert.Null(vm.SelectedAudioPresetOption.Preset);
+    }
+
+    [Fact]
+    public async Task ScenariosViewModel_WithoutDts_GreysTheChoiceOut_ButAStoredPresetCanBeCleared()
+    {
+        AppConfig cfg = AppConfig.CreateDefault();
+        cfg = cfg with { Scenarios = [cfg.Scenarios[0] with { AudioPreset = AudioPreset.Music }, .. cfg.Scenarios.Skip(1)] };
+        using var rig = new AppTestRig(cfg);
+        rig.Audio.Missing = true;
+        await rig.InitializeAsync();
+        using var vm = new ScenariosViewModel(rig.Host, marshalToUi: a => a());
+        await vm.RefreshAudioStatusAsync();
+
+        Assert.False(vm.IsAudioPresetAvailable);
+        Assert.Contains("isn't installed", vm.AudioPresetNote);
+
+        vm.SelectedScenarioIndex = 0;
+        Assert.True(vm.IsAudioPresetEditable);
+        vm.SelectedAudioPresetOption = vm.AudioPresetOptions[0];
+        Assert.False(vm.IsAudioPresetEditable);
+
+        vm.SelectedScenarioIndex = 1;
+        Assert.False(vm.IsAudioPresetEditable);
+    }
+
+    [Fact]
+    public void ScenariosViewModel_AudioNote_ExplainsOutputsThatDontUseDts()
+    {
+        string onSpeakers = ScenariosViewModel.DescribeAudioStatus(
+            HardwareResult<AudioPreset>.Ok(AudioPreset.Movie), HardwareResult<bool>.Ok(true));
+        string onHdmi = ScenariosViewModel.DescribeAudioStatus(
+            HardwareResult<AudioPreset>.Ok(AudioPreset.Movie), HardwareResult<bool>.Ok(false));
+        string stopped = ScenariosViewModel.DescribeAudioStatus(
+            HardwareResult<AudioPreset>.Fail(HardwareStatus.Unavailable, "The DTS audio service (DtsApo4Service) isn't running."),
+            HardwareResult<bool>.Fail(HardwareStatus.Unavailable));
+
+        Assert.StartsWith("DTS:X Ultra is on Movie now.", onSpeakers);
+        Assert.Contains("built-in speakers and headphone jack", onSpeakers);
+        Assert.Contains("doesn't go through DTS", onHdmi);
+        Assert.Contains("DtsApo4Service", stopped);
     }
 }
