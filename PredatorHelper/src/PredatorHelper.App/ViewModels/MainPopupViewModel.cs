@@ -24,11 +24,12 @@ public sealed record RefreshRateOption(int? Hz, string Label)
 
 public sealed record QuickColorSwatch(string Name, string Hex);
 
-public sealed class MainPopupViewModel : ViewModelBase, IDisposable
+public sealed class MainPopupViewModel : ViewModelBase, IConfirmingViewModel, IDisposable
 {
     private readonly AppRuntimeHost _host;
     private readonly Action<Action> _marshalToUi;
     private readonly Func<string?> _executablePathProvider;
+    private readonly Func<string, InstallLocationAssessment> _assessInstallLocation;
     private readonly string _inpoutBackupPath;
     private readonly Action _openFansGpu;
     private readonly Action _openRgbStudio;
@@ -81,7 +82,8 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         Action? openAcerServices = null,
         Func<string?>? executablePathProvider = null,
         string? inpoutBackupPath = null,
-        Action<Action>? marshalToUi = null)
+        Action<Action>? marshalToUi = null,
+        Func<string, InstallLocationAssessment>? assessInstallLocation = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _marshalToUi = UiMarshal.Resolve(marshalToUi);
@@ -91,6 +93,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
         _openMonitoring = openMonitoring ?? (() => { });
         _openAcerServices = openAcerServices ?? (() => { });
         _executablePathProvider = executablePathProvider ?? (() => Environment.ProcessPath);
+        _assessInstallLocation = assessInstallLocation ?? new InstallLocationSecurity().Assess;
         _inpoutBackupPath = inpoutBackupPath ?? AcerServiceManager.DefaultInpoutBackupPath;
 
         BlueLightLevels = [BlueLightLevel.Off, BlueLightLevel.Low, BlueLightLevel.Medium, BlueLightLevel.High];
@@ -385,6 +388,9 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             }
         }
     }
+
+    /// <summary>Asks before turning on Start with Windows from a folder that non-admin programs can change.</summary>
+    public Func<ConfirmationRequest, bool>? Confirm { get; set; }
 
     public bool AutoStartEnabled
     {
@@ -792,12 +798,20 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
     public HardwareResult SetAutoStartEnabled(bool enabled)
     {
         HardwareResult res;
+        bool declined = false;
         if (enabled)
         {
             string? exePath = _executablePathProvider();
             if (string.IsNullOrWhiteSpace(exePath))
             {
                 res = HardwareResult.Fail(HardwareStatus.Unavailable, "Cannot determine PredatorHelper executable path.");
+            }
+            else if (!ConfirmAutoStartLocation(exePath))
+            {
+                declined = true;
+                res = HardwareResult.Fail(
+                    HardwareStatus.AccessDenied,
+                    "Start with Windows was not turned on: programs without admin rights can change PredatorHelper's folder.");
             }
             else
             {
@@ -820,8 +834,43 @@ public sealed class MainPopupViewModel : ViewModelBase, IDisposable
             _isSyncing = false;
         }
 
+        if (declined)
+        {
+            SetStatus(@"Start with Windows is still off. Move PredatorHelper to C:\Program Files\PredatorHelper first.", StatusKind.Info);
+            return res;
+        }
+
         SetStatus(res, enabled ? "PredatorHelper will start with Windows." : "PredatorHelper will no longer start with Windows.");
         return res;
+    }
+
+    /// <summary>
+    /// The logon task runs PredatorHelper as administrator without a UAC prompt, so anyone who can change
+    /// its files gets admin rights at the next sign-in. Returns true when the folder is safe or the user
+    /// chooses to go ahead anyway.
+    /// </summary>
+    private bool ConfirmAutoStartLocation(string exePath)
+    {
+        InstallLocationAssessment assessment = _assessInstallLocation(exePath);
+        CrashLog.Write("AutoStart", null, assessment.Describe());
+        if (assessment.IsProtected)
+        {
+            return true;
+        }
+
+        string reason = assessment.Error is null
+            ? $"But {assessment.ExposedTo} can change {assessment.ExposedPath} without admin permission."
+            : $"PredatorHelper couldn't check who can change {assessment.InstallDirectory} ({assessment.Error}).";
+        string nl = Environment.NewLine;
+        return UserPrompt.Ask(Confirm, new ConfirmationRequest(
+            Title: "Turn on Start with Windows from this folder?",
+            Message:
+                $"Start with Windows runs PredatorHelper as administrator when you sign in, without asking first. {reason}"
+                + $" A program running under your account could swap PredatorHelper's files and get admin rights at your next sign-in."
+                + $"{nl}{nl}Safer: move the PredatorHelper folder to C:\\Program Files\\PredatorHelper, start it from there, and turn this on again.",
+            ConfirmLabel: "Turn on anyway",
+            IsDestructive: true,
+            CancelIsDefault: true));
     }
 
     public void Dispose()

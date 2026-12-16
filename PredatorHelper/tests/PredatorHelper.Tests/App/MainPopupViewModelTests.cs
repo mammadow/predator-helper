@@ -1,3 +1,4 @@
+using PredatorHelper.App.Infrastructure;
 using PredatorHelper.App.ViewModels;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
@@ -64,7 +65,10 @@ public sealed class MainPopupViewModelTests
         using var rig = new AppTestRig();
         await rig.InitializeAsync();
 
-        using var vm = new MainPopupViewModel(rig.Host, executablePathProvider: () => rig.FakeExePath);
+        using var vm = new MainPopupViewModel(
+            rig.Host,
+            executablePathProvider: () => rig.FakeExePath,
+            assessInstallLocation: ProtectedLocation);
 
         Assert.True((await vm.SetThermalModeAsync(ThermalMode.Performance)).IsOk);
         Assert.Equal(ThermalMode.Performance, vm.SelectedMode);
@@ -165,4 +169,101 @@ public sealed class MainPopupViewModelTests
         ScenarioProfile swAfter = rig.ConfigStore.Load().Config.Scenarios.First(s => s.Id == active.Id);
         Assert.Equal((byte)40, swAfter.Lighting.SoftwareBrightness);
     }
+
+    [Fact]
+    public async Task AutoStart_FromAFolderOthersCanChange_AsksFirst_AndStaysOffWhenCancelled()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+
+        var requests = new List<ConfirmationRequest>();
+        bool answer = false;
+        using var vm = new MainPopupViewModel(
+            rig.Host,
+            executablePathProvider: () => rig.FakeExePath,
+            assessInstallLocation: path => new InstallLocationAssessment(
+                IsProtected: false,
+                Path.GetDirectoryName(path)!,
+                ExposedPath: Path.GetDirectoryName(path),
+                ExposedTo: @"NT AUTHORITY\Authenticated Users"));
+        vm.Confirm = request =>
+        {
+            requests.Add(request);
+            return answer;
+        };
+
+        // The toggle in the quick panel goes through the property setter.
+        vm.AutoStartEnabled = true;
+
+        Assert.False(vm.AutoStartEnabled);
+        Assert.False(rig.TaskSchedulerBackend.Registered);
+        ConfirmationRequest asked = Assert.Single(requests);
+        Assert.True(asked.IsDestructive);
+        Assert.True(asked.CancelIsDefault);
+        Assert.Contains(@"NT AUTHORITY\Authenticated Users can change", asked.Message, StringComparison.Ordinal);
+        Assert.Contains(@"C:\Program Files\PredatorHelper", asked.Message, StringComparison.Ordinal);
+        Assert.Equal(StatusKind.Info, vm.StatusKind);
+
+        answer = true;
+        Assert.True(vm.SetAutoStartEnabled(true).IsOk);
+        Assert.True(vm.AutoStartEnabled);
+        Assert.True(rig.TaskSchedulerBackend.Registered);
+        Assert.Equal(2, requests.Count);
+    }
+
+    [Fact]
+    public async Task AutoStart_FromAProtectedFolder_DoesNotAsk_AndTurningOffSkipsTheCheck()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+
+        int checks = 0;
+        using var vm = new MainPopupViewModel(
+            rig.Host,
+            executablePathProvider: () => rig.FakeExePath,
+            assessInstallLocation: path =>
+            {
+                checks++;
+                return ProtectedLocation(path);
+            });
+        vm.Confirm = _ => throw new InvalidOperationException("Should not ask for a protected folder.");
+
+        Assert.True(vm.SetAutoStartEnabled(true).IsOk);
+        Assert.True(rig.TaskSchedulerBackend.Registered);
+        Assert.Equal(rig.FakeExePath, rig.TaskSchedulerBackend.LastDefinition?.ExecutablePath);
+
+        Assert.True(vm.SetAutoStartEnabled(false).IsOk);
+        Assert.False(rig.TaskSchedulerBackend.Registered);
+        Assert.Equal(1, checks);
+    }
+
+    [Fact]
+    public async Task AutoStart_WhenTheFolderCannotBeChecked_AsksFirst()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+
+        ConfirmationRequest? asked = null;
+        using var vm = new MainPopupViewModel(
+            rig.Host,
+            executablePathProvider: () => rig.FakeExePath,
+            assessInstallLocation: path => new InstallLocationAssessment(
+                IsProtected: false,
+                Path.GetDirectoryName(path)!,
+                Error: "Access is denied."));
+        vm.Confirm = request =>
+        {
+            asked = request;
+            return false;
+        };
+
+        Assert.False(vm.SetAutoStartEnabled(true).IsOk);
+        Assert.False(rig.TaskSchedulerBackend.Registered);
+        Assert.NotNull(asked);
+        Assert.Contains("couldn't check", asked.Message, StringComparison.Ordinal);
+        Assert.Contains("Access is denied.", asked.Message, StringComparison.Ordinal);
+    }
+
+    private static InstallLocationAssessment ProtectedLocation(string exePath) =>
+        new(IsProtected: true, Path.GetDirectoryName(exePath)!);
 }

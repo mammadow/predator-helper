@@ -32,6 +32,10 @@ Only the latest release gets security fixes.
 
 ## Known limitations
 
+- *Start with Windows* is only as safe as the folder PredatorHelper runs from. Before turning it
+  on, the app checks whether accounts without admin rights can change that folder, its files or
+  its parent folders, and warns if they can. Install to `C:\Program Files\PredatorHelper` to
+  avoid this.
 - `inpoutx64.sys` is Acer's driver, installed by PredatorSense. It lets any local program do raw
   port I/O without elevation. PredatorHelper uses it but didn't create the problem and can't fix
   it; report it to Acer. Uninstalling PredatorSense and deleting the driver removes it, but

@@ -23,7 +23,7 @@ public partial class ConfirmDialog : Window
         SourceInitialized += (_, _) => WindowChromeHelper.ApplyDarkTitleBar(this);
     }
 
-    public static bool Confirm(Window? owner, ConfirmationRequest request)
+    public static bool Confirm(Window? owner, ConfirmationRequest request, IntPtr fallbackOwnerHandle = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         ConfirmDialogResult result = Show(
@@ -33,7 +33,9 @@ public partial class ConfirmDialog : Window
             request.ConfirmLabel,
             request.CancelLabel,
             secondaryLabel: null,
-            request.IsDestructive);
+            request.IsDestructive,
+            fallbackOwnerHandle,
+            request.CancelIsDefault);
         return result == ConfirmDialogResult.Primary;
     }
 

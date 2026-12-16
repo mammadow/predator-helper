@@ -468,6 +468,9 @@ public sealed class WindowCoordinator : IDisposable
             openAcerServices: OpenAcerServices,
             inpoutBackupPath: _host.InpoutBackupPath);
 
+        // The quick panel hides when it loses focus, so its prompts are owned by the tray icon instead.
+        _popupViewModel.Confirm = request => ConfirmDialog.Confirm(null, request, _trayIcon.Handle);
+
         _popupWindow = new PopupWindow(_popupViewModel);
         _popupWindow.IsVisibleChanged += OnPopupVisibleChanged;
         return _popupWindow;
