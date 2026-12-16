@@ -58,6 +58,8 @@ internal sealed class SimulatedHardware
     public SimTaskSchedulerBackend TaskSchedulerBackend { get; } = new();
     public SimAudioPresetController AudioPresets { get; } = new();
     public SimRecycleBin RecycleBin { get; } = new();
+    public SimFrameRateSource FrameRate => _frameRate ??= new SimFrameRateSource(this);
+    private SimFrameRateSource? _frameRate;
 
     /// <summary>Stand-in for the user's app data folder, filled with junk for Quick cleanup to find.</summary>
     public string LocalAppDataDirectory => Path.Combine(SandboxDirectory, "LocalAppData");
@@ -144,6 +146,29 @@ internal sealed class SimulatedHardware
         new NvmeSmartSummary("Micron 3400 1TB (simulated)", "0", true, 46 + (int)(Wobble(40) * 3), 2),
         new NvmeSmartSummary("Samsung SSD 990 PRO 2TB (simulated)", "1", true, 41 + (int)(Wobble(55, 0.7) * 2), 0),
     ];
+
+    /// <summary>Whatever window is in front "runs" at about 144 frames per second.</summary>
+    internal sealed class SimFrameRateSource : IFrameRateSource
+    {
+        private readonly SimulatedHardware _owner;
+
+        public SimFrameRateSource(SimulatedHardware owner) => _owner = owner;
+
+        public bool IsRunning { get; private set; }
+
+        public HardwareResult Start()
+        {
+            IsRunning = true;
+            return HardwareResult.Ok();
+        }
+
+        public void Stop() => IsRunning = false;
+
+        public double? GetFramesPerSecond(int processId) =>
+            IsRunning ? Math.Round(141 + (_owner.Wobble(7) * 4)) : null;
+
+        public void Dispose() => IsRunning = false;
+    }
 
     internal sealed class SimRecycleBin : IRecycleBin
     {

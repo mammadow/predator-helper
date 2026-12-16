@@ -64,6 +64,9 @@ public sealed class AppRuntimeHost : IDisposable
     private readonly ISystemRestarter _restarter;
     private readonly IModeKeySource? _modeKeySource;
     private readonly IAudioPresetController _audioPresets;
+    private readonly Func<int, bool> _isKeyDown;
+    private readonly Func<bool> _acerOpensOverlay;
+    private readonly IFrameRateSource _frameRate;
     private readonly Func<bool> _isAcerModeKeyHandlerRunning;
     private readonly bool _ownsTelemetryResources;
     private readonly CpuTelemetryReader? _ownedCpuReader;
@@ -148,7 +151,9 @@ public sealed class AppRuntimeHost : IDisposable
             restarter: new WindowsSystemRestarter(),
             modeKeySource: live.ModeKey,
             audioPresets: new DtsAudioPresetController(),
-            quickCleanup: QuickCleanup.CreateForCurrentUser(live.ProcessProvider))
+            quickCleanup: QuickCleanup.CreateForCurrentUser(live.ProcessProvider),
+            isKeyDown: OverlayHotkey.IsKeyDownNow,
+            frameRate: new EtwFrameRateMonitor())
     {
     }
 
@@ -182,7 +187,10 @@ public sealed class AppRuntimeHost : IDisposable
         IModeKeySource? modeKeySource = null,
         Func<bool>? isAcerModeKeyHandlerRunning = null,
         IAudioPresetController? audioPresets = null,
-        QuickCleanup? quickCleanup = null)
+        QuickCleanup? quickCleanup = null,
+        Func<int, bool>? isKeyDown = null,
+        Func<bool>? acerOpensOverlay = null,
+        IFrameRateSource? frameRate = null)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _gamingWmi = gamingWmi ?? throw new ArgumentNullException(nameof(gamingWmi));
@@ -213,6 +221,12 @@ public sealed class AppRuntimeHost : IDisposable
 
         // Only the live runtime cleans the real user's folders.
         QuickCleanup = quickCleanup ?? QuickCleanup.CreateEmpty(processProvider);
+
+        // Without a key reader no modifier counts as held, so the Predator key keeps opening the popup.
+        _isKeyDown = isKeyDown ?? (static _ => false);
+        _acerOpensOverlay = acerOpensOverlay ??
+            (modeKeySource is null ? static () => false : AcerOverlay.OpensOnHotkey);
+        _frameRate = frameRate ?? new NoFrameRateSource();
         // Only a host that listens to the real key looks at the real Acer processes (not tests or --simulate).
         _isAcerModeKeyHandlerRunning = isAcerModeKeyHandlerRunning ??
             (modeKeySource is null ? static () => false : AcerModeKeyHandler.IsRunning);
@@ -301,6 +315,29 @@ public sealed class AppRuntimeHost : IDisposable
 
     /// <summary>PredatorSense's Quick Cleanup: temporary files, browser caches and the Recycle Bin.</summary>
     public QuickCleanup QuickCleanup { get; }
+
+    /// <summary>Counts games' frames for the in-game overlay; runs only while the overlay shows them.</summary>
+    public IFrameRateSource FrameRate => _frameRate;
+
+    /// <summary>
+    /// True when Ctrl + Predator key already opens PredatorSense's own overlay (Acer's service is running and
+    /// PredatorSense is installed). PredatorHelper's overlay then stays closed on that key so two don't open.
+    /// </summary>
+    public bool AcerOpensOverlay
+    {
+        get
+        {
+            try
+            {
+                return _acerOpensOverlay();
+            }
+            catch (Exception ex)
+            {
+                Trace.WriteLine($"[AppRuntimeHost] Couldn't check for PredatorSense's overlay: {ex.Message}");
+                return false;
+            }
+        }
+    }
     public FanCurveEngine FanCurveEngine { get; }
     public ModeLedDaemon ModeLedDaemon { get; }
     public RgbAnimationEngine RgbAnimationEngine { get; }
@@ -345,7 +382,9 @@ public sealed class AppRuntimeHost : IDisposable
             firmwareSettings: sim.FirmwareSettings,
             restarter: sim.Restarter,
             audioPresets: sim.AudioPresets,
-            quickCleanup: sim.CreateQuickCleanup())
+            quickCleanup: sim.CreateQuickCleanup(),
+            isKeyDown: OverlayHotkey.IsKeyDownNow,
+            frameRate: sim.FrameRate)
         {
             IsSimulated = true,
             ServiceBackupJsonPath = sim.ServiceBackupJsonPath,
@@ -357,6 +396,9 @@ public sealed class AppRuntimeHost : IDisposable
     public event Action<AppConfig>? ConfigChanged;
     public event Action<FirmwareSettingsSnapshot>? FirmwareSettingsChanged;
     public event Action? PopupToggleRequested;
+
+    /// <summary>Ctrl + Predator key: show or hide the in-game overlay.</summary>
+    public event Action? OverlayToggleRequested;
 
     public async Task<HardwareResult> InitializeAsync(CancellationToken ct = default)
     {
@@ -941,6 +983,7 @@ public sealed class AppRuntimeHost : IDisposable
         SafeRun(() => _nvApi.Dispose());
         SafeRun(() => _display.Dispose());
         SafeRun(() => _ecClient.Dispose());
+        SafeRun(() => _frameRate.Dispose());
         SafeRun(() => _configGate.Dispose());
 
         if (_ownsTelemetryResources)
@@ -1015,10 +1058,23 @@ public sealed class AppRuntimeHost : IDisposable
             global = _currentConfig.Global;
         }
 
-        if (RawInputParser.TryMatchPredatorKey(evt, global.PredatorKeyMakeCode, global.PredatorKeyFlags))
+        if (!RawInputParser.TryMatchPredatorKey(evt, global.PredatorKeyMakeCode, global.PredatorKeyFlags))
         {
-            PopupToggleRequested?.Invoke();
+            return;
         }
+
+        if (global.OverlayHotkeyEnabled && OverlayHotkey.IsOverlayChord(_isKeyDown))
+        {
+            // With Ctrl held this is the overlay key, never the popup. Acer's service may open its own overlay.
+            if (!AcerOpensOverlay)
+            {
+                OverlayToggleRequested?.Invoke();
+            }
+
+            return;
+        }
+
+        PopupToggleRequested?.Invoke();
     }
 
     /// <summary>

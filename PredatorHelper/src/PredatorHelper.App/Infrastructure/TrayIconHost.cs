@@ -83,6 +83,7 @@ public sealed class TrayIconHost : IDisposable
     public event Action? ScenariosWindowRequested;
     public event Action? AcerServicesWindowRequested;
     public event Action? CheckForUpdatesRequested;
+    public event Action? OverlayToggleRequested;
     public event Action? ExitRequested;
 
     public ThermalMode CurrentMode => _currentMode;
@@ -149,6 +150,9 @@ public sealed class TrayIconHost : IDisposable
         menu.Items.Add(CreateMenuItem("Scenarios & Hotkeys…", () => ScenariosWindowRequested?.Invoke()));
         menu.Items.Add(CreateMenuItem("Monitoring & Health…", () => MonitoringWindowRequested?.Invoke()));
         menu.Items.Add(CreateMenuItem("Acer Services & Driver…", () => AcerServicesWindowRequested?.Invoke()));
+        MenuItem overlay = CreateMenuItem("In-game overlay", () => OverlayToggleRequested?.Invoke());
+        overlay.InputGestureText = "Ctrl+Predator";
+        menu.Items.Add(overlay);
         menu.Items.Add(new Separator());
         menu.Items.Add(new MenuItem { Header = $"Version {AppInfo.DisplayVersion}", IsEnabled = false });
         menu.Items.Add(CreateMenuItem("Check for Updates…", () => CheckForUpdatesRequested?.Invoke()));

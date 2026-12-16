@@ -25,6 +25,15 @@ public enum ModeKeyBehavior
     TurboToggle,
 }
 
+/// <summary>Where the in-game overlay sits on the screen the game is on.</summary>
+public enum OverlayCorner
+{
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
 public sealed record FanCurvePoint(int TempC, int SpeedPercent);
 
 public sealed record FanCurveConfig(
@@ -178,8 +187,15 @@ public sealed record GlobalHardwareConfig(
     ushort PredatorKeyFlags,
     Dictionary<ThermalMode, ModeLedRule> ModeLedRules,
     string? AcknowledgedHardwareId = null,
-    ModeKeyBehavior ModeKeyBehavior = ModeKeyBehavior.CycleModes)
+    ModeKeyBehavior ModeKeyBehavior = ModeKeyBehavior.CycleModes,
+    bool OverlayHotkeyEnabled = true,
+    OverlayCorner OverlayCorner = OverlayCorner.TopLeft,
+    int OverlayOpacityPercent = GlobalHardwareConfig.DefaultOverlayOpacityPercent,
+    bool OverlayShowFps = true)
 {
+    public const int DefaultOverlayOpacityPercent = 85;
+    public const int MinOverlayOpacityPercent = 40;
+
     /// <summary>
     /// Parameterless JSON deserialization constructor so omitted scalar fields in partial JSON
     /// retain PHN16-71 defaults instead of falling back to CLR zero/false defaults.
@@ -200,7 +216,11 @@ public sealed record GlobalHardwareConfig(
             PredatorKeyFlags: RawInputParser.RiKeyE0,
             ModeLedRules: [],
             AcknowledgedHardwareId: null,
-            ModeKeyBehavior: ModeKeyBehavior.CycleModes)
+            ModeKeyBehavior: ModeKeyBehavior.CycleModes,
+            OverlayHotkeyEnabled: true,
+            OverlayCorner: OverlayCorner.TopLeft,
+            OverlayOpacityPercent: DefaultOverlayOpacityPercent,
+            OverlayShowFps: true)
     {
     }
 }

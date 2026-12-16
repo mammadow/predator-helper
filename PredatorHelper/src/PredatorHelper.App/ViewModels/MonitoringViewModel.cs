@@ -46,10 +46,11 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
     private PointCollection _cpuTempSparkline = [];
     private PointCollection _gpuTempSparkline = [];
 
-    public MonitoringViewModel(AppRuntimeHost host, Action<Action>? marshalToUi = null)
+    public MonitoringViewModel(AppRuntimeHost host, Action<Action>? marshalToUi = null, Action? toggleOverlay = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _marshalToUi = UiMarshal.Resolve(marshalToUi);
+        ToggleOverlayCommand = new RelayCommand(() => toggleOverlay?.Invoke(), () => toggleOverlay is not null);
 
         StartCalibrationCommand = new RelayCommand(() =>
         {
@@ -81,6 +82,9 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
 
     /// <summary>The Quick cleanup card.</summary>
     public QuickCleanupViewModel Cleanup { get; }
+
+    /// <summary>Shows or hides the in-game overlay, the same as Ctrl + Predator key.</summary>
+    public RelayCommand ToggleOverlayCommand { get; }
     public RelayCommand StartCalibrationCommand { get; }
     public RelayCommand CancelCalibrationCommand { get; }
     public RelayCommand PollCalibrationCommand { get; }

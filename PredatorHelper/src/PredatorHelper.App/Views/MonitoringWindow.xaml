@@ -39,11 +39,15 @@
 
         <!-- ===================== Header ===================== -->
         <Border Grid.Row="0" Style="{StaticResource HeaderBarStyle}">
-            <StackPanel>
-                <TextBlock Text="Monitoring &amp; health" Style="{StaticResource PageTitleText}" />
-                <TextBlock Style="{StaticResource PageSubtitleText}"
-                           Text="Live sensors, battery and SSD health, and a quick cleanup. Nothing here changes anything until you click a button." />
-            </StackPanel>
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Content="In-game overlay" Command="{Binding ToggleOverlayCommand}" Padding="14,5" VerticalAlignment="Center"
+                        ToolTip="Shows or hides a small always-on-top card with these readings and the game's frame rate. Ctrl + Predator key does the same." />
+                <StackPanel>
+                    <TextBlock Text="Monitoring &amp; health" Style="{StaticResource PageTitleText}" />
+                    <TextBlock Style="{StaticResource PageSubtitleText}" TextWrapping="Wrap"
+                               Text="Live sensors, battery and SSD health, and a quick cleanup. Nothing here changes anything until you click a button." />
+                </StackPanel>
+            </DockPanel>
         </Border>
 
         <!-- ===================== Body ===================== -->

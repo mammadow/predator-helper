@@ -31,6 +31,13 @@ internal sealed class AppTestRig : IDisposable
     public StubTaskSchedulerBackend TaskSchedulerBackend { get; } = new();
     public StubModeKeySource ModeKey { get; } = new();
     public StubAudioPresets Audio { get; } = new();
+    public StubFrameRate FrameRate { get; } = new();
+
+    /// <summary>Virtual-key codes held down, as GetAsyncKeyState would report them.</summary>
+    public HashSet<int> HeldKeys { get; } = [];
+
+    /// <summary>Stands in for PredatorSense's own overlay opening on Ctrl + Predator key.</summary>
+    public bool AcerOpensOverlay { get; set; }
 
     /// <summary>Stands in for Acer's AcerHardwareService + AcerAgentService running (they then own the Mode key).</summary>
     public bool AcerHandlesModeKey { get; set; }
@@ -105,7 +112,48 @@ internal sealed class AppTestRig : IDisposable
             restarter: Restarter,
             modeKeySource: ModeKey,
             isAcerModeKeyHandlerRunning: () => AcerHandlesModeKey,
-            audioPresets: Audio);
+            audioPresets: Audio,
+            isKeyDown: vk => HeldKeys.Contains(vk),
+            acerOpensOverlay: () => AcerOpensOverlay,
+            frameRate: FrameRate);
+    }
+
+    /// <summary>Frame counting in memory: rates per process id, and whether starting fails like it does without admin.</summary>
+    internal sealed class StubFrameRate : IFrameRateSource
+    {
+        public Dictionary<int, double> Rates { get; } = [];
+        public bool FailStart { get; set; }
+        public int StartCalls { get; private set; }
+        public int StopCalls { get; private set; }
+        public bool IsRunning { get; private set; }
+        public bool Disposed { get; private set; }
+
+        public HardwareResult Start()
+        {
+            StartCalls++;
+            if (FailStart)
+            {
+                return HardwareResult.Fail(HardwareStatus.AccessDenied, "Windows didn't start frame counting (error 5).");
+            }
+
+            IsRunning = true;
+            return HardwareResult.Ok();
+        }
+
+        public void Stop()
+        {
+            StopCalls++;
+            IsRunning = false;
+        }
+
+        public double? GetFramesPerSecond(int processId) =>
+            IsRunning && Rates.TryGetValue(processId, out double fps) ? fps : null;
+
+        public void Dispose()
+        {
+            Disposed = true;
+            IsRunning = false;
+        }
     }
 
     public Task<HardwareResult> InitializeAsync() => Host.InitializeAsync();

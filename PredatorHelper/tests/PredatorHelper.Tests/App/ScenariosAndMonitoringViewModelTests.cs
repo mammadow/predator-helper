@@ -189,6 +189,46 @@ public sealed class ScenariosAndMonitoringViewModelTests
     }
 
     [Fact]
+    public async Task ScenariosViewModel_SavesTheOverlaySettings()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+        using var vm = new ScenariosViewModel(rig.Host, marshalToUi: a => a());
+
+        Assert.True(vm.OverlayHotkeyEnabled);
+        Assert.True(vm.OverlayShowFps);
+        Assert.Equal(OverlayCorner.TopLeft, vm.OverlayCorner);
+        Assert.Equal(85, vm.OverlayOpacityPercent);
+        Assert.Equal(string.Empty, vm.OverlayNote);
+        Assert.Equal(4, vm.OverlayCornerOptions.Count);
+
+        vm.OverlayHotkeyEnabled = false;
+        vm.OverlayShowFps = false;
+        vm.OverlayCorner = OverlayCorner.BottomRight;
+        vm.OverlayOpacityPercent = 20;
+        Assert.Equal(40, vm.OverlayOpacityPercent);
+        Assert.True(vm.HasUnsavedChanges);
+
+        Assert.True((await vm.SaveAsync()).IsOk);
+        GlobalHardwareConfig saved = rig.ConfigStore.Load().Config.Global;
+        Assert.False(saved.OverlayHotkeyEnabled);
+        Assert.False(saved.OverlayShowFps);
+        Assert.Equal(OverlayCorner.BottomRight, saved.OverlayCorner);
+        Assert.Equal(40, saved.OverlayOpacityPercent);
+    }
+
+    [Fact]
+    public async Task ScenariosViewModel_SaysWhenPredatorSensesOverlayHasTheKey()
+    {
+        using var rig = new AppTestRig();
+        rig.AcerOpensOverlay = true;
+        await rig.InitializeAsync();
+        using var vm = new ScenariosViewModel(rig.Host, marshalToUi: a => a());
+
+        Assert.Contains("PredatorSense's overlay", vm.OverlayNote);
+    }
+
+    [Fact]
     public void ScenariosViewModel_AudioNote_ExplainsOutputsThatDontUseDts()
     {
         string onSpeakers = ScenariosViewModel.DescribeAudioStatus(

@@ -48,6 +48,7 @@ internal static class Program
             ProbeCommand.TestNvapiOc => RunTestNvapiOc(),
             ProbeCommand.TestEcRgb => RunTestEcRgb(),
             ProbeCommand.TestMisc => RunTestMisc(options.MiscId!.Value, options.MiscValue!.Value),
+            ProbeCommand.Fps => RunFps(options.DurationSeconds),
             _ => 1,
         };
     }
@@ -60,11 +61,57 @@ internal static class Program
         Console.WriteLine("  PredatorHelper.Probe [readonly] [--json <path>]");
         Console.WriteLine("  PredatorHelper.Probe hotkeys [seconds=15]");
         Console.WriteLine("  PredatorHelper.Probe diff-misc [seconds=15]");
+        Console.WriteLine("  PredatorHelper.Probe fps [seconds=15]   (needs admin; read-only)");
         Console.WriteLine("  PredatorHelper.Probe test-fan --yes");
         Console.WriteLine("  PredatorHelper.Probe test-battery --yes");
         Console.WriteLine("  PredatorHelper.Probe test-nvapi-oc --yes");
         Console.WriteLine("  PredatorHelper.Probe test-ec-rgb --yes");
         Console.WriteLine("  PredatorHelper.Probe test-misc <hexId> <hexVal> --yes");
+    }
+
+    /// <summary>Counts Present calls per process with the overlay's ETW session and prints the busiest ones.</summary>
+    private static int RunFps(int seconds)
+    {
+        Console.WriteLine($"=== Frame rate (ETW session \"{EtwFrameRateMonitor.SessionName}\") for {seconds} s ===");
+        using var monitor = new EtwFrameRateMonitor();
+        HardwareResult started = monitor.Start();
+        if (!started.IsOk)
+        {
+            Console.WriteLine($"Couldn't start: {started.Message}");
+            return 1;
+        }
+
+        for (int i = 0; i < seconds; i++)
+        {
+            Thread.Sleep(1000);
+            IReadOnlyDictionary<int, double> rates = monitor.GetAllFramesPerSecond();
+            string top = string.Join("  ", rates
+                .OrderByDescending(r => r.Value)
+                .Take(5)
+                .Select(r => string.Create(CultureInfo.InvariantCulture, $"{ProcessName(r.Key)}({r.Key})={r.Value:0.0}")));
+            Console.WriteLine($"{i + 1,3}s  {(top.Length == 0 ? "(no presents)" : top)}");
+        }
+
+        monitor.Stop();
+        Console.WriteLine("Stopped.");
+        return 0;
+
+        static string ProcessName(int pid)
+        {
+            try
+            {
+                using Process p = Process.GetProcessById(pid);
+                return p.ProcessName;
+            }
+            catch (ArgumentException)
+            {
+                return "?";
+            }
+            catch (InvalidOperationException)
+            {
+                return "?";
+            }
+        }
     }
 
     private static int RunReadOnly(ProbeOptions options)

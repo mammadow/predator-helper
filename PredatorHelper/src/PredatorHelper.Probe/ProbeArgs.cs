@@ -13,6 +13,7 @@ public enum ProbeCommand
     TestNvapiOc,
     TestEcRgb,
     TestMisc,
+    Fps,
 }
 
 public sealed record ProbeOptions(
@@ -134,6 +135,21 @@ public static class ProbeArgs
                     }
 
                     command = ProbeCommand.DiffMisc;
+                    break;
+
+                case "fps":
+                    if (positionals.Count > 2)
+                    {
+                        return InvalidArgs("Command 'fps' accepts at most one [seconds] argument.");
+                    }
+
+                    if (positionals.Count == 2 &&
+                        (!int.TryParse(positionals[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out durationSeconds) || durationSeconds <= 0))
+                    {
+                        return InvalidArgs($"Invalid fps duration '{positionals[1]}'. Expected a positive integer.");
+                    }
+
+                    command = ProbeCommand.Fps;
                     break;
 
                 case "test-fan":

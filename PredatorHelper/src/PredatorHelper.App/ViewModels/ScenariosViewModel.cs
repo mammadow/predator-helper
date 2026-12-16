@@ -20,6 +20,11 @@ public sealed record ModeKeyBehaviorOption(ModeKeyBehavior Behavior, string Labe
     public override string ToString() => Label;
 }
 
+public sealed record OverlayCornerOption(OverlayCorner Corner, string Label)
+{
+    public override string ToString() => Label;
+}
+
 /// <summary>A DTS:X Ultra sound mode for a scenario; a null preset leaves the sound mode alone.</summary>
 public sealed record AudioPresetOption(AudioPreset? Preset, string Label)
 {
@@ -45,6 +50,10 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         nameof(UsbChargingCutoffPercent),
         nameof(SelectedGpuModeOption),
         nameof(ModeKeyBehavior),
+        nameof(OverlayHotkeyEnabled),
+        nameof(OverlayShowFps),
+        nameof(OverlayCorner),
+        nameof(OverlayOpacityPercent),
     ];
 
     // Background/system processes that are never useful as scenario triggers.
@@ -98,6 +107,11 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     private string _firmwareNote = string.Empty;
     private ModeKeyBehavior _modeKeyBehavior = ModeKeyBehavior.CycleModes;
     private string _modeKeyNote = string.Empty;
+    private bool _overlayHotkeyEnabled = true;
+    private bool _overlayShowFps = true;
+    private OverlayCorner _overlayCorner = OverlayCorner.TopLeft;
+    private int _overlayOpacityPercent = GlobalHardwareConfig.DefaultOverlayOpacityPercent;
+    private string _overlayNote = string.Empty;
     private string _predatorKeyReadout = "MakeCode 0x0075 · E0 Flag (0x0002)";
 
     public ScenariosViewModel(AppRuntimeHost host, Action<Action>? marshalToUi = null, Action? checkForUpdates = null)
@@ -154,6 +168,14 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     [
         new(ModeKeyBehavior.CycleModes, "Mode Cycle Switching"),
         new(ModeKeyBehavior.TurboToggle, "Turbo On/Off"),
+    ];
+
+    public IReadOnlyList<OverlayCornerOption> OverlayCornerOptions { get; } =
+    [
+        new(OverlayCorner.TopLeft, "Top left"),
+        new(OverlayCorner.TopRight, "Top right"),
+        new(OverlayCorner.BottomLeft, "Bottom left"),
+        new(OverlayCorner.BottomRight, "Bottom right"),
     ];
 
     public RelayCommand AddScenarioCommand { get; }
@@ -392,6 +414,23 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
 
     /// <summary>Non-empty while Acer's services handle the Mode key, so this setting isn't used.</summary>
     public string ModeKeyNote { get => _modeKeyNote; private set => SetProperty(ref _modeKeyNote, value); }
+
+    /// <summary>Whether Ctrl + Predator key opens the in-game overlay (the tray menu always can).</summary>
+    public bool OverlayHotkeyEnabled { get => _overlayHotkeyEnabled; set => SetProperty(ref _overlayHotkeyEnabled, value); }
+
+    /// <summary>Whether the overlay counts the frame rate of the game in front (needs administrator rights).</summary>
+    public bool OverlayShowFps { get => _overlayShowFps; set => SetProperty(ref _overlayShowFps, value); }
+
+    public OverlayCorner OverlayCorner { get => _overlayCorner; set => SetProperty(ref _overlayCorner, value); }
+
+    public int OverlayOpacityPercent
+    {
+        get => _overlayOpacityPercent;
+        set => SetProperty(ref _overlayOpacityPercent, Math.Clamp(value, GlobalHardwareConfig.MinOverlayOpacityPercent, 100));
+    }
+
+    /// <summary>Non-empty while PredatorSense's own overlay opens on Ctrl + Predator key instead.</summary>
+    public string OverlayNote { get => _overlayNote; private set => SetProperty(ref _overlayNote, value); }
     public bool KeyboardTimeout30s { get => _keyboardTimeout30s; set => SetProperty(ref _keyboardTimeout30s, value); }
     public bool LcdOverdrive { get => _lcdOverdrive; set => SetProperty(ref _lcdOverdrive, value); }
 
@@ -448,6 +487,9 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         bool showOsd = ShowModeOsd, auto60 = Auto60HzOnBattery, usbOff = UsbPowerOffCharging;
         bool bootSound = BootAnimationSound, kbTimeout = KeyboardTimeout30s, overdrive = LcdOverdrive;
         ModeKeyBehavior modeKey = ModeKeyBehavior;
+        bool overlayHotkey = OverlayHotkeyEnabled, overlayFps = OverlayShowFps;
+        OverlayCorner overlayCorner = OverlayCorner;
+        int overlayOpacity = OverlayOpacityPercent;
         FirmwareSettingsChange firmwareChange = BuildFirmwareChange(_host.CurrentFirmwareSettings);
 
         MarkClean();
@@ -504,6 +546,10 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
                     KeyboardTimeout30s = kbTimeout,
                     LcdOverdrive = overdrive,
                     ModeKeyBehavior = modeKey,
+                    OverlayHotkeyEnabled = overlayHotkey,
+                    OverlayShowFps = overlayFps,
+                    OverlayCorner = overlayCorner,
+                    OverlayOpacityPercent = overlayOpacity,
                 },
                 Scenarios = merged,
             };
@@ -1017,6 +1063,13 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
             ModeKeyBehavior = cfg.Global.ModeKeyBehavior;
             ModeKeyNote = _host.AcerHandlesModeKey
                 ? "Acer's services are running, so they handle the Mode key with PredatorSense's own setting."
+                : string.Empty;
+            OverlayHotkeyEnabled = cfg.Global.OverlayHotkeyEnabled;
+            OverlayShowFps = cfg.Global.OverlayShowFps;
+            OverlayCorner = cfg.Global.OverlayCorner;
+            OverlayOpacityPercent = cfg.Global.OverlayOpacityPercent;
+            OverlayNote = _host.AcerOpensOverlay
+                ? "PredatorSense's overlay opens on Ctrl + Predator key while Acer's services run; open this one from the tray menu."
                 : string.Empty;
             LoadFirmwareFields(cfg);
             PredatorKeyReadout = $"MakeCode 0x{cfg.Global.PredatorKeyMakeCode:X4} · Flags 0x{cfg.Global.PredatorKeyFlags:X4} (E0 Hardware Trigger)";

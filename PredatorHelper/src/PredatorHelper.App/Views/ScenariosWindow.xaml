@@ -274,6 +274,35 @@
                                        Visibility="{Binding ModeKeyNote, Converter={StaticResource EmptyToCollapsed}}" />
                         </StackPanel>
                     </UniformGrid>
+                    <TextBlock Text="In-game overlay" Style="{StaticResource LabelText}" Margin="0,12,0,2" />
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding OverlayHotkeyEnabled}" Margin="0,3,24,3" VerticalAlignment="Center"
+                                  ToolTip="Shows CPU, GPU, memory, fans and the frame rate over your game. The tray menu can open it too.">
+                            <TextBlock Text="Ctrl + Predator key opens it" />
+                        </CheckBox>
+                        <CheckBox Grid.Column="1" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding OverlayShowFps}" Margin="0,3,24,3" VerticalAlignment="Center"
+                                  ToolTip="Counts frames of DirectX games through Windows event tracing, only while the overlay is showing. Vulkan and OpenGL games show no number.">
+                            <TextBlock Text="Show FPS" />
+                        </CheckBox>
+                        <ComboBox Grid.Column="2" ItemsSource="{Binding OverlayCornerOptions}" DisplayMemberPath="Label" SelectedValuePath="Corner"
+                                  SelectedValue="{Binding OverlayCorner}" MinWidth="130" Margin="0,0,24,0" VerticalAlignment="Center"
+                                  ToolTip="Corner of the screen the overlay sits in" />
+                        <DockPanel Grid.Column="3" VerticalAlignment="Center">
+                            <TextBlock DockPanel.Dock="Left" Text="Opacity" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding OverlayOpacityPercent, StringFormat={}{0} %}" Style="{StaticResource HintText}"
+                                       VerticalAlignment="Center" MinWidth="40" TextAlignment="Right" />
+                            <Slider Minimum="40" Maximum="100" Value="{Binding OverlayOpacityPercent}" SmallChange="5" LargeChange="10"
+                                    TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center" infra:SliderBehaviors.EnableMouseWheel="True" />
+                        </DockPanel>
+                    </Grid>
+                    <TextBlock Text="{Binding OverlayNote}" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap"
+                               Visibility="{Binding OverlayNote, Converter={StaticResource EmptyToCollapsed}}" />
                     <TextBlock Text="{Binding FirmwareNote}" Margin="0,6,0,0" TextWrapping="Wrap">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock" BasedOn="{StaticResource HintText}">

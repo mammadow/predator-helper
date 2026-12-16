@@ -5,6 +5,7 @@ using PredatorHelper.App.Infrastructure;
 using PredatorHelper.App.ViewModels;
 using PredatorHelper.App.Views;
 using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.System;
 using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.App.Services;
@@ -19,6 +20,8 @@ public sealed class WindowCoordinator : IDisposable
     private PopupWindow? _popupWindow;
     private IDisposable? _popupTelemetryLease;
     private OsdToastWindow? _osdToastWindow;
+    private OverlayWindow? _overlayWindow;
+    private OverlayViewModel? _overlayViewModel;
 
     private FansGpuWindow? _fansGpuWindow;
     private RgbStudioWindow? _rgbStudioWindow;
@@ -48,8 +51,10 @@ public sealed class WindowCoordinator : IDisposable
         _trayIcon.MonitoringWindowRequested += OpenMonitoring;
         _trayIcon.AcerServicesWindowRequested += OpenAcerServices;
         _trayIcon.CheckForUpdatesRequested += OnTrayCheckForUpdatesRequested;
+        _trayIcon.OverlayToggleRequested += ToggleOverlay;
 
         _host.PopupToggleRequested += OnHostPopupToggleRequested;
+        _host.OverlayToggleRequested += ToggleOverlay;
         _host.ScenarioEngine.StateChanged += OnScenarioStateChanged;
         _host.ScenarioEngine.ModeNotificationRequested += OnModeNotificationRequested;
         _host.TelemetryUpdated += OnTelemetryUpdated;
@@ -110,6 +115,26 @@ public sealed class WindowCoordinator : IDisposable
         }
     }
 
+    /// <summary>Shows or hides the in-game overlay (Ctrl + Predator key, or the tray menu).</summary>
+    public void ToggleOverlay()
+    {
+        _marshalToUi(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_overlayWindow is null)
+            {
+                _overlayViewModel = new OverlayViewModel(_host, ForegroundWindow.ProcessId);
+                _overlayWindow = new OverlayWindow(_overlayViewModel);
+            }
+
+            _overlayWindow.Toggle();
+        });
+    }
+
     public void OpenFansGpu() =>
         _marshalToUi(() => OpenOrActivate(() => _fansGpuWindow, v => _fansGpuWindow = v, () => new FansGpuWindow(new FansGpuViewModel(_host))));
 
@@ -135,7 +160,7 @@ public sealed class WindowCoordinator : IDisposable
     }
 
     public void OpenMonitoring() =>
-        _marshalToUi(() => OpenOrActivate(() => _monitoringWindow, v => _monitoringWindow = v, () => new MonitoringWindow(new MonitoringViewModel(_host))));
+        _marshalToUi(() => OpenOrActivate(() => _monitoringWindow, v => _monitoringWindow = v, () => new MonitoringWindow(new MonitoringViewModel(_host, toggleOverlay: ToggleOverlay))));
 
     public void OpenAcerServices() =>
         _marshalToUi(() => OpenOrActivate(() => _acerServicesWindow, v => _acerServicesWindow = v, () => new AcerServicesWindow(new AcerServicesViewModel(_host, _host.ServiceBackupJsonPath, _host.InpoutBackupPath))));
@@ -182,6 +207,11 @@ public sealed class WindowCoordinator : IDisposable
 
         SafeClose(_osdToastWindow);
         _osdToastWindow = null;
+
+        SafeClose(_overlayWindow);
+        _overlayWindow = null;
+        try { _overlayViewModel?.Dispose(); } catch { }
+        _overlayViewModel = null;
 
         if (_popupWindow is not null)
         {
@@ -238,8 +268,10 @@ public sealed class WindowCoordinator : IDisposable
         _trayIcon.MonitoringWindowRequested -= OpenMonitoring;
         _trayIcon.AcerServicesWindowRequested -= OpenAcerServices;
         _trayIcon.CheckForUpdatesRequested -= OnTrayCheckForUpdatesRequested;
+        _trayIcon.OverlayToggleRequested -= ToggleOverlay;
 
         _host.PopupToggleRequested -= OnHostPopupToggleRequested;
+        _host.OverlayToggleRequested -= ToggleOverlay;
         _host.ScenarioEngine.StateChanged -= OnScenarioStateChanged;
         _host.ScenarioEngine.ModeNotificationRequested -= OnModeNotificationRequested;
         _host.TelemetryUpdated -= OnTelemetryUpdated;

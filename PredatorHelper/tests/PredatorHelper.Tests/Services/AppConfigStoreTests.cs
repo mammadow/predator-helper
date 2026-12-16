@@ -977,4 +977,51 @@ public sealed class AppConfigStoreTests : IDisposable
         Assert.Null(loaded.Scenarios[1].AudioPreset);
         Assert.Contains("\"AudioPreset\": \"Rpg\"", File.ReadAllText(configPath));
     }
+
+    [Fact]
+    public void OverlaySettings_MissingFromAnOlderConfig_TakeTheDefaults()
+    {
+        string configPath = Path.Combine(_tempDir, "overlay-old", "config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        JsonNode root = JsonNode.Parse(JsonSerializer.Serialize(AppConfig.CreateDefault(), TestJsonOptions))!;
+        JsonObject global = root["Global"]!.AsObject();
+        foreach (string name in new[]
+        {
+            nameof(GlobalHardwareConfig.OverlayHotkeyEnabled), nameof(GlobalHardwareConfig.OverlayCorner),
+            nameof(GlobalHardwareConfig.OverlayOpacityPercent), nameof(GlobalHardwareConfig.OverlayShowFps),
+        })
+        {
+            Assert.True(global.Remove(name), name);
+        }
+
+        File.WriteAllText(configPath, root.ToJsonString(TestJsonOptions));
+
+        GlobalHardwareConfig loaded = new AppConfigStore(configPath).Load().Config.Global;
+
+        Assert.True(loaded.OverlayHotkeyEnabled);
+        Assert.True(loaded.OverlayShowFps);
+        Assert.Equal(OverlayCorner.TopLeft, loaded.OverlayCorner);
+        Assert.Equal(GlobalHardwareConfig.DefaultOverlayOpacityPercent, loaded.OverlayOpacityPercent);
+    }
+
+    [Theory]
+    [InlineData("10", "\"BottomRight\"", 40, OverlayCorner.BottomRight)]
+    [InlineData("150", "3", 100, OverlayCorner.BottomRight)]
+    [InlineData("70", "9", 70, OverlayCorner.TopLeft)]
+    public void OverlaySettings_OutOfRange_AreBroughtBackIntoRange(string opacityJson, string cornerJson, int opacity, OverlayCorner corner)
+    {
+        string configPath = Path.Combine(_tempDir, "overlay-range-" + Guid.NewGuid().ToString("N"), "config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        JsonNode root = JsonNode.Parse(JsonSerializer.Serialize(AppConfig.CreateDefault(), TestJsonOptions))!;
+        JsonObject global = root["Global"]!.AsObject();
+        global[nameof(GlobalHardwareConfig.OverlayOpacityPercent)] = JsonNode.Parse(opacityJson);
+        global[nameof(GlobalHardwareConfig.OverlayCorner)] = JsonNode.Parse(cornerJson);
+        File.WriteAllText(configPath, root.ToJsonString(TestJsonOptions));
+
+        ConfigLoadResult loaded = new AppConfigStore(configPath).Load();
+
+        Assert.False(loaded.RecoveredFromCorruption);
+        Assert.Equal(opacity, loaded.Config.Global.OverlayOpacityPercent);
+        Assert.Equal(corner, loaded.Config.Global.OverlayCorner);
+    }
 }
