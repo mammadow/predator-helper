@@ -48,7 +48,8 @@ app grew out of.
 - **Scenarios:** per-game profiles that switch on while a linked `.exe` is running, including the
   DTS:X Ultra sound mode (PredatorSense's TrueHarmony presets).
 - **In-game overlay:** Ctrl + Predator key shows temperatures, loads, clocks, memory, fan speeds
-  and the game's frame rate in a corner of the screen.
+  and the game's frame rate in a corner of the screen. It's a separate window that reads frame
+  timing through Windows event tracing; nothing is injected into the game.
 - **Monitoring:** CPU, GPU and fan sensors with history, battery health and calibration, SSD
   health, an 80 % charge limit, a quick cleanup of temporary files, browser caches and the
   Recycle Bin, and the BIOS version with links to driver and BIOS updates.
