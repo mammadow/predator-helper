@@ -7,9 +7,10 @@ built on these findings.
 
 In short: the current mode lives at ACPI EC offset `0x54`, and the Mode-button LED is driven
 by the keyboard lighting controller on the EC's SMBus channel D (address `0x67`). The button
-takes any of 128 preset colours and can switch between static, breathing and colour cycle
-without a flash. A custom RGB colour on the button, or a colour change without the preset
-flash, has **not** been found; section 2 lists everything that was tried.
+takes any of 128 preset colours (with a flash) and can switch between static, breathing and
+colour cycle without a flash. It also takes **any RGB colour without a flash**: three bytes in
+page `F281`, a commit and opcode `0xA0` ([Mode button RGB](#mode-button-rgb-page-f281)).
+Section 2 lists everything that was tried.
 
 Everything below was measured on the live machine: first on Linux 6.17 (`acer_wmi`
 loaded), then on Windows 11. An earlier version of these notes and tool got several
@@ -126,7 +127,8 @@ bit 7 is ignored, so 128–255 repeat 0–127 (128–135 = off, green, white, cy
 pink, orange, red). Most other codes are white or yellowish/bluish white at different
 brightness; 42, 85 and 93 are off. More repeats: green 38/84/92, pink 41/44/88,
 cyan 47/48/87/124, purple 49, orange 89, red 127, dim cyan 113. Any code 0–127 can
-be given as a number.
+be given as a number. A camera pass over 128–255 confirmed that bit 7 is ignored: 0–15 and
+128–143, measured interleaved in both orders, match within camera noise.
 
 ### LED controller behaviour (tested)
 
@@ -134,9 +136,10 @@ be given as a number.
 * **Keyboard: any RGB, instant, no flash** with `--kbd-rgb` (page F2 + opcode `0xC2`). Confirmed visually.
   It goes straight to the chip, so the BIOS doesn't remember it: after a reboot or resume
   the keyboard returns to the colour the BIOS stored.
-* **Mode button: presets only.** Page FC reads only the first data byte, as a preset number
-  (`00 FF 00` → code 0 → off). The button is not a hidden 5th entry in page F2
-  (tested: 16-byte F2 block, button unchanged).
+* **Mode button presets:** page FC reads only the first data byte, as a preset number
+  (`00 FF 00` → code 0 → off). The button is not a hidden 5th entry in page `F280`
+  (tested: 16-byte F2 block, button unchanged). Its RGB colour lives in the other bank,
+  `F281`; see [Mode button RGB](#mode-button-rgb-page-f281).
 * The flash is part of opcode `0xCD`. Page FC + data, with or without commit but
   without the `cmd 0x01` byte, does nothing. `0xCD` always plays the flash with the
   last-written preset number. Changing the page low byte (`FC80`), adding extra
@@ -172,14 +175,13 @@ be given as a number.
   no EC change beyond normal sensor noise (XRAM `0x0000–0x0FFF`, PWM `0x1800–0x184F`,
   SMBus `0x1C00–0x1C4F`; only HOBDB held the speed byte).
 
-  The **latched colour is set only by `0xCD`** (which plays the flash). FC preset + FD +
-  `E080` + `0xA0` or `0xA1` keeps the old colour, also when sent while cycling. RGB data in
-  page FC (`00 FF 00 00`) or 3 extra bytes after the F2 zones does nothing either.
-  Page FD values have no effect on the `0xCD` flash (A/B tested `00 00` vs `01 00`).
+  A preset number alone doesn't change the latched colour: FC preset + FD + `E080` + `0xA0`
+  or `0xA1` keeps the old colour, also when sent while cycling. RGB data in page FC
+  (`00 FF 00 00`) or 3 extra bytes after the F2 zones does nothing either. Page FD values
+  have no effect on the `0xCD` flash (A/B tested `00 00` vs `01 00`). The latched colour is
+  set by `0xCD` (with the flash) or written directly through page `F281` (no flash, below).
 
-  So far the only way to choose a specific button colour is `0xCD`, which flashes.
-
-  The BIOS LED-group WMI methods don't reach it either. Acer's `AcerECLightbarController.dll`
+  The BIOS LED-group WMI methods don't reach the button. Acer's `AcerECLightbarController.dll`
   drives logo/lightbar RGB with `SetGamingLEDColor` (method 12, u64 `[group, R, G, B,
   brightness, speed]`) and `SetGamingLEDBehavior` (method 10, `[group, 0, effect]`,
   `0x10001` = group 1 static). On the PHN16-71, groups 1, 2 and 4 changed nothing
@@ -200,10 +202,18 @@ be given as a number.
   `E080` and one opcode. All writes ACKed. `0xA0`: no change. `0xA1`: slow breathing in
   the stock cyan, i.e. the colour store isn't in these pages. `0xC2` with low byte `80`:
   **some keyboard zones changed**, so one of these pages also feeds the keyboard static
-  apply (not narrowed down). Untried: pages `E1–EF` and below `E0`, and opcodes `0x94–0x9F`
-  and `0xA4–0xB3` combined with RGB pages.
-  The palette has 128 presets (see the colour table above), which is the full set of
-  colours the button can be given.
+  apply (not narrowed down).
+
+  **Full sweep on camera** (2026-12, Mode LED and keyboard measured on a locked phone camera
+  after every step, so small changes the eye misses still count):
+
+  | What | Result |
+  |---|---|
+  | Every page `0080–EF81` except the commit page `E080` (479 slots), RGB pattern `FF0000`×4 + `64`, then FD + `E080` + `0xA0`, then FC preset + `0xCD` | All ACKed. **Button:** only `EE81` (off) and `EF81` (red) changed; both are 13-byte writes that run into `F2` (below). **Keyboard:** pages `0780–1A80` (low byte `80`) shift the keyboard colours, rotating R→G→B by one byte per page, so they write into the keyboard's colour buffer; the next `0xCD` puts it back. `0E81` gave one small keyboard reading that didn't repeat. |
+  | The 28 opcodes never sent before (`0x94–0x9F`, `0xA4–0xB3`), each after an FC preset + FD and after `F280` red zones + FD | All ACKed. Nothing changed on the button or the keyboard, and the controller behaved the same afterwards. |
+  | Effects | Breathing (`0xA1`, speed `00`) fades fully off and back in about 3.3 s. Colour cycle (`0xA2`): about 7.3 s per round at speed `00`, 2.8 s at `09`. On camera the cycle reads red → dark red → teal-green → dim warm pink → dim purple → dim teal; the first round starts on orange. |
+
+  Pages `F0–FF` were mostly covered by the earlier sweep, but `F281` itself had not been tried.
 
   The rest can be swept by hand with
   `sudo ./predator_i2ec --op-sweep <from> <to> [sec] --yes` (Ctrl+C when the button
@@ -219,6 +229,38 @@ be given as a number.
   `acer_gkbd/` is a small debugfs kernel module for calling these
   (`insmod acer_gkbd.ko`, then `echo "21 01" > /sys/kernel/debug/acer_gkbd/call`).
 
+### Mode button RGB (page F281)
+
+In the `81` bank the page byte works as a start address, and the Mode button's own colour
+lives at addresses `F2–F4` (R, G, B) with its brightness at `F8`. Writing them and starting the
+button's static effect shows the colour straight away, **without the `0xCD` flash** and without
+touching the keyboard:
+
+| # | Cmd | Data | Meaning |
+|---|---|---|---|
+| 1 | `0x00` word | `0xF281` | start at address F2 |
+| 2 | `0x03` block | `R G B` | button colour |
+| 3 | `0x00` word | `0xF881` | start at address F8 |
+| 4 | `0x03` block | brightness | `00` = off, full from about `0x50–0x64`; higher looks the same (probably 0–100 like the keyboard) |
+| 5 | `0x00` word | `0xE080` | commit (required) |
+| 6 | `0x01` byte | `0xA0` | button static (`0xA1` = breathing in the new colour) |
+
+Tested on camera (the minimum was narrowed down step by step):
+
+* The commit and the `0xA0`/`0xA1` opcode are both required; FD `[01, speed]` is not. Without
+  the opcode, or with `0xC2` instead, nothing changes. Steps 3–4 are optional, but a `0xCD` preset
+  resets the brightness to full, so write both every time.
+* Any colour works, including `R = 0`: e.g. `FF0000` read F12F25, `00FF00` 2BFF49, `0000FF`
+  1E38A7, `FF8000` FF9D41, `FFB770` FFB268, `400000` DA1529 (camera colours, see the
+  [palette notes](keyboard-color-calibration.md#mode-button-led) for how they were measured).
+* The colour and the brightness stay latched: a bare commit + `0xA0` keeps them, and so does
+  breathing. The next `0xCD` (a preset, which the EC sends on every mode change) overrides both,
+  so software has to re-apply the colour after a mode change.
+* The other bytes near it (`F5–F7`, `F9–FB`) changed nothing in static. A 3-byte write that
+  starts at `EF81` doesn't reach F2. Longer writes from `EF81`/`EE81` do reach it (F2 at offset
+  3/4), which is what the page sweep saw; when those writes put `00` into F8, the button went dark.
+* The same writes with low byte `80` (`F280`) are the keyboard zones, not the button.
+
 ## 3. Corrections to the old notes / tool
 
 | Old claim / behaviour | Reality |
@@ -228,3 +270,4 @@ be given as a number.
 | `--mode` writes `0x054F`/`0x0555` | Doesn't run the EC's mode-switch routine, so the LED and fans don't follow. Removed. |
 | `--restore` writes `0x1823`, `0x0A07`, `0x1610`, `0x1612`, `0x0500` | Arbitrary writes (`0x1610`/`0x1612` are GPIO-config registers for GPA0/GPA2, and `0x0500` is ACPI EC byte 0, currently `0x04`). Removed. |
 | `0x1520`/`0x1522` = SMBus channel C | The IT5570 SMBus controllers are at `0x1C00+`. |
+| The Mode button only takes the 128 presets, and only `0xCD` (with its flash) sets its colour | Page `F281` takes any RGB and `F881` the brightness; commit + `0xA0` shows it with no flash ([Mode button RGB](#mode-button-rgb-page-f281)). |

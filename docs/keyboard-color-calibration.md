@@ -148,3 +148,24 @@ relative to the brightest code, compressed by a square root so dim codes stay vi
   A phone camera sees narrow-band LED light differently from the eye, so these may look bluer in
   person than in the swatch.
 * Green (1, 38, 84, 92), red (7, 127), pink (5, 41, 44, 88) and purple (4, 49) match their names.
+* Codes 128–255 repeat 0–127 (bit 7 is ignored); a camera pass over all of them found no new colours.
+
+The button also takes **any RGB colour** through its own colour store (page `F281`, see
+[EC research](ec-research.md#mode-button-rgb-page-f281)). Measured the same way:
+
+| Bytes sent | Camera |
+|---|---|
+| `FF0000` | `F12F25` |
+| `00FF00` | `2BFF49` |
+| `0000FF` | `1E38A7` |
+| `FFFFFF` | `F2CF7D` |
+| `FF8000` | `FF9D41` |
+| `808080` | `EDAE5D` |
+| `400000` | `DA1529` |
+| `FFB770` | `FFB268` |
+
+So the button has its own white point. `FFFFFF` is already a warm white, close to the preset
+whites, and the keyboard's neutral `#FFB770` looks orange on it. The response is far from linear:
+`400000` gives about half the light of `FF0000`, and `808080` is almost as bright as `FFFFFF`. A
+correction for custom button colours would need its own measured profile, like the keyboard's;
+none has been made yet.
