@@ -9,6 +9,10 @@ namespace PredatorHelper.App.Infrastructure;
 /// </summary>
 public static class ModeVisuals
 {
+    // Frozen brushes are immutable and safe to share, so bindings don't allocate one per update.
+    private static readonly SolidColorBrush[] ModeBrushes = Enum.GetValues<ThermalMode>().Select(CreateBrush).ToArray();
+    private static readonly SolidColorBrush FallbackBrush = CreateBrush(ThermalMode.Balanced);
+
     public static Color GetColor(ThermalMode mode) => mode switch
     {
         ThermalMode.Eco => Color.FromRgb(0x22, 0xC5, 0x5E),
@@ -26,12 +30,9 @@ public static class ModeVisuals
         return 0xFF000000u | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
     }
 
-    public static SolidColorBrush GetBrush(ThermalMode mode)
-    {
-        var brush = new SolidColorBrush(GetColor(mode));
-        brush.Freeze();
-        return brush;
-    }
+    /// <summary>The mode's accent as a shared, frozen brush.</summary>
+    public static SolidColorBrush GetBrush(ThermalMode mode) =>
+        (uint)mode < (uint)ModeBrushes.Length ? ModeBrushes[(int)mode] : FallbackBrush;
 
     public static string GetDisplayName(ThermalMode mode) => mode switch
     {
@@ -65,6 +66,13 @@ public static class ModeVisuals
         ThermalMode.Turbo => 5,
         _ => 0,
     };
+
+    private static SolidColorBrush CreateBrush(ThermalMode mode)
+    {
+        var brush = new SolidColorBrush(GetColor(mode));
+        brush.Freeze();
+        return brush;
+    }
 
     public static ThermalMode? FromShortcutDigit(int digit) => digit switch
     {
