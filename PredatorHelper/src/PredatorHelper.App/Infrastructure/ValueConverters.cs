@@ -128,7 +128,7 @@ public sealed class ModeToBrushConverter : IValueConverter
         Binding.DoNothing;
 }
 
-/// <summary>Thermal mode → the tray icon as an image (the app's fan on a disc in the mode's color).</summary>
+/// <summary>Thermal mode → the tray icon as an image (the app's six-blade fan in the mode's color).</summary>
 public sealed class ModeToTrayIconConverter : IValueConverter
 {
     // Big enough for a 16 px image at 300% scaling; WPF scales it down smoothly at lower scaling.

@@ -314,47 +314,67 @@ public sealed class GuiUsabilityTests
     [InlineData(20)]
     [InlineData(24)]
     [InlineData(32)]
-    public void TrayIcon_RendersCrispModeDiscWithFanAtEverySize(int size)
+    public void TrayIcon_RendersCrispModeColoredFanAtEverySize(int size)
     {
         foreach (ThermalMode mode in new[] { ThermalMode.Eco, ThermalMode.Quiet, ThermalMode.Balanced, ThermalMode.Performance, ThermalMode.Turbo })
         {
             uint[] pixels = TrayIconHost.RenderModeIconPixels(mode, size);
             Assert.Equal(size * size, pixels.Length);
 
-            // Corners sit outside the disc and stay fully transparent.
+            // The corners lie between the blades and stay fully transparent; the hub in the middle is solid.
             Assert.Equal(0u, pixels[0]);
             Assert.Equal(0u, pixels[size - 1]);
             Assert.Equal(0u, pixels[(size - 1) * size]);
             Assert.Equal(0u, pixels[(size * size) - 1]);
+            Assert.Equal(0xFFu, pixels[((size / 2) * size) + (size / 2)] >> 24);
 
-            // Past the blade tips, the outer band of the disc is the mode color all the way round.
+            // The whole fan is the mode color, only its edges anti-aliased, on a transparent background.
             uint modeRgb = ModeVisuals.GetArgb(mode) & 0x00FFFFFF;
-            int bandPixels = 0;
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    double fromCenter = Math.Sqrt(Math.Pow(x + 0.5 - (size / 2.0), 2) + Math.Pow(y + 0.5 - (size / 2.0), 2)) / (size / 2.0);
-                    if (fromCenter is >= 0.90 and <= 0.93)
-                    {
-                        uint pixel = pixels[(y * size) + x];
-                        Assert.NotEqual(0u, pixel >> 24);
-                        Assert.Equal(modeRgb, pixel & 0x00FFFFFF);
-                        bandPixels++;
-                    }
-                }
-            }
-
-            Assert.True(bandPixels >= 8);
-
-            // The fan rotor inside is drawn dark, so it reads on the mode color on light and dark taskbars.
-            int darkPixels = pixels.Count(p => p >> 24 == 0xFF && ((p >> 16) & 0xFF) < 0x20 && ((p >> 8) & 0xFF) < 0x20 && (p & 0xFF) < 0x20);
-            Assert.InRange(darkPixels, size * size / 10, size * size / 2);
+            Assert.All(pixels.Where(p => p != 0), p => Assert.Equal(modeRgb, p & 0x00FFFFFF));
+            int solid = pixels.Count(p => p >> 24 == 0xFF);
+            Assert.InRange(solid, size * size / 4, size * size * 3 / 5);
         }
 
         Assert.NotEqual(
             TrayIconHost.RenderModeIconPixels(ThermalMode.Eco, size),
             TrayIconHost.RenderModeIconPixels(ThermalMode.Turbo, size));
+    }
+
+    [Theory]
+    [InlineData(24)]
+    [InlineData(48)]
+    public void TrayIcon_FanHasSixBladesWithGapsBetweenThem(int size)
+    {
+        uint[] pixels = TrayIconHost.RenderModeIconPixels(ThermalMode.Balanced, size);
+
+        // Going once round a circle through the middle of the blades, the fan is entered and left six times.
+        int changes = 0;
+        bool? wasInside = null;
+        bool firstInside = false;
+        for (int step = 0; step < 720; step++)
+        {
+            double angle = step * Math.PI / 360;
+            int x = (int)((size / 2.0) + (Math.Cos(angle) * size * 0.32));
+            int y = (int)((size / 2.0) + (Math.Sin(angle) * size * 0.32));
+            bool inside = pixels[(y * size) + x] >> 24 >= 0x80;
+            if (wasInside is null)
+            {
+                firstInside = inside;
+            }
+            else if (inside != wasInside)
+            {
+                changes++;
+            }
+
+            wasInside = inside;
+        }
+
+        if (wasInside != firstInside)
+        {
+            changes++;
+        }
+
+        Assert.Equal(12, changes);
     }
 
     [Fact]

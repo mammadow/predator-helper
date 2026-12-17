@@ -327,8 +327,8 @@ public sealed class TrayIconHost : IDisposable
     }
 
     /// <summary>
-    /// Draws the app's fan rotor in dark on a disc in the mode's color, at the exact tray size, so the
-    /// icon stays crisp at 125/150/200% scaling instead of being upscaled from 16 px.
+    /// Draws the app's six-blade fan in the mode's color at the exact tray size, so the icon stays crisp
+    /// at 125/150/200% scaling instead of being upscaled from 16 px.
     /// </summary>
     internal static uint[] RenderModeIconPixels(ThermalMode mode, int size) =>
         AppIconRenderer.RenderTrayIcon(size, ModeVisuals.GetArgb(mode));

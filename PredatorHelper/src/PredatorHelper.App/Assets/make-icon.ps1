@@ -4,8 +4,8 @@
     Regenerates PredatorHelper.ico and the README's icon PNG from Infrastructure/AppIconRenderer.cs.
 
 .DESCRIPTION
-    The icon is drawn in code so the exe icon and the tray icon (which the app draws at runtime in the
-    active mode's color) come from the same geometry. Run this after changing AppIconRenderer.cs:
+    The icon is drawn in code, so every size is sharp, and the app draws the tray icon (FanGlyph.cs, in
+    the active mode's color) at runtime from the same file. Run this after changing AppIconRenderer.cs:
 
         pwsh PredatorHelper/src/PredatorHelper.App/Assets/make-icon.ps1
 
@@ -27,7 +27,7 @@ $icoPath = Join-Path $PSScriptRoot 'PredatorHelper.ico'
 $pngPath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\..\docs\images\app-icon.png'))
 
 Add-Type -AssemblyName PresentationCore
-Add-Type -Path (Join-Path $PSScriptRoot '..\Infrastructure\AppIconRenderer.cs')
+Add-Type -Path (Join-Path $PSScriptRoot '..\Infrastructure\AppIconRenderer.cs'), (Join-Path $PSScriptRoot '..\Infrastructure\FanGlyph.cs')
 $renderer = [PredatorHelper.App.Infrastructure.AppIconRenderer]
 
 # 0xAARRGGBB in little-endian memory is B, G, R, A: the byte order of both BMP and Bgra32.

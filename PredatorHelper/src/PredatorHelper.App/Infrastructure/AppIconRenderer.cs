@@ -1,13 +1,14 @@
 namespace PredatorHelper.App.Infrastructure;
 
 /// <summary>
-/// Draws the PredatorHelper icon: a swept fan rotor. The app icon is a cyan rotor in a cyan ring on a
-/// dark rounded tile; the tray icon is a dark rotor on a disc in the active mode's color.
+/// Draws the PredatorHelper icons. The app icon is a cyan swept-fan rotor in a cyan ring on a dark
+/// rounded tile; the tray icon is the six-blade fan from <see cref="FanGlyph"/> in the active mode's color.
 /// </summary>
 /// <remarks>
-/// <c>Assets/make-icon.ps1</c> compiles this file on its own to write <c>Assets/PredatorHelper.ico</c>,
-/// so it must not depend on implicit usings or on other files of the app. Every size is drawn from
-/// the geometry below (no bitmap scaling), with small sizes simplified so they stay readable.
+/// <c>Assets/make-icon.ps1</c> compiles this file and <c>FanGlyph.cs</c> on their own to write
+/// <c>Assets/PredatorHelper.ico</c>, so they must not depend on implicit usings or on other files of the
+/// app. Every size is drawn from geometry (no bitmap scaling), with small sizes simplified so they stay
+/// readable.
 /// </remarks>
 public static class AppIconRenderer
 {
@@ -23,12 +24,7 @@ public static class AppIconRenderer
     private static readonly Paint Dark = new(0xFF0C0F14);
 
     /// <summary>The app icon at <paramref name="size"/> px, as straight-alpha 0xAARRGGBB pixels, top row first.</summary>
-    public static uint[] RenderAppIcon(int size) => Render(size, AccentArgb, tray: false);
-
-    /// <summary>The tray icon at <paramref name="size"/> px: a dark rotor on a disc in <paramref name="discArgb"/>.</summary>
-    public static uint[] RenderTrayIcon(int size, uint discArgb) => Render(size, discArgb, tray: true);
-
-    private static uint[] Render(int size, uint accentArgb, bool tray)
+    public static uint[] RenderAppIcon(int size)
     {
         if (size < 1)
         {
@@ -39,7 +35,7 @@ public static class AppIconRenderer
         // neighbouring shapes blend correctly.
         int grid = size <= 64 ? 8 : 4;
         double sampleCount = grid * grid;
-        var accent = new Paint(accentArgb);
+        var accent = new Paint(AccentArgb);
         var pixels = new uint[size * size];
         for (int y = 0; y < size; y++)
         {
@@ -52,7 +48,7 @@ public static class AppIconRenderer
                     {
                         double u = ((x + ((sx + 0.5) / grid)) / size * 2) - 1;
                         double v = ((y + ((sy + 0.5) / grid)) / size * 2) - 1;
-                        Paint p = tray ? SampleTray(u, v, size, accent) : SampleApp(u, v, size, accent);
+                        Paint p = SampleApp(u, v, size, accent);
                         r += p.R * p.A;
                         g += p.G * p.A;
                         b += p.B * p.A;
@@ -124,24 +120,69 @@ public static class AppIconRenderer
         return rotor.Contains(radius, angle) ? accent : tile;
     }
 
-    private static Paint SampleTray(double u, double v, int size, Paint disc)
+    /// <summary>
+    /// The tray icon at <paramref name="size"/> px: the six-blade fan in <paramref name="argb"/>'s color
+    /// on a transparent background, as straight-alpha 0xAARRGGBB pixels, top row first.
+    /// </summary>
+    public static uint[] RenderTrayIcon(int size, uint argb)
     {
-        double pixel = 2.0 / size;
-        double radius = System.Math.Sqrt((u * u) + (v * v));
-        if (radius > 1 - (0.5 * pixel))
+        if (size < 1)
         {
-            return Paint.None;
+            throw new System.ArgumentOutOfRangeException(nameof(size));
         }
 
-        double hub = 0.24;
-        if (radius <= hub)
+        // Fills FanGlyph's outline with 8 x 8 samples per pixel, one row of samples at a time: the row's
+        // crossings with the outline are sorted once, and a sample is inside when an odd number of them
+        // lie to its left. Half a pixel of margin on each side keeps the blade tips inside the icon.
+        const int grid = 8;
+        int samples = size * grid;
+        double fit = (size - 1.0) / size;
+        double[] outline = FanGlyph.Outline;
+        int points = outline.Length / 2;
+        var covered = new int[size * size];
+        var crossings = new System.Collections.Generic.List<double>();
+        for (int row = 0; row < samples; row++)
         {
-            bool hole = size >= 32 && radius <= 0.09;
-            return hole ? disc : Dark;
+            double y = ((((row + 0.5) / samples) * 2) - 1) / fit;
+            crossings.Clear();
+            for (int i = 0, j = points - 1; i < points; j = i++)
+            {
+                double yi = outline[(2 * i) + 1];
+                double yj = outline[(2 * j) + 1];
+                if ((yi <= y) != (yj <= y))
+                {
+                    double xi = outline[2 * i];
+                    double xj = outline[2 * j];
+                    crossings.Add(xi + ((y - yi) * (xj - xi) / (yj - yi)));
+                }
+            }
+
+            crossings.Sort();
+            int left = 0;
+            for (int column = 0; column < samples; column++)
+            {
+                double x = ((((column + 0.5) / samples) * 2) - 1) / fit;
+                while (left < crossings.Count && crossings[left] <= x)
+                {
+                    left++;
+                }
+
+                if ((left & 1) == 1)
+                {
+                    covered[((row / grid) * size) + (column / grid)]++;
+                }
+            }
         }
 
-        var rotor = new Rotor(blades: 3, hub: hub, tip: 0.80, sweep: 0.65, rootHalfWidth: 0.14, tipHalfWidth: 0.36);
-        return rotor.Contains(radius, System.Math.Atan2(v, u)) ? Dark : disc;
+        uint rgb = argb & 0x00FFFFFF;
+        var pixels = new uint[size * size];
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            uint alpha = (uint)System.Math.Round(255.0 * covered[i] / (grid * grid));
+            pixels[i] = alpha == 0 ? 0 : (alpha << 24) | rgb;
+        }
+
+        return pixels;
     }
 
     private static double RoundedSquareDistance(double u, double v, double half, double cornerRadius)
