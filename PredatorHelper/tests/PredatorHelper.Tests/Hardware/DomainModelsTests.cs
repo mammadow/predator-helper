@@ -73,14 +73,11 @@ public class DomainModelsTests
     }
 
     [Fact]
-    public void ModeLedPalette_ApproximateColor_FollowsThePaletteScan()
+    public void ModeLedPalette_ApproximateColor_FollowsTheCameraScan()
     {
-        // Repeats from the scan share their colour, and bit 7 is ignored.
-        Assert.Equal(ModeLedPalette.ApproximateColor(1), ModeLedPalette.ApproximateColor(38));
-        Assert.Equal(ModeLedPalette.ApproximateColor(3), ModeLedPalette.ApproximateColor(124));
-        Assert.Equal(ModeLedPalette.ApproximateColor(7), ModeLedPalette.ApproximateColor(127));
-        Assert.Equal(ModeLedPalette.ApproximateColor(8), ModeLedPalette.ApproximateColor(113));
+        // Bit 7 is ignored.
         Assert.Equal(ModeLedPalette.ApproximateColor(7), ModeLedPalette.ApproximateColor(128 + 7));
+        Assert.Equal(ModeLedPalette.ApproximateColor(3), ModeLedPalette.ApproximateColor(128 + 3));
 
         // Off codes are black.
         foreach (byte off in new byte[] { 0, 42, 85, 93, 128 })
@@ -88,14 +85,34 @@ public class DomainModelsTests
             Assert.Equal(new RgbColor(0, 0, 0), ModeLedPalette.ApproximateColor(off));
         }
 
-        // 10-20 are white getting brighter; codes the scan saw only as white stay a grey-white, not a hue.
-        RgbColor ten = ModeLedPalette.ApproximateColor(10);
-        RgbColor twenty = ModeLedPalette.ApproximateColor(20);
-        Assert.True(twenty.R > ten.R && twenty.G > ten.G && twenty.B > ten.B);
-        foreach (byte code in new byte[] { 10, 15, 20, 21, 60, 100, 120 })
+        // The stock mode colours and their repeats keep their hue family.
+        foreach (byte green in new byte[] { 1, 38, 84, 92 })
+        {
+            RgbColor c = ModeLedPalette.ApproximateColor(green);
+            Assert.True(c.G > c.R && c.G > c.B, $"code {green} should be green, got {c}");
+        }
+
+        foreach (byte red in new byte[] { 5, 7, 41, 44, 80, 88, 127 })
+        {
+            RgbColor c = ModeLedPalette.ApproximateColor(red);
+            Assert.True(c.R > 2 * c.G && c.R > c.B, $"code {red} should be red or pink, got {c}");
+        }
+
+        // The cyan codes are teal on camera: green first, then more blue than red.
+        foreach (byte cyan in new byte[] { 3, 47, 48, 124 })
+        {
+            RgbColor c = ModeLedPalette.ApproximateColor(cyan);
+            Assert.True(c.G > c.B && c.B > c.R, $"code {cyan} should be teal, got {c}");
+        }
+
+        // 9-19 are a warm white getting brighter.
+        RgbColor previous = ModeLedPalette.ApproximateColor(9);
+        for (byte code = 10; code <= 19; code++)
         {
             RgbColor c = ModeLedPalette.ApproximateColor(code);
-            Assert.True(Math.Max(c.R, Math.Max(c.G, c.B)) - Math.Min(c.R, Math.Min(c.G, c.B)) <= 12, $"code {code} should look white");
+            Assert.True(c.R > c.G && c.G > c.B, $"code {code} should be a warm white, got {c}");
+            Assert.True(c.R >= previous.R && c.G >= previous.G, $"code {code} should not be dimmer than {code - 1}");
+            previous = c;
         }
     }
 

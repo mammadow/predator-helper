@@ -84,7 +84,7 @@ public partial class App : Application
 
         _runtimeHost = simulationSandbox is not null
             ? AppRuntimeHost.CreateSimulated(simulationSandbox)
-            : new AppRuntimeHost();
+            : new AppRuntimeHost(hardware?.Identity?.Model);
 
         if (updatedFrom is not null && !simulate && Path.GetDirectoryName(Environment.ProcessPath) is { } installDirectory)
         {

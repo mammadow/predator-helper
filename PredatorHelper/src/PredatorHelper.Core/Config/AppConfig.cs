@@ -156,6 +156,10 @@ public sealed record SoftwareEffectParameters(
     }
 }
 
+/// <param name="ColorCorrection">
+/// Correct colors for the measured keyboard so the keys show the picked sRGB color (white looks white).
+/// False sends the picked bytes unchanged. Has no effect on keyboards without a measured profile.
+/// </param>
 public sealed record KeyboardLightingConfig(
     KeyboardLightingLayer ActiveLayer,
     KeyboardZones StaticZones,
@@ -164,7 +168,8 @@ public sealed record KeyboardLightingConfig(
     byte SoftwareBrightness,
     int SoftwareFpsCap = 24,
     bool PauseSoftwareOnBattery = true,
-    SoftwareEffectParameters? SoftwareParameters = null);
+    SoftwareEffectParameters? SoftwareParameters = null,
+    bool ColorCorrection = true);
 
 /// <param name="AudioPreset">
 /// DTS:X Ultra sound mode (PredatorSense's TrueHarmony preset) to switch to with this scenario; null leaves the

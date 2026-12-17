@@ -101,6 +101,101 @@ public sealed class RgbAnimationEngineTests
         Assert.Equal(new KeyboardZones(color, color, color, color, 70), engine.CurrentState.CurrentZones);
     }
 
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)] // the toggle is off: the exact picked bytes go out
+    [InlineData(false, true, false)] // unknown keyboard: no profile, nothing to correct with
+    public void ApplyLighting_HardwareStatic_CorrectsColorsOnlyWithProfileAndToggle(bool withProfile, bool toggle, bool expectCorrected)
+    {
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient();
+        KeyboardColorProfile? profile = withProfile ? KeyboardColorProfile.Phn1671 : null;
+        using var engine = new RgbAnimationEngine(
+            wmi, new FastKeyboardRgbDriver(ec), ec, timeProvider: new FakeTimeProvider(), colorProfile: profile);
+        KeyboardLightingConfig config = CreateLightingConfig(KeyboardLightingLayer.HardwareStatic, "gradient-wave") with
+        {
+            StaticZones = new KeyboardZones(
+                new RgbColor(0xFF, 0xFF, 0xFF),
+                new RgbColor(0x80, 0x80, 0x80),
+                new RgbColor(0xFF, 0x00, 0x00),
+                new RgbColor(0x00, 0x00, 0x00),
+                60),
+            ColorCorrection = toggle,
+        };
+
+        Assert.True(engine.ApplyLighting(config, isOnAcPower: true).IsOk);
+
+        KeyboardZones expected = expectCorrected
+            ? new KeyboardZones(
+                new RgbColor(0xFF, 0xB7, 0x70),
+                new RgbColor(0x3D, 0x2C, 0x1B),
+                new RgbColor(0xFF, 0x00, 0x00),
+                new RgbColor(0x00, 0x00, 0x00),
+                60)
+            : config.StaticZones;
+        Assert.Equal(expected, wmi.LastStaticZones);
+        Assert.Equal(config.StaticZones, engine.CurrentState.CurrentZones);
+        Assert.Same(profile, engine.ColorProfile);
+    }
+
+    [Fact]
+    public void ApplyLighting_FirmwareEffects_SendTheCorrectedColor()
+    {
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient();
+        using var engine = new RgbAnimationEngine(
+            wmi, new FastKeyboardRgbDriver(ec), ec, timeProvider: new FakeTimeProvider(), colorProfile: KeyboardColorProfile.Phn1671);
+        var white = new RgbColor(0xFF, 0xFF, 0xFF);
+        var neutral = new RgbColor(0xFF, 0xB7, 0x70);
+        KeyboardLightingConfig wave = CreateLightingConfig(KeyboardLightingLayer.HardwarePulsar, "gradient-wave") with
+        {
+            Pulsar = new PulsarEffectConfig(PulsarEffect.Wave, 5, 70, 1, white),
+        };
+
+        Assert.True(engine.ApplyLighting(wave, isOnAcPower: true).IsOk);
+        Assert.Equal(wave.Pulsar with { Color = neutral }, wmi.LastPulsar);
+        Assert.Equal(white, engine.CurrentState.CurrentZones.Zone1);
+
+        KeyboardLightingConfig staticEffect = wave with { Pulsar = wave.Pulsar with { Effect = PulsarEffect.Static } };
+        Assert.True(engine.ApplyLighting(staticEffect, isOnAcPower: true).IsOk);
+        Assert.Equal(new KeyboardZones(neutral, neutral, neutral, neutral, 70), wmi.LastStaticZones);
+        Assert.Equal(new KeyboardZones(white, white, white, white, 70), engine.CurrentState.CurrentZones);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SoftwareEffect_CorrectsTheFramesItWritesButPublishesTheRequestedColors(bool toggle)
+    {
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient();
+        using var engine = new RgbAnimationEngine(
+            wmi, new FastKeyboardRgbDriver(ec), ec, timeProvider: new FakeTimeProvider(), colorProfile: KeyboardColorProfile.Phn1671);
+        var picked = new RgbColor(0xFF, 0xFF, 0xFF);
+        var steadyParams = new SoftwareEffectParameters(
+            Speed: 1.0,
+            Reversed: false,
+            PrimaryColor: picked,
+            SecondaryColor: picked,
+            CustomKeyframes: [new RgbTimelineKeyframe(1000, picked, picked, picked, picked, SmoothTransition: false)]);
+        KeyboardLightingConfig config =
+            CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "custom-timeline", parameters: steadyParams) with
+            {
+                ColorCorrection = toggle,
+            };
+        var rendered = new List<KeyboardZones>();
+        engine.FrameRendered += rendered.Add;
+
+        Assert.True(engine.ApplyLighting(config, isOnAcPower: true).IsOk);
+
+        KeyboardZones published = engine.CurrentState.CurrentZones;
+        Assert.Equal(picked, published.Zone1);
+        Assert.All(rendered, frame => Assert.Equal(picked, frame.Zone1));
+        Assert.Equal(
+            toggle ? KeyboardColorCorrection.Correct(published, KeyboardColorProfile.Phn1671) : published,
+            ec.LastWrittenZones);
+    }
+
     [Fact]
     public async Task SoftwareEffect_ModeLedFlashYield_HoldsFramesFor600MsAndForcesRepaintEvenIfFrameUnchanged()
     {

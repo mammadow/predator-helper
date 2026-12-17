@@ -43,6 +43,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
     private readonly IScreenAmbientSampler? _screenSampler;
     private readonly RgbEffectRegistry _effectRegistry;
     private readonly TimeProvider _timeProvider;
+    private readonly KeyboardColorProfile? _colorProfile;
 
     private readonly object _applyGate = new();
     private readonly object _sync = new();
@@ -90,7 +91,8 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         ITypingActivitySource? typingSource = null,
         IScreenAmbientSampler? screenSampler = null,
         RgbEffectRegistry? effectRegistry = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        KeyboardColorProfile? colorProfile = null)
     {
         ArgumentNullException.ThrowIfNull(gamingWmi);
         ArgumentNullException.ThrowIfNull(rgbDriver);
@@ -106,6 +108,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         _screenSampler = screenSampler;
         _effectRegistry = effectRegistry ?? RgbEffectRegistry.CreateBuiltIn();
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _colorProfile = colorProfile;
         _startTimestampTicks = _timeProvider.GetTimestamp();
 
         if (_sessionDisplayWatcher is not null)
@@ -135,6 +138,9 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
 
     public event Action<KeyboardZones>? FrameRendered;
     public event Action<RgbEngineState>? StateChanged;
+
+    /// <summary>Measured color profile of this keyboard, or null when colors are always sent unchanged.</summary>
+    public KeyboardColorProfile? ColorProfile => _colorProfile;
 
     public HardwareResult ApplyLighting(KeyboardLightingConfig config, bool isOnAcPower)
     {
@@ -302,6 +308,20 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         }
     }
 
+    /// <summary>
+    /// Bytes for the keyboard: corrected for the measured keyboard unless the lighting asks for raw colors.
+    /// Previews and published frames keep the requested colors.
+    /// </summary>
+    private KeyboardZones ToHardware(KeyboardZones zones, KeyboardLightingConfig config) =>
+        config.ColorCorrection && _colorProfile is not null
+            ? KeyboardColorCorrection.Correct(zones, _colorProfile)
+            : zones;
+
+    private RgbColor ToHardware(RgbColor color, KeyboardLightingConfig config) =>
+        config.ColorCorrection && _colorProfile is not null
+            ? KeyboardColorCorrection.Correct(color, _colorProfile)
+            : color;
+
     private HardwareResult ApplyActiveConfiguration(bool forceSoftwareRepaint)
     {
         if (Volatile.Read(ref _disposed) != 0)
@@ -341,7 +361,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                 StopSoftwareLoop();
                 SyncCaptureSources(wantAudio: false, wantTyping: false, wantScreen: false);
 
-                result = _gamingWmi.SetKeyboardZoneColors(config.StaticZones);
+                result = _gamingWmi.SetKeyboardZoneColors(ToHardware(config.StaticZones, config));
                 pendingState = new RgbEngineState(
                     KeyboardLightingLayer.HardwareStatic,
                     config.SoftwareEffectId,
@@ -359,14 +379,15 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
 
                 // The firmware's Static effect ignores the colour in the effect call and shows the stored
                 // zone colours, so store the picked colour in all four zones (which applies Static too).
+                RgbColor pulsarColor = ToHardware(config.Pulsar.Color, config);
                 result = config.Pulsar.Effect == PulsarEffect.Static
                     ? _gamingWmi.SetKeyboardZoneColors(new KeyboardZones(
-                        config.Pulsar.Color,
-                        config.Pulsar.Color,
-                        config.Pulsar.Color,
-                        config.Pulsar.Color,
+                        pulsarColor,
+                        pulsarColor,
+                        pulsarColor,
+                        pulsarColor,
                         config.Pulsar.Brightness))
-                    : _gamingWmi.SetKeyboardPulsarEffect(config.Pulsar);
+                    : _gamingWmi.SetKeyboardPulsarEffect(config.Pulsar with { Color = pulsarColor });
                 var representative = new KeyboardZones(
                     config.Pulsar.Color,
                     config.Pulsar.Color,
@@ -413,7 +434,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                         Volatile.Read(ref _disposed) == 0)
                     {
                         KeyboardZones zeroZones = currentZones with { Brightness = 0 };
-                        _ = _rgbDriver.ApplyZones(zeroZones, waitQuietWindow: false);
+                        _ = _rgbDriver.ApplyZones(ToHardware(zeroZones, config), waitQuietWindow: false);
                         currentZones = zeroZones;
                         lock (_sync)
                         {
@@ -586,7 +607,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                 }
             }
 
-            writeRes = _rgbDriver.ApplyZones(zones, waitQuietWindow: false);
+            writeRes = _rgbDriver.ApplyZones(ToHardware(zones, config), waitQuietWindow: false);
 
             lock (_sync)
             {

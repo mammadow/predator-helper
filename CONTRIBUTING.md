@@ -27,7 +27,7 @@ Security problems go through a private report instead; see [SECURITY.md](SECURIT
 | `PredatorHelper/tests/PredatorHelper.Tests` | xUnit tests for the three .NET projects. |
 | `predator_i2ec.c`, `Makefile` | The C command-line tool for Linux and Windows. |
 | `windows/`, `acer_gkbd/` | The experiment scripts and Linux kernel module used for the research. |
-| `docs/` | [EC research notes](docs/ec-research.md), the [firmware switch map](docs/firmware-switches.md), [how PredatorSense's remaining features work](docs/predatorsense-remaining-features.md), the [predator_i2ec guide](docs/predator_i2ec.md), screenshots, and design notes. |
+| `docs/` | [EC research notes](docs/ec-research.md), the [firmware switch map](docs/firmware-switches.md), [how PredatorSense's remaining features work](docs/predatorsense-remaining-features.md), the [predator_i2ec guide](docs/predator_i2ec.md), the [keyboard colour calibration](docs/keyboard-color-calibration.md), screenshots, and design notes. |
 
 ## Building and testing
 

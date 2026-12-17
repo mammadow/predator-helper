@@ -116,6 +116,11 @@ Channel D registers (ITE layout): `0x1C35` HOSTA, `0x1C36` HOCTL, `0x1C37` HOCMD
 | 86 | `blue` | blue | – |
 | 123 | `light-blue` | light blue | – |
 
+The colours above are what the eye saw. All 128 codes were later measured on camera against the laptop
+screen's white ([keyboard colour calibration](keyboard-color-calibration.md#mode-button-led)); the codes
+called white there are a warm white, and the cyan codes lean green. PredatorHelper's previews use the
+camera values.
+
 Full scan of 21–255 by eye (`windows/palette_scan.ps1`). The palette has **128 entries**:
 bit 7 is ignored, so 128–255 repeat 0–127 (128–135 = off, green, white, cyan, purple,
 pink, orange, red). Most other codes are white or yellowish/bluish white at different

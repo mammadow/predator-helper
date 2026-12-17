@@ -113,6 +113,59 @@ public sealed class RgbStudioViewModelTests
     }
 
     [Fact]
+    public async Task ColorCorrectionToggle_SwitchesPreviewAndBytesAndIsSaved()
+    {
+        using var rig = new AppTestRig(keyboardColorProfile: KeyboardColorProfile.Phn1671);
+        await rig.InitializeAsync();
+
+        using var vm = new RgbStudioViewModel(rig.Host);
+        Assert.True(vm.IsColorCorrectionAvailable);
+        Assert.True(vm.ColorCorrection);
+        vm.SelectedLayer = KeyboardLightingLayer.HardwareStatic;
+        vm.StaticZone1Hex = "#FFFFFF";
+        vm.StaticBrightness = 100;
+
+        // Corrected: the keys show the picked white, so the preview does too.
+        Assert.Equal(System.Windows.Media.Color.FromRgb(0xFF, 0xFF, 0xFF), vm.PreviewZone1Color);
+        Assert.True((await vm.SaveLightingAsync()).IsOk);
+        Assert.Equal(new RgbColor(0xFF, 0xB7, 0x70), rig.GamingWmi.ZoneWrites[^1].Zone1);
+
+        // Raw: the exact bytes go out and the preview shows the light blue the keys really show.
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, e) => changed.Add(e.PropertyName);
+        vm.ColorCorrection = false;
+        Assert.Contains(nameof(RgbStudioViewModel.PreviewZone1Color), changed);
+        Assert.Equal(System.Windows.Media.Color.FromRgb(0xB5, 0xDE, 0xFF), vm.PreviewZone1Color);
+        Assert.True((await vm.SaveLightingAsync()).IsOk);
+        Assert.Equal(new RgbColor(0xFF, 0xFF, 0xFF), rig.GamingWmi.ZoneWrites[^1].Zone1);
+
+        ConfigLoadResult reloaded = rig.ConfigStore.Load();
+        ScenarioProfile active = reloaded.Config.Scenarios.First(s => s.Id == reloaded.Config.ActiveBaseScenarioId);
+        Assert.False(active.Lighting.ColorCorrection);
+        Assert.Equal(new RgbColor(0xFF, 0xFF, 0xFF), active.Lighting.StaticZones.Zone1);
+
+        using var reopened = new RgbStudioViewModel(rig.Host);
+        Assert.False(reopened.ColorCorrection);
+    }
+
+    [Fact]
+    public async Task ColorCorrectionToggle_IsHiddenWithoutAMeasuredKeyboard()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+
+        using var vm = new RgbStudioViewModel(rig.Host);
+        Assert.False(vm.IsColorCorrectionAvailable);
+        vm.SelectedLayer = KeyboardLightingLayer.HardwareStatic;
+        vm.StaticZone1Hex = "#FFFFFF";
+        vm.StaticBrightness = 100;
+        Assert.True((await vm.SaveLightingAsync()).IsOk);
+
+        Assert.Equal(new RgbColor(0xFF, 0xFF, 0xFF), rig.GamingWmi.ZoneWrites[^1].Zone1);
+        Assert.Equal(System.Windows.Media.Color.FromRgb(0xFF, 0xFF, 0xFF), vm.PreviewZone1Color);
+    }
+
+    [Fact]
     public async Task Preview_ShowsBrightness_AndResearchedModeLedColours()
     {
         using var rig = new AppTestRig();
@@ -127,9 +180,11 @@ public sealed class RgbStudioViewModelTests
         vm.StaticBrightness = 0;
         Assert.Equal(System.Windows.Media.Color.FromRgb(0, 0, 0), vm.PreviewZone1Color);
 
-        // Code 15 is a white in the palette scan, not a made-up hue.
+        // The preview shows the colour measured for the code: code 15 is a warm white on camera.
         vm.ModeLedCode = 15;
+        RgbColor measured = ModeLedPalette.ApproximateColor(15);
         System.Windows.Media.Color led = vm.ModeLedPreviewColor;
-        Assert.True(Math.Abs(led.R - led.G) <= 12 && Math.Abs(led.G - led.B) <= 12);
+        Assert.Equal(System.Windows.Media.Color.FromRgb(measured.R, measured.G, measured.B), led);
+        Assert.True(led.R > led.G && led.G > led.B);
     }
 }

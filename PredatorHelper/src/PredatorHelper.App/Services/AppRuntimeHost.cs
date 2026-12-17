@@ -98,8 +98,12 @@ public sealed class AppRuntimeHost : IDisposable
     private const int IdleThermalIntervalMs = 10_000;
     private const int StorageHealthIntervalMs = 30_000;
 
-    public AppRuntimeHost()
-        : this(CreateLiveRuntimeParts())
+    /// <param name="laptopModel">
+    /// Model read by the startup hardware check (<c>Win32_ComputerSystem.Model</c>). Picks the measured keyboard
+    /// color profile; null or another model sends colors unchanged.
+    /// </param>
+    public AppRuntimeHost(string? laptopModel = null)
+        : this(CreateLiveRuntimeParts(), KeyboardColorProfile.ForModel(laptopModel))
     {
     }
 
@@ -120,7 +124,8 @@ public sealed class AppRuntimeHost : IDisposable
         ITaskSchedulerBackend SchedulerBackend,
         CpuTelemetryReader CpuReader,
         BatterySmartMonitor BatteryMonitor,
-        IModeKeySource ModeKey) live)
+        IModeKeySource ModeKey) live,
+        KeyboardColorProfile? keyboardColorProfile)
         : this(
             live.ConfigStore,
             live.GamingWmi,
@@ -154,7 +159,8 @@ public sealed class AppRuntimeHost : IDisposable
             quickCleanup: QuickCleanup.CreateForCurrentUser(live.ProcessProvider),
             isKeyDown: OverlayHotkey.IsKeyDownNow,
             frameRate: new EtwFrameRateMonitor(),
-            firmwareInfo: WmiFirmwareInfoReader.Instance)
+            firmwareInfo: WmiFirmwareInfoReader.Instance,
+            keyboardColorProfile: keyboardColorProfile)
     {
     }
 
@@ -192,7 +198,8 @@ public sealed class AppRuntimeHost : IDisposable
         Func<int, bool>? isKeyDown = null,
         Func<bool>? acerOpensOverlay = null,
         IFrameRateSource? frameRate = null,
-        IFirmwareInfoReader? firmwareInfo = null)
+        IFirmwareInfoReader? firmwareInfo = null,
+        KeyboardColorProfile? keyboardColorProfile = null)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _gamingWmi = gamingWmi ?? throw new ArgumentNullException(nameof(gamingWmi));
@@ -252,7 +259,8 @@ public sealed class AppRuntimeHost : IDisposable
             sessionDisplayWatcher: sessionWatcher,
             audioProvider: audioProvider,
             typingSource: typingSource,
-            screenSampler: screenSampler);
+            screenSampler: screenSampler,
+            colorProfile: keyboardColorProfile);
 
         var calibrationGuardedBattery = new CalibrationGuardedBatteryWmi(_batteryWmi, () =>
             BatteryCalibration.CurrentStatus.Phase == BatteryCalibrationPhase.ActiveInFirmware);
@@ -391,7 +399,8 @@ public sealed class AppRuntimeHost : IDisposable
             quickCleanup: sim.CreateQuickCleanup(),
             isKeyDown: OverlayHotkey.IsKeyDownNow,
             frameRate: sim.FrameRate,
-            firmwareInfo: sim.FirmwareInfo)
+            firmwareInfo: sim.FirmwareInfo,
+            keyboardColorProfile: KeyboardColorProfile.ForModel(sim.FirmwareInfo.Read().Value?.Model))
         {
             IsSimulated = true,
             ServiceBackupJsonPath = sim.ServiceBackupJsonPath,

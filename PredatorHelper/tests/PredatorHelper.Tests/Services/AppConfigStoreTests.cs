@@ -979,6 +979,36 @@ public sealed class AppConfigStoreTests : IDisposable
     }
 
     [Fact]
+    public void KeyboardColorCorrection_IsOnForOlderConfigsAndOffSurvivesSaveAndLoad()
+    {
+        string configPath = Path.Combine(_tempDir, "color-correction", "config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        AppConfig defaults = AppConfig.CreateDefault();
+        Assert.All(defaults.Scenarios, s => Assert.True(s.Lighting.ColorCorrection));
+
+        JsonNode root = JsonNode.Parse(JsonSerializer.Serialize(defaults, TestJsonOptions))!;
+        foreach (JsonNode? scenario in root["Scenarios"]!.AsArray())
+        {
+            Assert.True(scenario!["Lighting"]!.AsObject().Remove(nameof(KeyboardLightingConfig.ColorCorrection)));
+        }
+
+        File.WriteAllText(configPath, root.ToJsonString(TestJsonOptions));
+        var store = new AppConfigStore(configPath);
+        AppConfig old = store.Load().Config;
+        Assert.All(old.Scenarios, s => Assert.True(s.Lighting.ColorCorrection));
+
+        AppConfig raw = old with
+        {
+            Scenarios = [old.Scenarios[0] with { Lighting = old.Scenarios[0].Lighting with { ColorCorrection = false } }, .. old.Scenarios.Skip(1)],
+        };
+        Assert.True(store.Save(raw).IsOk);
+        AppConfig loaded = store.Load().Config;
+
+        Assert.False(loaded.Scenarios[0].Lighting.ColorCorrection);
+        Assert.True(loaded.Scenarios[1].Lighting.ColorCorrection);
+    }
+
+    [Fact]
     public void OverlaySettings_MissingFromAnOlderConfig_TakeTheDefaults()
     {
         string configPath = Path.Combine(_tempDir, "overlay-old", "config.json");

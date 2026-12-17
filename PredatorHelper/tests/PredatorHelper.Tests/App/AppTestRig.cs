@@ -58,7 +58,7 @@ internal sealed class AppTestRig : IDisposable
 
     public AppRuntimeHost Host { get; }
 
-    public AppTestRig(AppConfig? initialConfig = null)
+    public AppTestRig(AppConfig? initialConfig = null, KeyboardColorProfile? keyboardColorProfile = null)
     {
         TempDir = Path.Combine(Path.GetTempPath(), "PredatorHelperRig_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(TempDir);
@@ -115,7 +115,8 @@ internal sealed class AppTestRig : IDisposable
             audioPresets: Audio,
             isKeyDown: vk => HeldKeys.Contains(vk),
             acerOpensOverlay: () => AcerOpensOverlay,
-            frameRate: FrameRate);
+            frameRate: FrameRate,
+            keyboardColorProfile: keyboardColorProfile);
     }
 
     /// <summary>Frame counting in memory: rates per process id, and whether starting fails like it does without admin.</summary>
