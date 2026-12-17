@@ -60,10 +60,11 @@ public sealed class QuickCleanupTests : IDisposable
     private QuickCleanup Cleanup(FakeProcesses? processes = null, FakeRecycleBin? bin = null) =>
         new(() => CleanupLocations.ForLocalAppData(LocalAppData), bin ?? new FakeRecycleBin(), processes ?? new FakeProcesses(), SafeFileDeleter.Instance, () => Now);
 
-    private static string Write(string path, int length, DateTime lastWriteUtc)
+    private static string Write(string path, int length, DateTime lastWriteUtc, DateTime? createdUtc = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllBytes(path, new byte[length]);
+        File.SetCreationTimeUtc(path, createdUtc ?? lastWriteUtc);
         File.SetLastWriteTimeUtc(path, lastWriteUtc);
         return path;
     }
@@ -99,6 +100,21 @@ public sealed class QuickCleanupTests : IDisposable
         Assert.Equal(2, result.ItemsDeleted);
         Assert.True(File.Exists(fresh));
         Assert.True(Directory.Exists(Temp));
+    }
+
+    [Fact]
+    public void TemporaryFiles_JustUnpackedWithAnOldDate_Stay()
+    {
+        // An installer extracting its files keeps their original modified dates; only the creation time is new.
+        string unpacked = Write(Path.Combine(Temp, "setup-1234", "engine.dll"), 700, lastWriteUtc: Old.AddYears(-2), createdUtc: Now.AddMinutes(-5));
+        Write(Path.Combine(Temp, "old.tmp"), 1000, Old);
+
+        CleanupEstimate estimate = Cleanup().Measure(CleanupArea.TemporaryFiles);
+        CleanupResult result = Cleanup().Clean(CleanupArea.TemporaryFiles);
+
+        Assert.Equal(1000, estimate.Bytes);
+        Assert.Equal(1, result.ItemsDeleted);
+        Assert.True(File.Exists(unpacked));
     }
 
     [Fact]
@@ -177,7 +193,7 @@ public sealed class QuickCleanupTests : IDisposable
 
         CleanupEstimate estimate = Cleanup(processes).Measure(CleanupArea.BrowserCaches);
         Assert.Equal(570, estimate.Bytes);
-        Assert.Contains("Close Google Chrome to clear its cache.", estimate.Notes);
+        Assert.Contains("Google Chrome is still running, maybe in the background; quit it fully to clear its cache.", estimate.Notes);
 
         CleanupResult result = Cleanup(processes).Clean(CleanupArea.BrowserCaches);
 

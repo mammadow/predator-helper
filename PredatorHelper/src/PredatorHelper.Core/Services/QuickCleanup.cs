@@ -5,7 +5,7 @@ namespace PredatorHelper.Core.Services;
 
 public enum CleanupArea
 {
-    /// <summary>The user's temporary folder, apart from files changed in the last day.</summary>
+    /// <summary>The user's temporary folder, apart from files created or changed in the last day.</summary>
     TemporaryFiles,
 
     /// <summary>Web caches of Edge, Chrome, Brave and Firefox, and Windows' own internet cache.</summary>
@@ -148,7 +148,7 @@ public sealed class QuickCleanup
         {
             foreach (FileInfo file in Files(folder, ct))
             {
-                if (olderThan is null || file.LastWriteTimeUtc < olderThan)
+                if (olderThan is null || LastTouchedUtc(file) < olderThan)
                 {
                     bytes += file.Length;
                     items++;
@@ -182,7 +182,7 @@ public sealed class QuickCleanup
 
             foreach (FileInfo file in Files(folder, ct))
             {
-                if (olderThan is not null && file.LastWriteTimeUtc >= olderThan)
+                if (olderThan is not null && LastTouchedUtc(file) >= olderThan)
                 {
                     continue;
                 }
@@ -236,7 +236,9 @@ public sealed class QuickCleanup
 
             if (owner.ProcessName is { } process && running.Contains(process))
             {
-                notes.Add($"Close {owner.Name} to clear its cache.");
+                // Edge's Startup boost and Chrome's "continue running background apps" keep the browser running
+                // with no window open, so say so rather than just "close it".
+                notes.Add($"{owner.Name} is still running, maybe in the background; quit it fully to clear its cache.");
                 continue;
             }
 
@@ -257,6 +259,14 @@ public sealed class QuickCleanup
             return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
     }
+
+    /// <summary>
+    /// When a file last changed or arrived. Installers and archive tools keep each file's original modified date
+    /// when they unpack it, so a file extracted a minute ago can look years old; its creation time is the moment
+    /// it was written here.
+    /// </summary>
+    internal static DateTime LastTouchedUtc(FileInfo file) =>
+        file.CreationTimeUtc > file.LastWriteTimeUtc ? file.CreationTimeUtc : file.LastWriteTimeUtc;
 
     private static IEnumerable<FileInfo> Files(string folder, CancellationToken ct)
     {

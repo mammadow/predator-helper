@@ -53,7 +53,7 @@ public sealed class QuickCleanupViewModel : ViewModelBase, IDisposable
 
         Areas =
         [
-            new(CleanupArea.TemporaryFiles, "Temporary files", "Files apps left in your temp folder, apart from ones changed in the last day."),
+            new(CleanupArea.TemporaryFiles, "Temporary files", "Files apps left in your temp folder, apart from ones created or changed in the last day."),
             new(CleanupArea.BrowserCaches, "Browser caches", "Cached web pages and images of Edge, Chrome, Brave and Firefox. Sign-ins, history and bookmarks stay."),
             new(CleanupArea.RecycleBin, "Recycle Bin", "Everything in the Recycle Bin, for good."),
         ];

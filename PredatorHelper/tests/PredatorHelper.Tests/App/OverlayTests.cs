@@ -215,6 +215,15 @@ public sealed class OverlayTests
         Assert.Equal((x, y), OverlayPlacement.GetPosition(corner, 100, 0, 1700, 1000, 300, 100, 12));
     }
 
+    [Theory]
+    [InlineData("Progman", true)]
+    [InlineData("WorkerW", true)]
+    [InlineData("UnrealWindow", false)]
+    [InlineData("Chrome_WidgetWin_1", false)]
+    [InlineData("", false)]
+    public void Placement_TreatsOnlyTheDesktopAsNotAGame(string className, bool isDesktop) =>
+        Assert.Equal(isDesktop, OverlayPlacement.IsDesktopWindowClass(className));
+
     [Fact]
     public void Placement_StaysOnAMonitorTooSmallForTheCard()
     {

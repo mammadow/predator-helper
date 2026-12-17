@@ -119,14 +119,19 @@ public partial class OverlayWindow : Window
             return;
         }
 
-        // A fullscreen game covers the taskbar, so use the whole monitor; otherwise keep clear of the taskbar.
+        // A fullscreen game covers the taskbar, so use the whole monitor; otherwise keep clear of the taskbar. The
+        // desktop also covers the whole monitor but leaves the taskbar showing.
         bool foregroundIsFullscreen = foreground != 0
+            && !OverlayPlacement.IsDesktopWindowClass(ClassName(foreground))
             && NativeMethods.GetWindowRect(foreground, out NativeMethods.Rect fg)
             && fg.Left <= info.rcMonitor.Left && fg.Top <= info.rcMonitor.Top
             && fg.Right >= info.rcMonitor.Right && fg.Bottom >= info.rcMonitor.Bottom;
         NativeMethods.Rect area = foregroundIsFullscreen ? info.rcMonitor : info.rcWork;
 
-        uint dpi = NativeMethods.GetDpiForWindow(hwnd);
+        // The monitor the card is moving to, which may be scaled differently from the one it's on.
+        uint dpi = NativeMethods.GetDpiForMonitor(monitor, NativeMethods.MdtEffectiveDpi, out uint dpiX, out _) == 0
+            ? dpiX
+            : NativeMethods.GetDpiForWindow(hwnd);
         int margin = (int)Math.Round(MarginDip * (dpi == 0 ? 96 : dpi) / 96.0);
         (int x, int y) = OverlayPlacement.GetPosition(
             _viewModel.Corner,
@@ -139,8 +144,23 @@ public partial class OverlayWindow : Window
             NativeMethods.SwpNoSize | NativeMethods.SwpNoActivate | NativeMethods.SwpNoOwnerZOrder);
     }
 
+    private static string ClassName(nint hwnd)
+    {
+        var buffer = new char[64];
+        int length = NativeMethods.GetClassName(hwnd, buffer, buffer.Length);
+        return length > 0 ? new string(buffer, 0, length) : string.Empty;
+    }
+
     private static class NativeMethods
     {
+        public const int MdtEffectiveDpi = 0;
+
+        [DllImport("shcore.dll")]
+        public static extern int GetDpiForMonitor(nint hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+        [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)]
+        public static extern int GetClassName(nint hWnd, char[] lpClassName, int nMaxCount);
+
         public const uint MonitorDefaultToNearest = 2;
         public const uint SwpNoSize = 0x0001;
         public const uint SwpNoActivate = 0x0010;
@@ -194,6 +214,9 @@ public partial class OverlayWindow : Window
 /// <summary>Where the overlay goes inside a monitor's area, in pixels.</summary>
 public static class OverlayPlacement
 {
+    /// <summary>The window classes of the desktop behind all windows (wallpaper and icons).</summary>
+    public static bool IsDesktopWindowClass(string className) => className is "Progman" or "WorkerW";
+
     public static (int X, int Y) GetPosition(
         OverlayCorner corner, int left, int top, int right, int bottom, int width, int height, int margin)
     {
