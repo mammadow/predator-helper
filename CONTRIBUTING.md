@@ -23,10 +23,11 @@ Security problems go through a private report instead; see [SECURITY.md](SECURIT
 | `PredatorHelper/src/PredatorHelper.Core` | Hardware access (BIOS WMI, EC over `inpoutx64`, NVAPI, Windows APIs), config, and the engines for modes, fans, lighting and scenarios. No UI. |
 | `PredatorHelper/src/PredatorHelper.App` | WPF tray app: views, view models, tray icon, and the simulated hardware behind `--simulate` (`Services/Simulation`). |
 | `PredatorHelper/src/PredatorHelper.Probe` | Console tool for checking hardware paths on a real PHN16-71 (`readonly` by default; write tests need `--yes`). |
-| `PredatorHelper/tests/PredatorHelper.Tests` | xUnit tests for all three projects. |
+| `PredatorHelper/src/PredatorHelper.Launcher` | `PredatorHelperLauncher.exe`, the small C program the *Start with Windows* task runs. It clears .NET environment variables before starting the app. Has its own C tests. |
+| `PredatorHelper/tests/PredatorHelper.Tests` | xUnit tests for the three .NET projects. |
 | `predator_i2ec.c`, `Makefile` | The C command-line tool for Linux and Windows. |
 | `windows/`, `acer_gkbd/` | The experiment scripts and Linux kernel module used for the research. |
-| `docs/` | [EC research notes](docs/ec-research.md), the [predator_i2ec guide](docs/predator_i2ec.md), screenshots, and design notes. |
+| `docs/` | [EC research notes](docs/ec-research.md), the [firmware switch map](docs/firmware-switches.md), [how PredatorSense's remaining features work](docs/predatorsense-remaining-features.md), the [predator_i2ec guide](docs/predator_i2ec.md), screenshots, and design notes. |
 
 ## Building and testing
 
@@ -45,19 +46,21 @@ dotnet run --project PredatorHelper/src/PredatorHelper.App -- --simulate
 - The tests use fakes and simulated hardware only. They never touch WMI, the EC, NVAPI, Windows
   services or scheduled tasks, and they must stay that way.
 
-### predator_i2ec
+### predator_i2ec and the launcher
 
 ```bash
-make            # Linux, gcc
-mingw32-make    # Windows, MinGW-w64
+make            # predator_i2ec on Linux, gcc
+mingw32-make    # predator_i2ec on Windows, MinGW-w64
+mingw32-make -C PredatorHelper/src/PredatorHelper.Launcher test   # build and test the launcher
 ```
 
 ## Pull requests
 
 - Keep each pull request to one topic and describe how you tested it. Say whether you ran it on a
   real laptop (model and BIOS version) or only in `--simulate`.
-- CI must pass: the C tool builds on Linux and Windows, and the .NET solution builds in Release
-  with **zero warnings** (`-warnaserror`) and passes every test.
+- CI must pass: the C tool builds on Linux and Windows, the launcher builds and passes its tests,
+  and the .NET solution builds in Release with **zero warnings** (`-warnaserror`) and passes every
+  test. CodeQL also scans each pull request; fix or explain any alert it raises.
 - Add or update tests for changes to engines, config handling and view models.
 - Update the docs when behaviour changes: [PredatorHelper/README.md](PredatorHelper/README.md)
   for the app, [docs/predator_i2ec.md](docs/predator_i2ec.md) for the C tool, and
