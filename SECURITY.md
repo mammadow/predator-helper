@@ -34,6 +34,15 @@ Only the latest release gets security fixes.
   session the in-game overlay uses to count frames
 - release artifacts and the CI/release workflows
 
+## How releases and code are checked
+
+- Every release zip is listed in `SHA256SUMS.txt` and has a build attestation:
+  `gh attestation verify <file> --repo mammadow/predator-helper` proves it was built by this
+  repository's release workflow from the tagged commit.
+- CodeQL scans the C# app, the C tools and the workflows on every pull request, every push to
+  `main` and once a week. Findings appear in the repository's Security tab.
+- Release tags are signed (`git tag -v v2.3.0`).
+
 ## Known limitations
 
 - *Start with Windows* is only as safe as the folder PredatorHelper runs from. Before turning it
