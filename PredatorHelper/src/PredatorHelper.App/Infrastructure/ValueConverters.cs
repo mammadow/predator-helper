@@ -142,7 +142,7 @@ public sealed class ModeToTrayIconConverter : IValueConverter
         ThermalMode mode = value is ThermalMode m ? m : ThermalMode.Balanced;
         if (!Cache.TryGetValue(mode, out BitmapSource? image))
         {
-            uint[] pixels = AppIconRenderer.RenderTrayIcon(RenderSize, ModeVisuals.GetArgb(mode));
+            uint[] pixels = TrayIconRenderer.Render(RenderSize, ModeVisuals.GetArgb(mode));
             image = BitmapSource.Create(RenderSize, RenderSize, 96, 96, PixelFormats.Bgra32, null, pixels, RenderSize * 4);
             image.Freeze();
             Cache[mode] = image;

@@ -57,6 +57,15 @@ public sealed class ValueConverterTests
     }
 
     [Theory]
+    [InlineData(ThermalMode.Quiet, "#FFFFFF")]
+    [InlineData(ThermalMode.Balanced, "#1DBBFF")]
+    [InlineData(ThermalMode.Performance, "#7D5BF0")]
+    [InlineData(ThermalMode.Turbo, "#FF00E1")]
+    [InlineData(ThermalMode.Eco, "#1EFF94")]
+    public void ModeVisuals_UsePredatorSenseColours(ThermalMode mode, string hex) =>
+        Assert.Equal((Color)ColorConverter.ConvertFromString(hex), ModeVisuals.GetColor(mode));
+
+    [Theory]
     [InlineData(0)]
     [InlineData(6)]
     [InlineData(-1)]

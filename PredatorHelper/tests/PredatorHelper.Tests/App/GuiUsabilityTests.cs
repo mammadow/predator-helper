@@ -377,6 +377,35 @@ public sealed class GuiUsabilityTests
         Assert.Equal(12, changes);
     }
 
+    [Theory]
+    [InlineData(16)]
+    [InlineData(24)]
+    [InlineData(32)]
+    public void TrayIcon_OnLightTaskbar_WhiteFanGetsADarkEdge(int size)
+    {
+        uint[] plain = TrayIconHost.RenderModeIconPixels(ThermalMode.Quiet, size);
+        uint[] outlined = TrayIconHost.RenderModeIconPixels(ThermalMode.Quiet, size, lightTaskbar: true);
+
+        // On a dark taskbar the white fan needs no edge: every pixel is white, only the alpha varies.
+        Assert.All(plain.Where(p => p != 0), p => Assert.Equal(0xFFFFFFu, p & 0x00FFFFFF));
+
+        // On a light one it keeps its white body and gains a dark edge, still inside the icon's corners.
+        Assert.Equal(0u, outlined[0]);
+        Assert.Equal(0u, outlined[(size * size) - 1]);
+        int white = outlined.Count(p => p == 0xFFFFFFFF);
+        int dark = outlined.Count(p => p >> 24 >= 0x80 && ((p >> 16) & 0xFF) < 0x40 && ((p >> 8) & 0xFF) < 0x40 && (p & 0xFF) < 0x40);
+        Assert.True(white >= size * size / 10, $"{white} white pixels at {size} px");
+        Assert.True(dark >= size * 2, $"{dark} dark edge pixels at {size} px");
+    }
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(0, false)]
+    [InlineData(null, false)]
+    [InlineData("1", false)]
+    public void TrayIcon_FollowsTheSystemLightThemeValue(object? value, bool light) =>
+        Assert.Equal(light, TrayIconHost.IsLightTheme(value));
+
     [Fact]
     public async Task SimulatedRuntime_InitializesInsideSandboxOnly()
     {

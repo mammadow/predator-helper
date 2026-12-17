@@ -24,7 +24,7 @@ Lightweight `.NET 10` WPF system-tray utility built for the **Acer Predator Heli
 
 ## Using PredatorHelper
 
-Left-click the tray icon (its color matches the active mode) to open the quick panel. Everything you use daily lives there; the tiles at the bottom open the detailed editors and show or hide the in-game overlay.
+Left-click the tray icon, a fan in the active mode's color, to open the quick panel. The modes use PredatorSense's colors: white Quiet, blue Balanced, purple Performance, magenta Turbo and mint Eco. On a light taskbar the fan gets a dark edge so white and mint stay visible. Everything you use daily lives there; the tiles at the bottom open the detailed editors and show or hide the in-game overlay.
 
 - **Quick panel:** live CPU/GPU/fan/battery tiles, the five performance modes (press **1–5** while the panel is open), fan presets, keyboard lighting on/off with brightness and quick colors, refresh rate, blue light, 80% charge limit, and Start with Windows. **Esc** hides it.
 - **Fans & GPU:** pick **Auto**, **Max**, **Curve** (drag points on the temperature → speed charts) or **Fixed** (constant CPU/GPU speeds, 20% minimum), plus per-mode GPU clock offsets (the editor opens on the active mode). The overheat safety (fans to 100% at 95 °C CPU / 86 °C GPU) covers both Curve and Fixed.

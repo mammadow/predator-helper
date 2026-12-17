@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using Microsoft.Win32;
 using PredatorHelper.Core.Hardware;
 
 namespace PredatorHelper.App.Infrastructure;
@@ -15,6 +16,7 @@ public sealed class TrayIconHost : IDisposable
     private const int WmLButtonUp = 0x0202;
     private const int WmRButtonUp = 0x0205;
     private const int WmContextMenu = 0x007B;
+    private const int WmSettingChange = 0x001A;
 
     private const uint NimAdd = 0x00000000;
     private const uint NimModify = 0x00000001;
@@ -40,6 +42,7 @@ public sealed class TrayIconHost : IDisposable
     private ThermalMode _currentMode = ThermalMode.Balanced;
     private ContextMenu? _contextMenu;
     private bool _iconAdded;
+    private bool _lightTaskbar;
     private int _disposed;
 
     public TrayIconHost(string appTitle = "PredatorHelper")
@@ -66,6 +69,10 @@ public sealed class TrayIconHost : IDisposable
             // The app runs elevated; let the (non-elevated) shell's broadcast through UIPI.
             _ = Win32TrayNative.ChangeWindowMessageFilterEx(_hwndSource.Handle, (uint)_taskbarCreatedMessage, MsgFltAllow, 0);
         }
+
+        // Windows announces a light/dark theme switch with WM_SETTINGCHANGE "ImmersiveColorSet".
+        _ = Win32TrayNative.ChangeWindowMessageFilterEx(_hwndSource.Handle, WmSettingChange, MsgFltAllow, 0);
+        _lightTaskbar = TaskbarUsesLightTheme();
 
         _currentIconHandle = GetOrCreateModeIcon(_currentMode);
         UpdateNotifyIcon(NimAdd);
@@ -245,6 +252,12 @@ public sealed class TrayIconHost : IDisposable
             return 0;
         }
 
+        if (msg == WmSettingChange && lParam != 0 && Marshal.PtrToStringUni(lParam) == "ImmersiveColorSet")
+        {
+            OnColorSchemeChanged();
+            return 0;
+        }
+
         if (msg == CallbackMessageId)
         {
             int mouseMsg = (int)(lParam.ToInt64() & 0xFFFF);
@@ -290,6 +303,54 @@ public sealed class TrayIconHost : IDisposable
         return text.Length <= 120 ? text : text[..120];
     }
 
+    // A light taskbar needs the fan's dark edge (Quiet's white fan would vanish without it), so the
+    // icons are drawn again when the theme switches.
+    private void OnColorSchemeChanged()
+    {
+        bool light = TaskbarUsesLightTheme();
+        if (light == _lightTaskbar)
+        {
+            return;
+        }
+
+        _lightTaskbar = light;
+        nint[] previous = [.. _iconCache.Values];
+        _iconCache.Clear();
+        _currentIconHandle = GetOrCreateModeIcon(_currentMode);
+        if (_iconAdded)
+        {
+            // The shell keeps its own copy of the icon, so the old handles can go once it has the new one.
+            UpdateNotifyIcon(NimModify);
+        }
+
+        foreach (nint icon in previous)
+        {
+            if (icon != 0)
+            {
+                _ = Win32TrayNative.DestroyIcon(icon);
+            }
+        }
+    }
+
+    private static bool TaskbarUsesLightTheme()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            return IsLightTheme(key?.GetValue("SystemUsesLightTheme"));
+        }
+        catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or System.IO.IOException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Reads Windows' SystemUsesLightTheme value, which the taskbar follows: 1 is light, anything else
+    /// (or no value, as before Windows 10 1903, whose taskbar was always dark) is dark.
+    /// </summary>
+    internal static bool IsLightTheme(object? systemUsesLightTheme) => systemUsesLightTheme is int flag && flag != 0;
+
     private nint GetOrCreateModeIcon(ThermalMode mode)
     {
         if (_iconCache.TryGetValue(mode, out nint cached) && cached != 0)
@@ -297,7 +358,7 @@ public sealed class TrayIconHost : IDisposable
             return cached;
         }
 
-        nint created = CreateModeIconHandle(mode, ResolveTrayIconSize());
+        nint created = CreateModeIconHandle(mode, ResolveTrayIconSize(), _lightTaskbar);
         if (created != 0)
         {
             _iconCache[mode] = created;
@@ -328,12 +389,13 @@ public sealed class TrayIconHost : IDisposable
 
     /// <summary>
     /// Draws the app's six-blade fan in the mode's color at the exact tray size, so the icon stays crisp
-    /// at 125/150/200% scaling instead of being upscaled from 16 px.
+    /// at 125/150/200% scaling instead of being upscaled from 16 px. On a light taskbar the fan gets a dark
+    /// edge.
     /// </summary>
-    internal static uint[] RenderModeIconPixels(ThermalMode mode, int size) =>
-        AppIconRenderer.RenderTrayIcon(size, ModeVisuals.GetArgb(mode));
+    internal static uint[] RenderModeIconPixels(ThermalMode mode, int size, bool lightTaskbar = false) =>
+        TrayIconRenderer.Render(size, ModeVisuals.GetArgb(mode), outlined: lightTaskbar);
 
-    private static unsafe nint CreateModeIconHandle(ThermalMode mode, int size)
+    private static unsafe nint CreateModeIconHandle(ThermalMode mode, int size, bool lightTaskbar)
     {
         var bmi = new BITMAPINFOHEADER
         {
@@ -360,7 +422,7 @@ public sealed class TrayIconHost : IDisposable
 
         try
         {
-            uint[] rendered = RenderModeIconPixels(mode, size);
+            uint[] rendered = RenderModeIconPixels(mode, size, lightTaskbar);
             uint* pixels = (uint*)bitsPtr;
             for (int i = 0; i < rendered.Length; i++)
             {

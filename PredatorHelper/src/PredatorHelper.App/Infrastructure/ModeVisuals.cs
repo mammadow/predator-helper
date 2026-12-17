@@ -13,14 +13,18 @@ public static class ModeVisuals
     private static readonly SolidColorBrush[] ModeBrushes = Enum.GetValues<ThermalMode>().Select(CreateBrush).ToArray();
     private static readonly SolidColorBrush FallbackBrush = CreateBrush(ThermalMode.Balanced);
 
+    /// <summary>
+    /// The mode's color, the same as PredatorSense uses for it: white Quiet, blue Balanced, purple
+    /// Performance, magenta Turbo and mint Eco.
+    /// </summary>
     public static Color GetColor(ThermalMode mode) => mode switch
     {
-        ThermalMode.Eco => Color.FromRgb(0x22, 0xC5, 0x5E),
-        ThermalMode.Quiet => Color.FromRgb(0x14, 0xB8, 0xA6),
-        ThermalMode.Balanced => Color.FromRgb(0x00, 0xAE, 0xC7),
-        ThermalMode.Performance => Color.FromRgb(0xF5, 0x9E, 0x0B),
-        ThermalMode.Turbo => Color.FromRgb(0xEF, 0x44, 0x44),
-        _ => Color.FromRgb(0x00, 0xAE, 0xC7),
+        ThermalMode.Eco => Color.FromRgb(0x1E, 0xFF, 0x94),
+        ThermalMode.Quiet => Color.FromRgb(0xFF, 0xFF, 0xFF),
+        ThermalMode.Balanced => Color.FromRgb(0x1D, 0xBB, 0xFF),
+        ThermalMode.Performance => Color.FromRgb(0x7D, 0x5B, 0xF0),
+        ThermalMode.Turbo => Color.FromRgb(0xFF, 0x00, 0xE1),
+        _ => Color.FromRgb(0x1D, 0xBB, 0xFF),
     };
 
     /// <summary>Packed 0xAARRGGBB value for 32-bpp BGRA DIB pixels (little-endian memory order).</summary>

@@ -25,6 +25,7 @@ Security problems go through a private report instead; see [SECURITY.md](SECURIT
 | `PredatorHelper/src/PredatorHelper.Probe` | Console tool for checking hardware paths on a real PHN16-71 (`readonly` by default; write tests need `--yes`). |
 | `PredatorHelper/src/PredatorHelper.Launcher` | `PredatorHelperLauncher.exe`, the small C program the *Start with Windows* task runs. It clears .NET environment variables before starting the app. Has its own C tests. |
 | `PredatorHelper/tests/PredatorHelper.Tests` | xUnit tests for the three .NET projects. |
+| `PredatorHelper/art` | Source art for the app icon, the tray fan and the repository's social preview. After changing it, `python PredatorHelper/art/make-icons.py` rebuilds `PredatorHelper.ico`, the tray fan's outline (`FanGlyph.cs`) and the images in `docs/images` (needs numpy, opencv-python and Pillow). |
 | `predator_i2ec.c`, `Makefile` | The C command-line tool for Linux and Windows. |
 | `windows/`, `acer_gkbd/` | The experiment scripts and Linux kernel module used for the research. |
 | `docs/` | [EC research notes](docs/ec-research.md), the [firmware switch map](docs/firmware-switches.md), [how PredatorSense's remaining features work](docs/predatorsense-remaining-features.md), the [predator_i2ec guide](docs/predator_i2ec.md), screenshots, and design notes. |

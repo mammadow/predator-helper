@@ -6,15 +6,21 @@ using PredatorHelper.Core.Hardware;
 
 namespace PredatorHelper.Tests.App;
 
-/// <summary>The app icon drawn by <see cref="AppIconRenderer"/> and the PredatorHelper.ico generated from it.</summary>
+/// <summary>
+/// The app icon (Assets/PredatorHelper.ico, built from art/app-icon.jpg by art/make-icons.py) and the
+/// tray icon drawn by <see cref="TrayIconRenderer"/>.
+/// </summary>
 public sealed class AppIconTests
 {
+    // The sizes Windows asks an app icon for, from 100% to 300% scaling and Explorer's large views.
+    private static readonly int[] IcoSizes = [16, 20, 24, 32, 40, 48, 64, 256];
+
     public static TheoryData<int> Sizes
     {
         get
         {
             var sizes = new TheoryData<int>();
-            foreach (int size in AppIconRenderer.IcoSizes)
+            foreach (int size in IcoSizes)
             {
                 sizes.Add(size);
             }
@@ -23,54 +29,39 @@ public sealed class AppIconTests
         }
     }
 
+    [Fact]
+    public void AppIcon_HasEveryWindowsSize()
+    {
+        Assert.Equal(IcoSizes, LoadIcoFrames().Keys.Order());
+    }
+
     [Theory]
     [MemberData(nameof(Sizes))]
-    public void AppIcon_DrawsCyanFanOnDarkRoundedTile(int size)
+    public void AppIcon_EveryFrameIsACyanFanOnADarkRoundedTile(int size)
     {
-        uint[] pixels = AppIconRenderer.RenderAppIcon(size);
-        Assert.Equal(size * size, pixels.Length);
+        uint[] pixels = LoadIcoFrames()[size];
 
-        // Rounded tile: the corners are (almost) transparent and the middle is opaque.
+        // Rounded tile: the corners are (almost) transparent and the middle, the fan's hub, is opaque cyan.
         foreach (int corner in new[] { 0, size - 1, (size - 1) * size, (size * size) - 1 })
         {
             Assert.True(pixels[corner] >> 24 < 0x40, $"corner pixel {corner} at {size} px is 0x{pixels[corner]:X8}");
         }
 
-        Assert.Equal(0xFFu, pixels[((size / 2) * size) + (size / 2)] >> 24);
+        uint middle = pixels[((size / 2) * size) + (size / 2)];
+        Assert.Equal(0xFFu, middle >> 24);
+        Assert.True(IsCyan(middle), $"middle pixel at {size} px is 0x{middle:X8}");
 
-        // The fan and its ring are in the app's cyan accent; the rest of the tile is dark. Small sizes have
-        // strokes under two pixels wide, so mostly-cyan anti-aliased pixels count as cyan too.
-        Assert.Contains(AppIconRenderer.AccentArgb, pixels);
-        int cyan = pixels.Count(p => p >> 24 == 0xFF && (p & 0xFF) > ((p >> 16) & 0xFF) + 0x50 && ((p >> 8) & 0xFF) > ((p >> 16) & 0xFF) + 0x40);
+        // The fan (and from 24 px its ring) is cyan; the rest of the tile is dark.
+        int cyan = pixels.Count(IsCyan);
         int dark = pixels.Count(p => p >> 24 == 0xFF && ((p >> 16) & 0xFF) < 0x30 && ((p >> 8) & 0xFF) < 0x30 && (p & 0xFF) < 0x40);
         Assert.InRange(cyan, size * size / 10, size * size / 2);
         Assert.True(dark >= size * size / 4, $"{dark} dark pixels at {size} px");
     }
 
     [Fact]
-    public void AppIcon_IcoMatchesRenderer()
+    public void TrayIconRenderer_RejectsAnEmptySize()
     {
-        // The test project copies Assets/PredatorHelper.ico next to the tests. When this fails after a change
-        // to AppIconRenderer, run Assets/make-icon.ps1 to regenerate the icon.
-        using FileStream stream = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "PredatorHelper.ico"));
-        BitmapDecoder decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-
-        Assert.Equal(AppIconRenderer.IcoSizes.Order(), decoder.Frames.Select(frame => frame.PixelWidth).Order());
-        foreach (BitmapFrame frame in decoder.Frames)
-        {
-            int size = frame.PixelWidth;
-            Assert.Equal(size, frame.PixelHeight);
-
-            var actual = new uint[size * size];
-            new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0).CopyPixels(actual, size * 4, 0);
-            uint[] expected = AppIconRenderer.RenderAppIcon(size);
-            for (int i = 0; i < expected.Length; i++)
-            {
-                Assert.True(
-                    IsSamePixel(expected[i], actual[i]),
-                    $"{size} px frame, pixel {i}: expected 0x{expected[i]:X8}, ico has 0x{actual[i]:X8}. Run Assets/make-icon.ps1.");
-            }
-        }
+        Assert.Throws<ArgumentOutOfRangeException>(() => TrayIconRenderer.Render(0, 0xFFFFFFFF));
     }
 
     [Fact]
@@ -91,25 +82,28 @@ public sealed class AppIconTests
         // The image is the tray icon itself.
         var pixels = new uint[balanced.PixelWidth * balanced.PixelHeight];
         balanced.CopyPixels(pixels, balanced.PixelWidth * 4, 0);
-        Assert.Equal(AppIconRenderer.RenderTrayIcon(ModeToTrayIconConverter.RenderSize, ModeVisuals.GetArgb(ThermalMode.Balanced)), pixels);
+        Assert.Equal(TrayIconRenderer.Render(ModeToTrayIconConverter.RenderSize, ModeVisuals.GetArgb(ThermalMode.Balanced)), pixels);
     }
 
-    // Allows a step or two of rounding difference; the colour of a fully transparent pixel doesn't matter.
-    private static bool IsSamePixel(uint expected, uint actual)
+    private static bool IsCyan(uint p) =>
+        p >> 24 == 0xFF && (p & 0xFF) > ((p >> 16) & 0xFF) + 0x50 && ((p >> 8) & 0xFF) > ((p >> 16) & 0xFF) + 0x40;
+
+    // The test project copies Assets/PredatorHelper.ico next to the tests.
+    private static Dictionary<int, uint[]> LoadIcoFrames()
     {
-        if (expected >> 24 == 0 && actual >> 24 == 0)
+        using FileStream stream = File.OpenRead(Path.Combine(AppContext.BaseDirectory, "PredatorHelper.ico"));
+        BitmapDecoder decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+
+        var frames = new Dictionary<int, uint[]>();
+        foreach (BitmapFrame frame in decoder.Frames)
         {
-            return true;
+            int size = frame.PixelWidth;
+            Assert.Equal(size, frame.PixelHeight);
+            var pixels = new uint[size * size];
+            new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0).CopyPixels(pixels, size * 4, 0);
+            frames.Add(size, pixels);
         }
 
-        for (int shift = 0; shift < 32; shift += 8)
-        {
-            if (Math.Abs((int)((expected >> shift) & 0xFF) - (int)((actual >> shift) & 0xFF)) > 2)
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return frames;
     }
 }
