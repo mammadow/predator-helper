@@ -115,7 +115,7 @@ public sealed class WindowsServiceControlBackend : IServiceControlBackend
         }
 
         // sc.exe requires a space between "start=" and the value.
-        ProcessRunResult result = RunCommand("sc.exe", ["config", serviceName, "start=", normalized]);
+        ProcessRunResult result = RunCommand(ServiceControlExePath, ["config", serviceName, "start=", normalized]);
         if (result.ExitCode == 0)
         {
             return HardwareResult.Ok();
@@ -583,6 +583,13 @@ public sealed class WindowsServiceControlBackend : IServiceControlBackend
             HardwareStatus.TransportError,
             $"Failed changing scheduled task '{taskName}': {actual.Message}");
     }
+
+    /// <summary>
+    /// The full path, because a bare "sc.exe" is looked up in the app's folder and the current folder
+    /// before System32, and this runs as administrator.
+    /// </summary>
+    internal static string ServiceControlExePath =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "sc.exe");
 
     private static ProcessRunResult RunCommand(string fileName, IReadOnlyList<string> arguments)
     {

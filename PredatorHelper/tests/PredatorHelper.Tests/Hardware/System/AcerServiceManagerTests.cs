@@ -368,6 +368,17 @@ public sealed class AcerServiceManagerTests : IDisposable
     }
 
     [Fact]
+    public void WindowsServiceControlBackend_RunsScFromSystem32()
+    {
+        string path = WindowsServiceControlBackend.ServiceControlExePath;
+
+        Assert.True(Path.IsPathFullyQualified(path));
+        Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.System), Path.GetDirectoryName(path), ignoreCase: true);
+        Assert.Equal("sc.exe", Path.GetFileName(path), ignoreCase: true);
+        Assert.True(File.Exists(path));
+    }
+
+    [Fact]
     public void RestoreAndRegisterInpoutDriver_CopiesBackupDriver_AndRegistersAutoKernelService()
     {
         var backend = new FakeServiceControlBackend();
