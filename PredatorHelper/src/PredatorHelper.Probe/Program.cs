@@ -74,12 +74,15 @@ internal static class Program
     {
         Console.WriteLine($"=== Frame rate (ETW session \"{EtwFrameRateMonitor.SessionName}\") for {seconds} s ===");
         using var monitor = new EtwFrameRateMonitor();
+        var timer = Stopwatch.StartNew();
         HardwareResult started = monitor.Start();
         if (!started.IsOk)
         {
             Console.WriteLine($"Couldn't start: {started.Message}");
             return 1;
         }
+
+        Console.WriteLine($"Started in {timer.ElapsedMilliseconds} ms.");
 
         for (int i = 0; i < seconds; i++)
         {
@@ -92,9 +95,20 @@ internal static class Program
             Console.WriteLine($"{i + 1,3}s  {(top.Length == 0 ? "(no presents)" : top)}");
         }
 
+        timer.Restart();
         monitor.Stop();
-        Console.WriteLine("Stopped.");
-        return 0;
+        Console.WriteLine($"Stopped in {timer.ElapsedMilliseconds} ms.");
+
+        // Starting again must work after a stop, the way the overlay does when it's shown a second time.
+        timer.Restart();
+        HardwareResult again = monitor.Start();
+        Console.WriteLine(again.IsOk ? $"Restarted in {timer.ElapsedMilliseconds} ms." : $"Couldn't restart: {again.Message}");
+        Thread.Sleep(1500);
+        Console.WriteLine($"After restart: {monitor.GetAllFramesPerSecond().Count} process(es) presenting.");
+        timer.Restart();
+        monitor.Stop();
+        Console.WriteLine($"Stopped again in {timer.ElapsedMilliseconds} ms.");
+        return again.IsOk ? 0 : 1;
 
         static string ProcessName(int pid)
         {
