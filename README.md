@@ -47,9 +47,11 @@ app grew out of.
 - **Mode-button LED:** any of its 128 palette colours per mode, plus breathing and colour cycle.
 - **Scenarios:** per-game profiles that switch on while a linked `.exe` is running, including the
   DTS:X Ultra sound mode (PredatorSense's TrueHarmony presets).
-- **In-game overlay:** Ctrl + Predator key shows temperatures, loads, clocks, memory, fan speeds
-  and the game's frame rate in a corner of the screen. It's a separate window that reads frame
-  timing through Windows event tracing; nothing is injected into the game.
+- **In-game overlay:** Ctrl + Predator key shows the game's frame rate (coloured by how smooth it
+  is), frame time and 1% low, temperatures, loads, clocks, GPU power, memory, fan speeds and, on
+  battery, the charge and drain, in a corner of the screen. Pick a full card or a one-line compact
+  strip in three sizes. It's a separate window that reads frame timing through Windows event
+  tracing; nothing is injected into the game.
 - **Monitoring:** CPU, GPU and fan sensors with history, battery health and calibration, SSD
   health, an 80 % charge limit, a quick cleanup of temporary files, browser caches and the
   Recycle Bin, and the BIOS version with links to driver and BIOS updates.
@@ -62,8 +64,10 @@ app grew out of.
 | ![Scenarios window with per-game profiles, the DTS:X Ultra sound mode and global preferences including the in-game overlay](docs/images/scenarios.png) | ![Monitoring window with CPU and GPU sensors, battery and SSD health, and the In-game overlay button](docs/images/monitoring.png) |
 
 <p align="center">
-  <img src="docs/images/overlay.png" width="276" alt="In-game overlay: Balanced mode at 141 FPS, CPU and GPU temperature, load and clock, memory use and fan speeds">
-  <br><sub>The in-game overlay (Ctrl + Predator key)</sub>
+  <img src="docs/images/overlay.png" width="240" alt="In-game overlay, full card: Balanced mode at 145 FPS, a 6.9 ms frame time with a 1% low of 119, CPU and GPU temperature, load and clock, GPU power, memory use and fan speeds">
+  &nbsp;&nbsp;
+  <img src="docs/images/overlay-compact.png" width="200" alt="In-game overlay, compact strip: 139 FPS, CPU 57 degrees, GPU 55 degrees">
+  <br><sub>The in-game overlay (Ctrl + Predator key): full card and compact strip</sub>
 </p>
 
 ### Install
