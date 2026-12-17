@@ -160,6 +160,14 @@ public sealed unsafe class EtwFrameRateMonitor : IFrameRateSource
     private const int LogFileSize = 448;
     private const uint WnodeFlagTracedGuid = 0x00020000;
     private const uint EventTraceRealTimeMode = 0x00000100;
+    private const uint EventTraceUseMsFlushTimer = 0x00000010;
+
+    /// <summary>
+    /// How often ETW hands buffered events to the counter. With the 1 s minimum of the seconds-based
+    /// timer the first frames took about 2 s to show up on the PHN16-71; a quarter second keeps the
+    /// overlay's first number close to when it opens.
+    /// </summary>
+    internal const uint FlushIntervalMs = 250;
     private const uint EventTraceControlStop = 1;
     private const uint EventControlCodeEnableProvider = 1;
     private const byte TraceLevelInformation = 4;
@@ -344,7 +352,8 @@ public sealed unsafe class EtwFrameRateMonitor : IFrameRateSource
         _properties = _logFile = _loggerName = IntPtr.Zero;
     }
 
-    private static IntPtr NewProperties()
+    /// <summary>A zeroed EVENT_TRACE_PROPERTIES for this session; the caller frees it with <see cref="Marshal.FreeHGlobal"/>.</summary>
+    internal static IntPtr NewProperties()
     {
         int size = PropertiesSize + NameBytes;
         IntPtr buffer = Marshal.AllocHGlobal(size);
@@ -356,8 +365,8 @@ public sealed unsafe class EtwFrameRateMonitor : IFrameRateSource
         *(uint*)(p + 48) = 64;                        // BufferSize (KB)
         *(uint*)(p + 52) = 4;                         // MinimumBuffers
         *(uint*)(p + 56) = 16;                        // MaximumBuffers
-        *(uint*)(p + 64) = EventTraceRealTimeMode;    // LogFileMode
-        *(uint*)(p + 68) = 1;                         // FlushTimer (seconds)
+        *(uint*)(p + 64) = EventTraceRealTimeMode | EventTraceUseMsFlushTimer; // LogFileMode
+        *(uint*)(p + 68) = FlushIntervalMs;           // FlushTimer (milliseconds, see LogFileMode)
         *(uint*)(p + 116) = PropertiesSize;           // LoggerNameOffset
         return buffer;
     }

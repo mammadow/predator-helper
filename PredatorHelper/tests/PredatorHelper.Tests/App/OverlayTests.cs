@@ -184,6 +184,26 @@ public sealed class OverlayTests
         }
     }
 
+    [Fact]
+    public unsafe void SessionProperties_DeliverFramesFourTimesASecond()
+    {
+        IntPtr properties = EtwFrameRateMonitor.NewProperties();
+        try
+        {
+            byte* p = (byte*)properties;
+            Assert.Equal(120u + 1024u, *(uint*)(p + 0));        // Wnode.BufferSize: header plus room for the name
+            Assert.Equal(1u, *(uint*)(p + 40));                 // Wnode.ClientContext: QueryPerformanceCounter
+            Assert.Equal(0x100u | 0x10u, *(uint*)(p + 64));     // LogFileMode: real time, FlushTimer in milliseconds
+            Assert.Equal(EtwFrameRateMonitor.FlushIntervalMs, *(uint*)(p + 68));
+            Assert.Equal(250u, EtwFrameRateMonitor.FlushIntervalMs);
+            Assert.Equal(120u, *(uint*)(p + 116));              // LoggerNameOffset
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(properties);
+        }
+    }
+
     [Theory]
     [InlineData(OverlayCorner.TopLeft, 112, 12)]
     [InlineData(OverlayCorner.TopRight, 1388, 12)]

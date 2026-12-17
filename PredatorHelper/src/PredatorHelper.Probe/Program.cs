@@ -121,7 +121,7 @@ internal static class Program
         Console.WriteLine($"Stopped again in {timer.ElapsedMilliseconds} ms.");
         return firstAgain is null ? 1 : 0;
 
-        // Frames reach the counter in batches about once a second, so the first ones take a moment.
+        // Frames reach the counter in batches (see EtwFrameRateMonitor.FlushIntervalMs), so the first ones take a moment.
         static long? WaitForFrames(EtwFrameRateMonitor monitor, Stopwatch sinceStart)
         {
             while (sinceStart.ElapsedMilliseconds < 5000)
