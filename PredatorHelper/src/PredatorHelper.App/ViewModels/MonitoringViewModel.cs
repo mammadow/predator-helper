@@ -94,7 +94,8 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
     public RelayCommand CancelCalibrationCommand { get; }
     public RelayCommand PollCalibrationCommand { get; }
 
-    public string CpuWattsText => "N/A (user-mode)";
+    /// <summary>CPU package power needs a kernel driver to read, which PredatorHelper doesn't install.</summary>
+    public string CpuWattsText => "Not available";
     public string CpuTempText { get => _cpuTempText; private set => SetProperty(ref _cpuTempText, value); }
     public string CpuClockText { get => _cpuClockText; private set => SetProperty(ref _cpuClockText, value); }
     public string CpuUsageText { get => _cpuUsageText; private set => SetProperty(ref _cpuUsageText, value); }

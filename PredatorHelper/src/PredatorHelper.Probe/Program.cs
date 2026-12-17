@@ -70,6 +70,11 @@ internal static class Program
     }
 
     /// <summary>Counts Present calls per process with the overlay's ETW session and prints the busiest ones.</summary>
+    private static string LowText(EtwFrameRateMonitor monitor, int processId) =>
+        monitor.GetFrameStats(processId)?.OnePercentLowFps is double low
+            ? string.Create(CultureInfo.InvariantCulture, $" (1% low {low:0})")
+            : string.Empty;
+
     private static int RunFps(int seconds)
     {
         Console.WriteLine($"=== Frame rate (ETW session \"{EtwFrameRateMonitor.SessionName}\") for {seconds} s ===");
@@ -94,7 +99,7 @@ internal static class Program
             string top = string.Join("  ", rates
                 .OrderByDescending(r => r.Value)
                 .Take(5)
-                .Select(r => string.Create(CultureInfo.InvariantCulture, $"{ProcessName(r.Key)}({r.Key})={r.Value:0.0}")));
+                .Select(r => string.Create(CultureInfo.InvariantCulture, $"{ProcessName(r.Key)}({r.Key})={r.Value:0.0}{LowText(monitor, r.Key)}")));
             Console.WriteLine($"{i + 1,3}s  {(top.Length == 0 ? "(no presents)" : top)}");
         }
 

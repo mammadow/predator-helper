@@ -25,6 +25,16 @@ public sealed record OverlayCornerOption(OverlayCorner Corner, string Label)
     public override string ToString() => Label;
 }
 
+public sealed record OverlayLayoutOption(OverlayLayout Layout, string Label)
+{
+    public override string ToString() => Label;
+}
+
+public sealed record OverlaySizeOption(OverlaySize Size, string Label)
+{
+    public override string ToString() => Label;
+}
+
 /// <summary>A DTS:X Ultra sound mode for a scenario; a null preset leaves the sound mode alone.</summary>
 public sealed record AudioPresetOption(AudioPreset? Preset, string Label)
 {
@@ -54,6 +64,8 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         nameof(OverlayShowFps),
         nameof(OverlayCorner),
         nameof(OverlayOpacityPercent),
+        nameof(OverlayLayout),
+        nameof(OverlaySize),
     ];
 
     // Background/system processes that are never useful as scenario triggers.
@@ -111,15 +123,22 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     private bool _overlayShowFps = true;
     private OverlayCorner _overlayCorner = OverlayCorner.TopLeft;
     private int _overlayOpacityPercent = GlobalHardwareConfig.DefaultOverlayOpacityPercent;
+    private OverlayLayout _overlayLayout = OverlayLayout.Full;
+    private OverlaySize _overlaySize = OverlaySize.Normal;
     private string _overlayNote = string.Empty;
     private string _predatorKeyReadout = "MakeCode 0x0075 · E0 Flag (0x0002)";
 
-    public ScenariosViewModel(AppRuntimeHost host, Action<Action>? marshalToUi = null, Action? checkForUpdates = null)
+    public ScenariosViewModel(
+        AppRuntimeHost host,
+        Action<Action>? marshalToUi = null,
+        Action? checkForUpdates = null,
+        Action? toggleOverlay = null)
         : base(Tracked)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _marshalToUi = UiMarshal.Resolve(marshalToUi);
         CheckForUpdatesCommand = new RelayCommand(() => checkForUpdates?.Invoke(), () => checkForUpdates is not null);
+        ToggleOverlayCommand = new RelayCommand(() => toggleOverlay?.Invoke(), () => toggleOverlay is not null);
 
         ThermalModes = [ThermalMode.Eco, ThermalMode.Quiet, ThermalMode.Balanced, ThermalMode.Performance, ThermalMode.Turbo];
         DcThermalModes = [ThermalMode.Eco, ThermalMode.Quiet, ThermalMode.Balanced, ThermalMode.Performance];
@@ -178,6 +197,19 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         new(OverlayCorner.BottomRight, "Bottom right"),
     ];
 
+    public IReadOnlyList<OverlayLayoutOption> OverlayLayoutOptions { get; } =
+    [
+        new(OverlayLayout.Full, "Full card"),
+        new(OverlayLayout.Compact, "Compact strip"),
+    ];
+
+    public IReadOnlyList<OverlaySizeOption> OverlaySizeOptions { get; } =
+    [
+        new(OverlaySize.Small, "Small"),
+        new(OverlaySize.Normal, "Normal"),
+        new(OverlaySize.Large, "Large"),
+    ];
+
     public RelayCommand AddScenarioCommand { get; }
     public RelayCommand DuplicateScenarioCommand { get; }
     public RelayCommand DeleteSelectedScenarioCommand { get; }
@@ -190,6 +222,9 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     public RelayCommand SaveAllCommand { get; }
     public RelayCommand UseSelectedNowCommand { get; }
     public RelayCommand CheckForUpdatesCommand { get; }
+
+    /// <summary>Shows or hides the overlay so its saved look can be checked without a game.</summary>
+    public RelayCommand ToggleOverlayCommand { get; }
 
     public string AppVersionText { get; } = $"PredatorHelper {AppInfo.DisplayVersion}";
 
@@ -429,6 +464,11 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         set => SetProperty(ref _overlayOpacityPercent, Math.Clamp(value, GlobalHardwareConfig.MinOverlayOpacityPercent, 100));
     }
 
+    /// <summary>The full card with every reading, or one line with the frame rate and temperatures.</summary>
+    public OverlayLayout OverlayLayout { get => _overlayLayout; set => SetProperty(ref _overlayLayout, value); }
+
+    public OverlaySize OverlaySize { get => _overlaySize; set => SetProperty(ref _overlaySize, value); }
+
     /// <summary>Non-empty while PredatorSense's own overlay opens on Ctrl + Predator key instead.</summary>
     public string OverlayNote { get => _overlayNote; private set => SetProperty(ref _overlayNote, value); }
     public bool KeyboardTimeout30s { get => _keyboardTimeout30s; set => SetProperty(ref _keyboardTimeout30s, value); }
@@ -490,6 +530,8 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         bool overlayHotkey = OverlayHotkeyEnabled, overlayFps = OverlayShowFps;
         OverlayCorner overlayCorner = OverlayCorner;
         int overlayOpacity = OverlayOpacityPercent;
+        OverlayLayout overlayLayout = OverlayLayout;
+        OverlaySize overlaySize = OverlaySize;
         FirmwareSettingsChange firmwareChange = BuildFirmwareChange(_host.CurrentFirmwareSettings);
 
         MarkClean();
@@ -550,6 +592,8 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
                     OverlayShowFps = overlayFps,
                     OverlayCorner = overlayCorner,
                     OverlayOpacityPercent = overlayOpacity,
+                    OverlayLayout = overlayLayout,
+                    OverlaySize = overlaySize,
                 },
                 Scenarios = merged,
             };
@@ -1068,6 +1112,8 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
             OverlayShowFps = cfg.Global.OverlayShowFps;
             OverlayCorner = cfg.Global.OverlayCorner;
             OverlayOpacityPercent = cfg.Global.OverlayOpacityPercent;
+            OverlayLayout = cfg.Global.OverlayLayout;
+            OverlaySize = cfg.Global.OverlaySize;
             OverlayNote = _host.AcerOpensOverlay
                 ? "PredatorSense's overlay opens on Ctrl + Predator key while Acer's services run; open this one from the tray menu."
                 : string.Empty;

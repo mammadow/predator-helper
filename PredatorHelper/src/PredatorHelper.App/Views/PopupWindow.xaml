@@ -407,15 +407,17 @@
                         CornerRadius="0,0,12,12"
                         Padding="14,10,14,10">
                     <StackPanel>
-                        <UniformGrid Columns="5">
-                            <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE9CA;" Content="Fans &amp; GPU" Command="{Binding OpenFansGpuCommand}" Margin="0,0,4,0"
-                                    ToolTip="Fan curves, fixed fan speed and per-mode GPU overclock" />
-                            <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE790;" Content="RGB Studio" Command="{Binding OpenRgbStudioCommand}" Margin="0,0,4,0"
-                                    ToolTip="Keyboard zones, effects and Mode LED colors" />
+                        <UniformGrid Columns="6">
+                            <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE9CA;" Content="Fans/GPU" Command="{Binding OpenFansGpuCommand}" Margin="0,0,4,0"
+                                    ToolTip="Fans &amp; GPU: fan curves, fixed fan speed and per-mode GPU overclock" />
+                            <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE790;" Content="RGB" Command="{Binding OpenRgbStudioCommand}" Margin="0,0,4,0"
+                                    ToolTip="RGB Studio: keyboard zones, effects and Mode LED colors" />
                             <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE7FC;" Content="Scenarios" Command="{Binding OpenScenariosCommand}" Margin="0,0,4,0"
                                     ToolTip="Per-game profiles and hotkey settings" />
                             <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE9D9;" Content="Monitor" Command="{Binding OpenMonitoringCommand}" Margin="0,0,4,0"
                                     ToolTip="Live sensors, battery health and SSD health" />
+                            <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE890;" Content="Overlay" Command="{Binding ToggleOverlayCommand}" Margin="0,0,4,0"
+                                    ToolTip="Shows or hides the in-game overlay (Ctrl + Predator key)" />
                             <Button Style="{StaticResource NavTileButtonStyle}" Tag="&#xE90F;" Content="Services" Command="{Binding OpenAcerServicesCommand}"
                                     ToolTip="Acer services and the EC driver" />
                         </UniformGrid>

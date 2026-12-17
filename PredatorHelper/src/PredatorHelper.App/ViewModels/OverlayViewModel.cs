@@ -35,6 +35,12 @@ public sealed class OverlayViewModel : ViewModelBase, IDisposable
     private string _memoryText = "--";
     private string _fansText = "--";
     private string _fpsText = "--";
+    private double? _fps;
+    private string _frameText = "--";
+    private string _batteryText = string.Empty;
+    private bool _showBattery;
+    private OverlayLayout _layout = OverlayLayout.Full;
+    private double _scale = 1.0;
     private bool _showFps = true;
     private double _cardOpacity = GlobalHardwareConfig.DefaultOverlayOpacityPercent / 100.0;
     private OverlayCorner _corner = OverlayCorner.TopLeft;
@@ -66,6 +72,35 @@ public sealed class OverlayViewModel : ViewModelBase, IDisposable
     public string MemoryText { get => _memoryText; private set => SetProperty(ref _memoryText, value); }
     public string FansText { get => _fansText; private set => SetProperty(ref _fansText, value); }
     public string FpsText { get => _fpsText; private set => SetProperty(ref _fpsText, value); }
+
+    /// <summary>The frame rate as a number, for its colour; null when there's none.</summary>
+    public double? Fps { get => _fps; private set => SetProperty(ref _fps, value); }
+
+    /// <summary>Average frame time and the 1% low, for example "7.1 ms · 1% low 118".</summary>
+    public string FrameText { get => _frameText; private set => SetProperty(ref _frameText, value); }
+
+    /// <summary>Charge and drain while on battery, for example "64% · 42 W".</summary>
+    public string BatteryText { get => _batteryText; private set => SetProperty(ref _batteryText, value); }
+
+    /// <summary>The battery row shows only while the laptop runs on battery.</summary>
+    public bool ShowBattery { get => _showBattery; private set => SetProperty(ref _showBattery, value); }
+
+    public OverlayLayout Layout
+    {
+        get => _layout;
+        private set
+        {
+            if (SetProperty(ref _layout, value))
+            {
+                OnPropertyChanged(nameof(IsCompact));
+            }
+        }
+    }
+
+    public bool IsCompact => Layout == OverlayLayout.Compact;
+
+    /// <summary>How much bigger or smaller than normal the card is drawn.</summary>
+    public double Scale { get => _scale; private set => SetProperty(ref _scale, value); }
     public bool ShowFps { get => _showFps; private set => SetProperty(ref _showFps, value); }
     public double CardOpacity { get => _cardOpacity; private set => SetProperty(ref _cardOpacity, value); }
     public OverlayCorner Corner { get => _corner; private set => SetProperty(ref _corner, value); }
@@ -121,7 +156,7 @@ public sealed class OverlayViewModel : ViewModelBase, IDisposable
             ? string.Create(CultureInfo.InvariantCulture, $"{memory.UsedBytes / Gib:0.0} / {memory.TotalBytes / Gib:0} GB")
             : "--";
 
-        FpsText = ShowFps ? ReadFps() : string.Empty;
+        ReadFrames();
     }
 
     public void Dispose()
@@ -161,33 +196,72 @@ public sealed class OverlayViewModel : ViewModelBase, IDisposable
             GpuTempC = snap.Gpu?.TemperatureC ?? thermal?.GpuTempC;
             GpuTempText = GpuTempC is int t ? $"{t}°" : "--";
             string gpuLoad = snap.Gpu?.UtilizationPercent is int util ? $"{util}%" : "--%";
-            GpuDetailText = $"{gpuLoad} · {FormatClock(snap.Gpu?.CoreClockMhz)}";
+            string gpuPower = snap.Gpu?.PowerWatts is double watts && watts > 0
+                ? string.Create(CultureInfo.InvariantCulture, $" · {watts:0} W")
+                : string.Empty;
+            GpuDetailText = $"{gpuLoad} · {FormatClock(snap.Gpu?.CoreClockMhz)}{gpuPower}";
         }
+
+        ShowBattery = snap.Battery is { OnAcPower: false };
+        BatteryText = ShowBattery ? FormatBattery(snap.Battery!.Value) : string.Empty;
 
         FansText = thermal is { } fans
             ? $"{fans.CpuFanRpm?.ToString(CultureInfo.InvariantCulture) ?? "--"} · {fans.GpuFanRpm?.ToString(CultureInfo.InvariantCulture) ?? "--"} RPM"
             : "--";
     }
 
+    /// <summary>"64% · 42 W" from the battery's charge and discharge rate.</summary>
+    internal static string FormatBattery(BatteryTelemetry battery)
+    {
+        string percent = battery.Percent is int p ? $"{p}%" : "--%";
+        return battery.DischargeRateMw is int mw && mw > 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{percent} · {mw / 1000.0:0} W")
+            : percent;
+    }
+
+    /// <summary>"7.1 ms · 1% low 118", or just the frame time until enough frames for a 1% low have been seen.</summary>
+    internal static string FormatFrames(FrameStats stats)
+    {
+        string time = string.Create(CultureInfo.InvariantCulture, $"{stats.FrameTimeMs:0.0} ms");
+        return stats.OnePercentLowFps is double low
+            ? string.Create(CultureInfo.InvariantCulture, $"{time} · 1% low {low:0}")
+            : time;
+    }
+
+    internal static double ScaleFor(OverlaySize size) => size switch
+    {
+        OverlaySize.Small => 0.85,
+        OverlaySize.Large => 1.25,
+        _ => 1.0,
+    };
+
     private const double Gib = 1024.0 * 1024 * 1024;
 
-    private string ReadFps()
+    private void ReadFrames()
     {
-        if (_fpsUnavailable)
+        FrameStats? stats = null;
+        if (!ShowFps)
         {
-            return "n/a";
+            FpsText = string.Empty;
         }
-
-        if (!_host.FrameRate.IsRunning && !_host.FrameRate.Start().IsOk)
+        else if (_fpsUnavailable)
+        {
+            FpsText = "n/a";
+        }
+        else if (!_host.FrameRate.IsRunning && !_host.FrameRate.Start().IsOk)
         {
             // Counting needs administrator rights; don't retry every second, only the next time the overlay opens.
             _fpsUnavailable = true;
-            return "n/a";
+            FpsText = "n/a";
+        }
+        else
+        {
+            stats = _foregroundProcessId() is int pid ? _host.FrameRate.GetFrameStats(pid) : null;
+            FpsText = stats is { } s ? string.Create(CultureInfo.InvariantCulture, $"{s.FramesPerSecond:0}") : "--";
         }
 
-        return _foregroundProcessId() is int pid && _host.FrameRate.GetFramesPerSecond(pid) is double fps
-            ? string.Create(CultureInfo.InvariantCulture, $"{fps:0}")
-            : "--";
+        Fps = stats?.FramesPerSecond;
+        FrameText = stats is { } frames ? FormatFrames(frames) : "--";
     }
 
     private void ApplySettings(GlobalHardwareConfig global)
@@ -195,10 +269,14 @@ public sealed class OverlayViewModel : ViewModelBase, IDisposable
         CardOpacity = Math.Clamp(global.OverlayOpacityPercent, GlobalHardwareConfig.MinOverlayOpacityPercent, 100) / 100.0;
         Corner = global.OverlayCorner;
         ShowFps = global.OverlayShowFps;
+        Layout = global.OverlayLayout;
+        Scale = ScaleFor(global.OverlaySize);
         if (!ShowFps)
         {
             _host.FrameRate.Stop();
             FpsText = string.Empty;
+            Fps = null;
+            FrameText = "--";
         }
     }
 

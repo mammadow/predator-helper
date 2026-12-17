@@ -416,6 +416,8 @@ public sealed class AppConfigStore
                 : ModeKeyBehavior.CycleModes,
             OverlayCorner = Enum.IsDefined(config.Global.OverlayCorner) ? config.Global.OverlayCorner : OverlayCorner.TopLeft,
             OverlayOpacityPercent = Math.Clamp(config.Global.OverlayOpacityPercent, GlobalHardwareConfig.MinOverlayOpacityPercent, 100),
+            OverlayLayout = Enum.IsDefined(config.Global.OverlayLayout) ? config.Global.OverlayLayout : OverlayLayout.Full,
+            OverlaySize = Enum.IsDefined(config.Global.OverlaySize) ? config.Global.OverlaySize : OverlaySize.Normal,
         };
 
         Dictionary<ThermalMode, GpuClockOffset> defaultGpuOc = AppConfig.CreateDefaultModeGpuOcDefaults();

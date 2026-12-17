@@ -3,8 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:infra="clr-namespace:PredatorHelper.App.Infrastructure"
         Title="PredatorHelper overlay"
-        Width="232"
-        SizeToContent="Height"
+        SizeToContent="WidthAndHeight"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="Transparent"
@@ -18,8 +17,9 @@
     <Window.Resources>
         <infra:ModeToBrushConverter x:Key="ModeBrush" />
         <infra:BoolToVisibilityConverter x:Key="BoolToVisibility" />
-        <infra:EmptyToCollapsedConverter x:Key="EmptyToCollapsed" />
+        <infra:BoolToVisibilityConverter x:Key="BoolToCollapsed" Invert="True" />
         <infra:TemperatureToBrushConverter x:Key="TempBrush" />
+        <infra:FpsToBrushConverter x:Key="FpsBrush" />
         <Style x:Key="Label" TargetType="TextBlock">
             <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
             <Setter Property="FontSize" Value="11" />
@@ -44,76 +44,149 @@
             <Setter Property="Margin" Value="0,3,0,3" />
             <Setter Property="TextTrimming" Value="CharacterEllipsis" />
         </Style>
+        <Style x:Key="FpsUnit" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Foreground" Value="#FF94A3B8" />
+            <Setter Property="VerticalAlignment" Value="Bottom" />
+            <Setter Property="Margin" Value="3,0,0,3" />
+        </Style>
     </Window.Resources>
 
     <Border Margin="6"
             Background="#EE0B0E14"
             BorderBrush="{Binding Mode, Converter={StaticResource ModeBrush}}"
             BorderThickness="1"
-            CornerRadius="10"
-            Padding="12,9,12,10">
-        <StackPanel>
-            <DockPanel Margin="0,0,0,4">
-                <Ellipse Width="8"
-                         Height="8"
-                         Margin="0,0,7,0"
+            CornerRadius="10">
+        <Border.LayoutTransform>
+            <ScaleTransform ScaleX="{Binding Scale}" ScaleY="{Binding Scale}" />
+        </Border.LayoutTransform>
+        <Grid>
+            <!-- Full card: mode and frame rate on top, then one row per reading. -->
+            <StackPanel Width="214"
+                        Margin="12,9,12,10"
+                        Visibility="{Binding IsCompact, Converter={StaticResource BoolToCollapsed}}">
+                <DockPanel Margin="0,0,0,4">
+                    <Ellipse Width="8"
+                             Height="8"
+                             Margin="0,0,7,0"
+                             VerticalAlignment="Center"
+                             Fill="{Binding Mode, Converter={StaticResource ModeBrush}}" />
+                    <StackPanel DockPanel.Dock="Right"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Visibility="{Binding ShowFps, Converter={StaticResource BoolToVisibility}}">
+                        <TextBlock Text="{Binding FpsText}"
+                                   FontFamily="Segoe UI Variable Display, Segoe UI"
+                                   FontSize="17"
+                                   FontWeight="Bold"
+                                   Foreground="{Binding Fps, Converter={StaticResource FpsBrush}}" />
+                        <TextBlock Style="{StaticResource FpsUnit}" Text="FPS" />
+                    </StackPanel>
+                    <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
+                        <Run Text="{Binding ModeText, Mode=OneWay}"
+                             FontFamily="Segoe UI Variable Display, Segoe UI"
+                             FontSize="14"
+                             FontWeight="SemiBold"
+                             Foreground="#FFF8FAFC" />
+                        <Run Text="{Binding ScenarioText, Mode=OneWay}"
+                             FontFamily="Segoe UI Variable Text, Segoe UI"
+                             FontSize="11"
+                             Foreground="#FF94A3B8" />
+                    </TextBlock>
+                </DockPanel>
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Style="{StaticResource Label}"
+                               Text="FRAME"
+                               Visibility="{Binding ShowFps, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Grid.Column="1"
+                               Grid.ColumnSpan="2"
+                               Style="{StaticResource Detail}"
+                               Text="{Binding FrameText}"
+                               Visibility="{Binding ShowFps, Converter={StaticResource BoolToVisibility}}" />
+
+                    <TextBlock Grid.Row="1" Style="{StaticResource Label}" Text="CPU" />
+                    <TextBlock Grid.Row="1"
+                               Grid.Column="1"
+                               Style="{StaticResource Value}"
+                               Text="{Binding CpuTempText}"
+                               Foreground="{Binding CpuTempC, Converter={StaticResource TempBrush}}" />
+                    <TextBlock Grid.Row="1" Grid.Column="2" Style="{StaticResource Detail}" Text="{Binding CpuDetailText}" />
+
+                    <TextBlock Grid.Row="2" Style="{StaticResource Label}" Text="GPU" />
+                    <TextBlock Grid.Row="2"
+                               Grid.Column="1"
+                               Style="{StaticResource Value}"
+                               Text="{Binding GpuTempText}"
+                               Foreground="{Binding GpuTempC, Converter={StaticResource TempBrush}}" />
+                    <TextBlock Grid.Row="2" Grid.Column="2" Style="{StaticResource Detail}" Text="{Binding GpuDetailText}" />
+
+                    <TextBlock Grid.Row="3" Style="{StaticResource Label}" Text="RAM" />
+                    <TextBlock Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource Detail}" Text="{Binding MemoryText}" />
+
+                    <TextBlock Grid.Row="4" Style="{StaticResource Label}" Text="FANS" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource Detail}" Text="{Binding FansText}" />
+
+                    <TextBlock Grid.Row="5"
+                               Style="{StaticResource Label}"
+                               Text="BATT"
+                               Visibility="{Binding ShowBattery, Converter={StaticResource BoolToVisibility}}" />
+                    <TextBlock Grid.Row="5"
+                               Grid.Column="1"
+                               Grid.ColumnSpan="2"
+                               Style="{StaticResource Detail}"
+                               Text="{Binding BatteryText}"
+                               Visibility="{Binding ShowBattery, Converter={StaticResource BoolToVisibility}}" />
+                </Grid>
+            </StackPanel>
+
+            <!-- Compact strip: frame rate and the two temperatures on one line. -->
+            <StackPanel Orientation="Horizontal"
+                        Margin="10,5,12,5"
+                        Visibility="{Binding IsCompact, Converter={StaticResource BoolToVisibility}}">
+                <Ellipse Width="7"
+                         Height="7"
+                         Margin="0,0,8,0"
                          VerticalAlignment="Center"
                          Fill="{Binding Mode, Converter={StaticResource ModeBrush}}" />
-                <TextBlock DockPanel.Dock="Right"
-                           Text="{Binding FpsText, StringFormat={}{0} FPS}"
-                           Visibility="{Binding ShowFps, Converter={StaticResource BoolToVisibility}}"
-                           FontFamily="Segoe UI Variable Display, Segoe UI"
-                           FontSize="15"
-                           FontWeight="Bold"
-                           Foreground="#FF4ADE80"
-                           VerticalAlignment="Center" />
-                <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis">
-                    <Run Text="{Binding ModeText, Mode=OneWay}"
-                         FontFamily="Segoe UI Variable Display, Segoe UI"
-                         FontSize="14"
-                         FontWeight="SemiBold"
-                         Foreground="#FFF8FAFC" />
-                    <Run Text="{Binding ScenarioText, Mode=OneWay}"
-                         FontFamily="Segoe UI Variable Text, Segoe UI"
-                         FontSize="11"
-                         Foreground="#FF94A3B8" />
-                </TextBlock>
-            </DockPanel>
-
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                </Grid.RowDefinitions>
-
-                <TextBlock Style="{StaticResource Label}" Text="CPU" />
-                <TextBlock Grid.Column="1"
-                           Style="{StaticResource Value}"
+                <StackPanel Orientation="Horizontal"
+                            Margin="0,0,12,0"
+                            VerticalAlignment="Center"
+                            Visibility="{Binding ShowFps, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="{Binding FpsText}"
+                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                               FontSize="15"
+                               FontWeight="Bold"
+                               Foreground="{Binding Fps, Converter={StaticResource FpsBrush}}" />
+                    <TextBlock Style="{StaticResource FpsUnit}" Margin="3,0,0,2" Text="FPS" />
+                </StackPanel>
+                <TextBlock Style="{StaticResource Label}" Margin="0,0,5,0" Text="CPU" />
+                <TextBlock Style="{StaticResource Value}"
+                           Margin="0,0,12,0"
                            Text="{Binding CpuTempText}"
                            Foreground="{Binding CpuTempC, Converter={StaticResource TempBrush}}" />
-                <TextBlock Grid.Column="2" Style="{StaticResource Detail}" Text="{Binding CpuDetailText}" />
-
-                <TextBlock Grid.Row="1" Style="{StaticResource Label}" Text="GPU" />
-                <TextBlock Grid.Row="1"
-                           Grid.Column="1"
-                           Style="{StaticResource Value}"
+                <TextBlock Style="{StaticResource Label}" Margin="0,0,5,0" Text="GPU" />
+                <TextBlock Style="{StaticResource Value}"
+                           Margin="0"
                            Text="{Binding GpuTempText}"
                            Foreground="{Binding GpuTempC, Converter={StaticResource TempBrush}}" />
-                <TextBlock Grid.Row="1" Grid.Column="2" Style="{StaticResource Detail}" Text="{Binding GpuDetailText}" />
-
-                <TextBlock Grid.Row="2" Style="{StaticResource Label}" Text="RAM" />
-                <TextBlock Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource Detail}" Text="{Binding MemoryText}" />
-
-                <TextBlock Grid.Row="3" Style="{StaticResource Label}" Text="FANS" />
-                <TextBlock Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource Detail}" Text="{Binding FansText}" />
-            </Grid>
-        </StackPanel>
+            </StackPanel>
+        </Grid>
     </Border>
 </Window>

@@ -36,6 +36,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IConfirmingViewModel, ID
     private readonly Action _openScenarios;
     private readonly Action _openMonitoring;
     private readonly Action _openAcerServices;
+    private readonly Action _toggleOverlay;
 
     private bool _isSyncing;
     private bool _disposed;
@@ -83,7 +84,8 @@ public sealed class MainPopupViewModel : ViewModelBase, IConfirmingViewModel, ID
         Func<string?>? executablePathProvider = null,
         string? inpoutBackupPath = null,
         Action<Action>? marshalToUi = null,
-        Func<string, InstallLocationAssessment>? assessInstallLocation = null)
+        Func<string, InstallLocationAssessment>? assessInstallLocation = null,
+        Action? toggleOverlay = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _marshalToUi = UiMarshal.Resolve(marshalToUi);
@@ -92,6 +94,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IConfirmingViewModel, ID
         _openScenarios = openScenarios ?? (() => { });
         _openMonitoring = openMonitoring ?? (() => { });
         _openAcerServices = openAcerServices ?? (() => { });
+        _toggleOverlay = toggleOverlay ?? (() => { });
         _executablePathProvider = executablePathProvider ?? (() => Environment.ProcessPath);
         _assessInstallLocation = assessInstallLocation ?? new InstallLocationSecurity().Assess;
         _inpoutBackupPath = inpoutBackupPath ?? AcerServiceManager.DefaultInpoutBackupPath;
@@ -144,6 +147,7 @@ public sealed class MainPopupViewModel : ViewModelBase, IConfirmingViewModel, ID
         OpenScenariosCommand = new RelayCommand(() => _openScenarios());
         OpenMonitoringCommand = new RelayCommand(() => _openMonitoring());
         OpenAcerServicesCommand = new RelayCommand(() => _openAcerServices());
+        ToggleOverlayCommand = new RelayCommand(() => _toggleOverlay());
 
         _host.ConfigChanged += OnHostConfigChanged;
         _host.TelemetryUpdated += OnHostTelemetryUpdated;
@@ -168,6 +172,9 @@ public sealed class MainPopupViewModel : ViewModelBase, IConfirmingViewModel, ID
     public RelayCommand OpenScenariosCommand { get; }
     public RelayCommand OpenMonitoringCommand { get; }
     public RelayCommand OpenAcerServicesCommand { get; }
+
+    /// <summary>Shows or hides the in-game overlay, like Ctrl + Predator key.</summary>
+    public RelayCommand ToggleOverlayCommand { get; }
 
     public string ActiveScenarioId
     {

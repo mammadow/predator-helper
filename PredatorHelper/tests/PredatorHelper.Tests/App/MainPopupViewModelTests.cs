@@ -33,6 +33,20 @@ public sealed class MainPopupViewModelTests
     }
 
     [Fact]
+    public async Task OverlayTile_TogglesTheInGameOverlay()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+        int toggles = 0;
+        using var vm = new MainPopupViewModel(rig.Host, executablePathProvider: () => rig.FakeExePath, toggleOverlay: () => toggles++);
+
+        vm.ToggleOverlayCommand.Execute(null);
+        vm.ToggleOverlayCommand.Execute(null);
+
+        Assert.Equal(2, toggles);
+    }
+
+    [Fact]
     public async Task DisablesTurboOnDcPower_AndReEnablesOnAcPower()
     {
         using var rig = new AppTestRig();

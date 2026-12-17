@@ -122,6 +122,9 @@ internal sealed class AppTestRig : IDisposable
     internal sealed class StubFrameRate : IFrameRateSource
     {
         public Dictionary<int, double> Rates { get; } = [];
+
+        /// <summary>1% lows per process id; a process without one reports no low yet.</summary>
+        public Dictionary<int, double> Lows { get; } = [];
         public bool FailStart { get; set; }
         public int StartCalls { get; private set; }
         public int StopCalls { get; private set; }
@@ -148,6 +151,11 @@ internal sealed class AppTestRig : IDisposable
 
         public double? GetFramesPerSecond(int processId) =>
             IsRunning && Rates.TryGetValue(processId, out double fps) ? fps : null;
+
+        public FrameStats? GetFrameStats(int processId) =>
+            GetFramesPerSecond(processId) is double fps
+                ? new FrameStats(fps, Lows.TryGetValue(processId, out double low) ? low : null)
+                : null;
 
         public void Dispose()
         {

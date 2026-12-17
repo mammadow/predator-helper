@@ -168,6 +168,9 @@ internal sealed class SimulatedHardware
         public double? GetFramesPerSecond(int processId) =>
             IsRunning ? Math.Round(141 + (_owner.Wobble(7) * 4)) : null;
 
+        public FrameStats? GetFrameStats(int processId) =>
+            GetFramesPerSecond(processId) is double fps ? new FrameStats(fps, Math.Round(fps * 0.82)) : null;
+
         public void Dispose() => IsRunning = false;
     }
 

@@ -34,6 +34,24 @@ public enum OverlayCorner
     BottomRight,
 }
 
+/// <summary>How much the in-game overlay shows.</summary>
+public enum OverlayLayout
+{
+    /// <summary>A card with the mode, frame rate and frame times, CPU, GPU, memory, fans and (on battery) the battery.</summary>
+    Full,
+
+    /// <summary>One line: the frame rate and the CPU and GPU temperatures.</summary>
+    Compact,
+}
+
+/// <summary>How big the in-game overlay is drawn, for high-resolution screens or a smaller footprint.</summary>
+public enum OverlaySize
+{
+    Small,
+    Normal,
+    Large,
+}
+
 public sealed record FanCurvePoint(int TempC, int SpeedPercent);
 
 public sealed record FanCurveConfig(
@@ -191,7 +209,9 @@ public sealed record GlobalHardwareConfig(
     bool OverlayHotkeyEnabled = true,
     OverlayCorner OverlayCorner = OverlayCorner.TopLeft,
     int OverlayOpacityPercent = GlobalHardwareConfig.DefaultOverlayOpacityPercent,
-    bool OverlayShowFps = true)
+    bool OverlayShowFps = true,
+    OverlayLayout OverlayLayout = OverlayLayout.Full,
+    OverlaySize OverlaySize = OverlaySize.Normal)
 {
     public const int DefaultOverlayOpacityPercent = 85;
     public const int MinOverlayOpacityPercent = 40;
@@ -220,7 +240,9 @@ public sealed record GlobalHardwareConfig(
             OverlayHotkeyEnabled: true,
             OverlayCorner: OverlayCorner.TopLeft,
             OverlayOpacityPercent: DefaultOverlayOpacityPercent,
-            OverlayShowFps: true)
+            OverlayShowFps: true,
+            OverlayLayout: OverlayLayout.Full,
+            OverlaySize: OverlaySize.Normal)
     {
     }
 }

@@ -275,30 +275,46 @@
                         </StackPanel>
                     </UniformGrid>
                     <TextBlock Text="In-game overlay" Style="{StaticResource LabelText}" Margin="0,12,0,2" />
-                    <Grid>
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Content="Show / hide overlay" Command="{Binding ToggleOverlayCommand}" Padding="14,5" VerticalAlignment="Center"
+                                ToolTip="Shows or hides the overlay with the saved settings. Saved changes show on it right away." />
+                        <StackPanel Orientation="Horizontal">
+                            <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding OverlayHotkeyEnabled}" Margin="0,3,24,3" VerticalAlignment="Center"
+                                      ToolTip="Shows CPU, GPU, memory, fans and the frame rate over your game. The tray menu can open it too.">
+                                <TextBlock Text="Ctrl + Predator key opens it" />
+                            </CheckBox>
+                            <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding OverlayShowFps}" Margin="0,3,24,3" VerticalAlignment="Center"
+                                      ToolTip="Counts frames of DirectX games through Windows event tracing, only while the overlay is showing. Vulkan and OpenGL games show no number.">
+                                <TextBlock Text="Show FPS" />
+                            </CheckBox>
+                        </StackPanel>
+                    </DockPanel>
+                    <Grid Margin="0,6,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding OverlayHotkeyEnabled}" Margin="0,3,24,3" VerticalAlignment="Center"
-                                  ToolTip="Shows CPU, GPU, memory, fans and the frame rate over your game. The tray menu can open it too.">
-                            <TextBlock Text="Ctrl + Predator key opens it" />
-                        </CheckBox>
-                        <CheckBox Grid.Column="1" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding OverlayShowFps}" Margin="0,3,24,3" VerticalAlignment="Center"
-                                  ToolTip="Counts frames of DirectX games through Windows event tracing, only while the overlay is showing. Vulkan and OpenGL games show no number.">
-                            <TextBlock Text="Show FPS" />
-                        </CheckBox>
+                        <ComboBox ItemsSource="{Binding OverlayLayoutOptions}" DisplayMemberPath="Label" SelectedValuePath="Layout"
+                                  SelectedValue="{Binding OverlayLayout}" MinWidth="140" Margin="0,0,12,0" VerticalAlignment="Center"
+                                  AutomationProperties.Name="Overlay layout"
+                                  ToolTip="Full card: mode, frame rate, frame time, CPU, GPU, memory, fans and battery. Compact strip: frame rate and temperatures on one line." />
+                        <ComboBox Grid.Column="1" ItemsSource="{Binding OverlaySizeOptions}" DisplayMemberPath="Label" SelectedValuePath="Size"
+                                  SelectedValue="{Binding OverlaySize}" MinWidth="100" Margin="0,0,12,0" VerticalAlignment="Center"
+                                  AutomationProperties.Name="Overlay size"
+                                  ToolTip="How big the overlay is drawn" />
                         <ComboBox Grid.Column="2" ItemsSource="{Binding OverlayCornerOptions}" DisplayMemberPath="Label" SelectedValuePath="Corner"
                                   SelectedValue="{Binding OverlayCorner}" MinWidth="130" Margin="0,0,24,0" VerticalAlignment="Center"
+                                  AutomationProperties.Name="Overlay corner"
                                   ToolTip="Corner of the screen the overlay sits in" />
                         <DockPanel Grid.Column="3" VerticalAlignment="Center">
                             <TextBlock DockPanel.Dock="Left" Text="Opacity" Style="{StaticResource HintText}" VerticalAlignment="Center" Margin="0,0,8,0" />
                             <TextBlock DockPanel.Dock="Right" Text="{Binding OverlayOpacityPercent, StringFormat={}{0} %}" Style="{StaticResource HintText}"
                                        VerticalAlignment="Center" MinWidth="40" TextAlignment="Right" />
                             <Slider Minimum="40" Maximum="100" Value="{Binding OverlayOpacityPercent}" SmallChange="5" LargeChange="10"
-                                    TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center" infra:SliderBehaviors.EnableMouseWheel="True" />
+                                    TickFrequency="5" IsSnapToTickEnabled="True" VerticalAlignment="Center" infra:SliderBehaviors.EnableMouseWheel="True"
+                                    AutomationProperties.Name="Overlay opacity" />
                         </DockPanel>
                     </Grid>
                     <TextBlock Text="{Binding OverlayNote}" Style="{StaticResource HintText}" Margin="0,4,0,0" TextWrapping="Wrap"

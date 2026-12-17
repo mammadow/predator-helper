@@ -80,7 +80,7 @@ public sealed class ScenariosAndMonitoringViewModelTests
 
         using var vm = new MonitoringViewModel(rig.Host, marshalToUi: IgnoreBackgroundUpdates);
 
-        Assert.Equal("N/A (user-mode)", vm.CpuWattsText);
+        Assert.Equal("Not available", vm.CpuWattsText);
         Assert.Equal(2, vm.NvmeDrives.Count);
         Assert.Contains("Micron 3400 1TB", vm.NvmeDrives[0].Model);
         Assert.Contains("13.3%", vm.BatteryWearText);
@@ -201,12 +201,19 @@ public sealed class ScenariosAndMonitoringViewModelTests
         Assert.Equal(85, vm.OverlayOpacityPercent);
         Assert.Equal(string.Empty, vm.OverlayNote);
         Assert.Equal(4, vm.OverlayCornerOptions.Count);
+        Assert.Equal(OverlayLayout.Full, vm.OverlayLayout);
+        Assert.Equal(OverlaySize.Normal, vm.OverlaySize);
+        Assert.Equal([OverlayLayout.Full, OverlayLayout.Compact], vm.OverlayLayoutOptions.Select(o => o.Layout));
+        Assert.Equal([OverlaySize.Small, OverlaySize.Normal, OverlaySize.Large], vm.OverlaySizeOptions.Select(o => o.Size));
+        Assert.False(vm.ToggleOverlayCommand.CanExecute(null));
 
         vm.OverlayHotkeyEnabled = false;
         vm.OverlayShowFps = false;
         vm.OverlayCorner = OverlayCorner.BottomRight;
         vm.OverlayOpacityPercent = 20;
         Assert.Equal(40, vm.OverlayOpacityPercent);
+        vm.OverlayLayout = OverlayLayout.Compact;
+        vm.OverlaySize = OverlaySize.Large;
         Assert.True(vm.HasUnsavedChanges);
 
         Assert.True((await vm.SaveAsync()).IsOk);
@@ -215,6 +222,39 @@ public sealed class ScenariosAndMonitoringViewModelTests
         Assert.False(saved.OverlayShowFps);
         Assert.Equal(OverlayCorner.BottomRight, saved.OverlayCorner);
         Assert.Equal(40, saved.OverlayOpacityPercent);
+        Assert.Equal(OverlayLayout.Compact, saved.OverlayLayout);
+        Assert.Equal(OverlaySize.Large, saved.OverlaySize);
+    }
+
+    [Fact]
+    public async Task ScenariosViewModel_ShowsTheOverlay_ForAPreview()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+        int toggles = 0;
+        using var vm = new ScenariosViewModel(rig.Host, marshalToUi: a => a(), toggleOverlay: () => toggles++);
+
+        Assert.True(vm.ToggleOverlayCommand.CanExecute(null));
+        vm.ToggleOverlayCommand.Execute(null);
+
+        Assert.Equal(1, toggles);
+        Assert.False(vm.HasUnsavedChanges);
+    }
+
+    [Fact]
+    public async Task ScenariosViewModel_TracksLayoutAndSizeAsUnsavedChanges()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+        using var vm = new ScenariosViewModel(rig.Host, marshalToUi: a => a());
+
+        vm.OverlaySize = OverlaySize.Small;
+        Assert.True(vm.HasUnsavedChanges);
+        vm.RevertChanges();
+        Assert.Equal(OverlaySize.Normal, vm.OverlaySize);
+        Assert.False(vm.HasUnsavedChanges);
+        vm.OverlayLayout = OverlayLayout.Compact;
+        Assert.True(vm.HasUnsavedChanges);
     }
 
     [Fact]

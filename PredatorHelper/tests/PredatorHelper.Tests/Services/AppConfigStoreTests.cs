@@ -989,6 +989,7 @@ public sealed class AppConfigStoreTests : IDisposable
         {
             nameof(GlobalHardwareConfig.OverlayHotkeyEnabled), nameof(GlobalHardwareConfig.OverlayCorner),
             nameof(GlobalHardwareConfig.OverlayOpacityPercent), nameof(GlobalHardwareConfig.OverlayShowFps),
+            nameof(GlobalHardwareConfig.OverlayLayout), nameof(GlobalHardwareConfig.OverlaySize),
         })
         {
             Assert.True(global.Remove(name), name);
@@ -1002,6 +1003,29 @@ public sealed class AppConfigStoreTests : IDisposable
         Assert.True(loaded.OverlayShowFps);
         Assert.Equal(OverlayCorner.TopLeft, loaded.OverlayCorner);
         Assert.Equal(GlobalHardwareConfig.DefaultOverlayOpacityPercent, loaded.OverlayOpacityPercent);
+        Assert.Equal(OverlayLayout.Full, loaded.OverlayLayout);
+        Assert.Equal(OverlaySize.Normal, loaded.OverlaySize);
+    }
+
+    [Theory]
+    [InlineData("\"Compact\"", "\"Large\"", OverlayLayout.Compact, OverlaySize.Large)]
+    [InlineData("1", "0", OverlayLayout.Compact, OverlaySize.Small)]
+    [InlineData("7", "9", OverlayLayout.Full, OverlaySize.Normal)]
+    public void OverlayLayoutAndSize_UnknownValues_FallBackToTheDefaults(string layoutJson, string sizeJson, OverlayLayout layout, OverlaySize size)
+    {
+        string configPath = Path.Combine(_tempDir, "overlay-look-" + Guid.NewGuid().ToString("N"), "config.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        JsonNode root = JsonNode.Parse(JsonSerializer.Serialize(AppConfig.CreateDefault(), TestJsonOptions))!;
+        JsonObject global = root["Global"]!.AsObject();
+        global[nameof(GlobalHardwareConfig.OverlayLayout)] = JsonNode.Parse(layoutJson);
+        global[nameof(GlobalHardwareConfig.OverlaySize)] = JsonNode.Parse(sizeJson);
+        File.WriteAllText(configPath, root.ToJsonString(TestJsonOptions));
+
+        ConfigLoadResult loaded = new AppConfigStore(configPath).Load();
+
+        Assert.False(loaded.RecoveredFromCorruption);
+        Assert.Equal(layout, loaded.Config.Global.OverlayLayout);
+        Assert.Equal(size, loaded.Config.Global.OverlaySize);
     }
 
     [Theory]

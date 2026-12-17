@@ -194,6 +194,36 @@ public sealed class TemperatureToBrushConverter : IValueConverter
     }
 }
 
+/// <summary>Frame rate → green when smooth, amber when playable, red when choppy, grey when there's no number.</summary>
+public sealed class FpsToBrushConverter : IValueConverter
+{
+    public double SmoothFps { get; set; } = 60;
+    public double PlayableFps { get; set; } = 30;
+
+    internal static readonly SolidColorBrush Smooth = CreateFrozen(Color.FromRgb(0x4A, 0xDE, 0x80));
+    internal static readonly SolidColorBrush Playable = CreateFrozen(Color.FromRgb(0xF5, 0x9E, 0x0B));
+    internal static readonly SolidColorBrush Choppy = CreateFrozen(Color.FromRgb(0xEF, 0x44, 0x44));
+    internal static readonly SolidColorBrush None = CreateFrozen(Color.FromRgb(0x94, 0xA3, 0xB8));
+
+    public object Convert(object? value, Type targetType, object? parameter, CultureInfo culture) => value switch
+    {
+        double fps when fps >= SmoothFps => Smooth,
+        double fps when fps >= PlayableFps => Playable,
+        double => Choppy,
+        _ => None,
+    };
+
+    public object ConvertBack(object? value, Type targetType, object? parameter, CultureInfo culture) =>
+        Binding.DoNothing;
+
+    private static SolidColorBrush CreateFrozen(Color c)
+    {
+        var b = new SolidColorBrush(c);
+        b.Freeze();
+        return b;
+    }
+}
+
 /// <summary>Visible when the two bound strings are equal (case-insensitive), e.g. item Id vs. active Id.</summary>
 public sealed class StringsEqualToVisibilityConverter : IMultiValueConverter
 {

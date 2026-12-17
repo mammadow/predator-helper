@@ -18,6 +18,24 @@ public interface IFrameRateSource : IDisposable
     /// nothing recently (or draws in a way that isn't counted, such as Vulkan or OpenGL).
     /// </summary>
     double? GetFramesPerSecond(int processId);
+
+    /// <summary>
+    /// The frame rate plus how smooth it was, or null like <see cref="GetFramesPerSecond"/>. Sources that keep only a
+    /// frame rate report no 1% low.
+    /// </summary>
+    FrameStats? GetFrameStats(int processId) =>
+        GetFramesPerSecond(processId) is double fps ? new FrameStats(fps, null) : null;
+}
+
+/// <param name="FramesPerSecond">Average over the last second.</param>
+/// <param name="OnePercentLowFps">
+/// The frame rate of the slowest 1% of frames over the last few seconds (the 99th-percentile frame time), which
+/// shows stutter an average hides. Null until enough frames have been seen.
+/// </param>
+public readonly record struct FrameStats(double FramesPerSecond, double? OnePercentLowFps)
+{
+    /// <summary>Average time per frame in milliseconds.</summary>
+    public double FrameTimeMs => FramesPerSecond > 0 ? 1000.0 / FramesPerSecond : 0;
 }
 
 /// <summary>Used where frames can't be counted (tests, simulation).</summary>
@@ -45,9 +63,13 @@ public sealed class NoFrameRateSource : IFrameRateSource
 /// </summary>
 public sealed class PresentCounter
 {
+    /// <summary>Frames needed before a 1% low is reported; fewer would make it just the single worst frame.</summary>
+    internal const int MinimumFramesForLows = 50;
+
     private readonly object _gate = new();
     private readonly Dictionary<(int ProcessId, ulong SwapChain), Queue<long>> _presents = [];
     private readonly long _window;
+    private readonly long _history;
     private readonly long _staleAfter;
 
     public PresentCounter(long ticksPerSecond)
@@ -59,6 +81,7 @@ public sealed class PresentCounter
 
         TicksPerSecond = ticksPerSecond;
         _window = ticksPerSecond;
+        _history = ticksPerSecond * 5;
         _staleAfter = ticksPerSecond * 5 / 2;
     }
 
@@ -75,7 +98,7 @@ public sealed class PresentCounter
             }
 
             times.Enqueue(timestamp);
-            while (times.Count > 0 && times.Peek() < timestamp - _window)
+            while (times.Count > 0 && times.Peek() < timestamp - _history)
             {
                 times.Dequeue();
             }
@@ -92,40 +115,35 @@ public sealed class PresentCounter
         lock (_gate)
         {
             var best = new Dictionary<int, double>();
-            List<(int, ulong)>? stale = null;
-            foreach (((int pid, ulong swapChain), Queue<long> times) in _presents)
+            foreach (((int pid, _), Queue<long> times) in LiveSwapChains(now))
             {
-                long last = times.Count > 0 ? times.Last() : long.MinValue;
-                if (times.Count == 0 || last < now - _staleAfter)
+                if (RateOf(times) is double rate)
                 {
-                    (stale ??= []).Add((pid, swapChain));
-                    continue;
-                }
-
-                if (times.Count < 2)
-                {
-                    continue;
-                }
-
-                long first = times.Peek();
-                if (last <= first)
-                {
-                    continue;
-                }
-
-                double rate = (times.Count - 1) * (double)TicksPerSecond / (last - first);
-                best[pid] = best.TryGetValue(pid, out double other) ? Math.Max(other, rate) : rate;
-            }
-
-            if (stale is not null)
-            {
-                foreach ((int, ulong) key in stale)
-                {
-                    _presents.Remove(key);
+                    best[pid] = best.TryGetValue(pid, out double other) ? Math.Max(other, rate) : rate;
                 }
             }
 
             return best;
+        }
+    }
+
+    /// <summary>The frame rate and 1% low of the process's busiest swap chain, or null if it presented nothing recently.</summary>
+    public FrameStats? GetStats(int processId, long now)
+    {
+        lock (_gate)
+        {
+            Queue<long>? busiest = null;
+            double busiestRate = 0;
+            foreach (((int pid, _), Queue<long> times) in LiveSwapChains(now))
+            {
+                if (pid == processId && RateOf(times) is double rate && (busiest is null || rate > busiestRate))
+                {
+                    busiest = times;
+                    busiestRate = rate;
+                }
+            }
+
+            return busiest is null ? null : new FrameStats(busiestRate, OnePercentLow(busiest));
         }
     }
 
@@ -135,6 +153,90 @@ public sealed class PresentCounter
         {
             _presents.Clear();
         }
+    }
+
+    /// <summary>Swap chains that presented within the staleness limit; drops the others. Call with the lock held.</summary>
+    private List<KeyValuePair<(int ProcessId, ulong SwapChain), Queue<long>>> LiveSwapChains(long now)
+    {
+        var live = new List<KeyValuePair<(int, ulong), Queue<long>>>();
+        List<(int, ulong)>? stale = null;
+        foreach (KeyValuePair<(int, ulong), Queue<long>> entry in _presents)
+        {
+            if (entry.Value.Count == 0 || entry.Value.Last() < now - _staleAfter)
+            {
+                (stale ??= []).Add(entry.Key);
+            }
+            else
+            {
+                live.Add(entry);
+            }
+        }
+
+        if (stale is not null)
+        {
+            foreach ((int, ulong) key in stale)
+            {
+                _presents.Remove(key);
+            }
+        }
+
+        return live;
+    }
+
+    /// <summary>
+    /// Frames per second over the last second of a swap chain's presents. Real-time ETW hands over each processor's
+    /// buffer in turn, so timestamps can arrive slightly out of order; this doesn't rely on their order.
+    /// </summary>
+    private double? RateOf(Queue<long> times)
+    {
+        long last = long.MinValue;
+        foreach (long t in times)
+        {
+            last = Math.Max(last, t);
+        }
+
+        long first = long.MaxValue;
+        int count = 0;
+        foreach (long t in times)
+        {
+            if (t >= last - _window)
+            {
+                first = Math.Min(first, t);
+                count++;
+            }
+        }
+
+        return count < 2 || last <= first ? null : (count - 1) * (double)TicksPerSecond / (last - first);
+    }
+
+    /// <summary>The frame rate matching the 99th-percentile time between presents over the kept history.</summary>
+    private double? OnePercentLow(Queue<long> times)
+    {
+        if (times.Count < MinimumFramesForLows + 1)
+        {
+            return null;
+        }
+
+        // Sorted, so a present that arrived out of order doesn't look like a long frame.
+        long[] sorted = [.. times];
+        Array.Sort(sorted);
+        var intervals = new List<long>(sorted.Length - 1);
+        for (int i = 1; i < sorted.Length; i++)
+        {
+            if (sorted[i] > sorted[i - 1])
+            {
+                intervals.Add(sorted[i] - sorted[i - 1]);
+            }
+        }
+
+        if (intervals.Count < MinimumFramesForLows)
+        {
+            return null;
+        }
+
+        intervals.Sort();
+        long slow = intervals[(int)Math.Ceiling(intervals.Count * 0.99) - 1];
+        return (double)TicksPerSecond / slow;
     }
 }
 
@@ -285,6 +387,9 @@ public sealed unsafe class EtwFrameRateMonitor : IFrameRateSource
 
     public double? GetFramesPerSecond(int processId) =>
         _counter.GetRate(processId, DateTime.UtcNow.ToFileTimeUtc());
+
+    public FrameStats? GetFrameStats(int processId) =>
+        _counter.GetStats(processId, DateTime.UtcNow.ToFileTimeUtc());
 
     /// <summary>Every process that presented frames recently, for diagnostics.</summary>
     public IReadOnlyDictionary<int, double> GetAllFramesPerSecond() =>

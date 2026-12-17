@@ -143,7 +143,7 @@ public sealed class WindowCoordinator : IDisposable
 
     public void OpenScenarios()
     {
-        _marshalToUi(() => OpenOrActivate(() => _scenariosWindow, v => _scenariosWindow = v, () => new ScenariosWindow(new ScenariosViewModel(_host, checkForUpdates: () => _ = CheckForUpdatesAsync(_scenariosWindow)))));
+        _marshalToUi(() => OpenOrActivate(() => _scenariosWindow, v => _scenariosWindow = v, () => new ScenariosWindow(new ScenariosViewModel(_host, checkForUpdates: () => _ = CheckForUpdatesAsync(_scenariosWindow), toggleOverlay: ToggleOverlay))));
 
         // The firmware switches can also be changed by PredatorSense or the BIOS setup; show their current state.
         _ = Task.Run(() =>
@@ -498,7 +498,8 @@ public sealed class WindowCoordinator : IDisposable
             openScenarios: OpenScenarios,
             openMonitoring: OpenMonitoring,
             openAcerServices: OpenAcerServices,
-            inpoutBackupPath: _host.InpoutBackupPath);
+            inpoutBackupPath: _host.InpoutBackupPath,
+            toggleOverlay: ToggleOverlay);
 
         // The quick panel hides when it loses focus, so its prompts are owned by the tray icon instead.
         _popupViewModel.Confirm = request => ConfirmDialog.Confirm(null, request, _trayIcon.Handle);
