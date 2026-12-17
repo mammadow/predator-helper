@@ -83,6 +83,9 @@ internal static class Program
         }
 
         Console.WriteLine($"Started in {timer.ElapsedMilliseconds} ms.");
+        Console.WriteLine(WaitForFrames(monitor, timer) is long first
+            ? $"First frames counted after {first} ms."
+            : "No frames counted within 5 s (is anything animating?).");
 
         for (int i = 0; i < seconds; i++)
         {
@@ -102,13 +105,37 @@ internal static class Program
         // Starting again must work after a stop, the way the overlay does when it's shown a second time.
         timer.Restart();
         HardwareResult again = monitor.Start();
-        Console.WriteLine(again.IsOk ? $"Restarted in {timer.ElapsedMilliseconds} ms." : $"Couldn't restart: {again.Message}");
-        Thread.Sleep(1500);
-        Console.WriteLine($"After restart: {monitor.GetAllFramesPerSecond().Count} process(es) presenting.");
+        if (!again.IsOk)
+        {
+            Console.WriteLine($"Couldn't restart: {again.Message}");
+            return 1;
+        }
+
+        Console.WriteLine($"Restarted in {timer.ElapsedMilliseconds} ms.");
+        long? firstAgain = WaitForFrames(monitor, timer);
+        Console.WriteLine(firstAgain is long ms
+            ? $"After restart: first frames counted after {ms} ms, {monitor.GetAllFramesPerSecond().Count} process(es) presenting."
+            : "After restart: no frames counted within 5 s.");
         timer.Restart();
         monitor.Stop();
         Console.WriteLine($"Stopped again in {timer.ElapsedMilliseconds} ms.");
-        return again.IsOk ? 0 : 1;
+        return firstAgain is null ? 1 : 0;
+
+        // Frames reach the counter in batches about once a second, so the first ones take a moment.
+        static long? WaitForFrames(EtwFrameRateMonitor monitor, Stopwatch sinceStart)
+        {
+            while (sinceStart.ElapsedMilliseconds < 5000)
+            {
+                if (monitor.GetAllFramesPerSecond().Count > 0)
+                {
+                    return sinceStart.ElapsedMilliseconds;
+                }
+
+                Thread.Sleep(50);
+            }
+
+            return null;
+        }
 
         static string ProcessName(int pid)
         {
