@@ -40,12 +40,26 @@ public sealed class AcerGamingWmi : IAcerGamingWmi
 
     private static readonly byte[] KeyboardZoneMasks = [1, 2, 4, 8];
 
+    /// <summary>
+    /// Wait between the static backlight call and the second, confirming one. On the PHN16-71 a WMI change
+    /// reached the camera about 45 ms (one or two 33 ms frames) later than a direct EC write, counted from
+    /// when the call returned, so the firmware applies it after returning. 150 ms leaves room for that.
+    /// </summary>
+    internal static readonly TimeSpan BacklightConfirmDelay = TimeSpan.FromMilliseconds(150);
+
     private readonly IWmiTransport _transport;
+    private readonly Action<TimeSpan> _sleep;
 
     public AcerGamingWmi(IWmiTransport transport)
+        : this(transport, sleep: null)
+    {
+    }
+
+    internal AcerGamingWmi(IWmiTransport transport, Action<TimeSpan>? sleep)
     {
         ArgumentNullException.ThrowIfNull(transport);
         _transport = transport;
+        _sleep = sleep ?? Thread.Sleep;
     }
 
     public HardwareResult<ThermalMode> GetThermalMode()
@@ -221,8 +235,22 @@ public sealed class AcerGamingWmi : IAcerGamingWmi
             GpuFanRpm: values[3]));
     }
 
+    /// <summary>
+    /// Stores the four zone colours, then applies them with a static backlight call at the zones' brightness.
+    /// </summary>
+    /// <remarks>
+    /// On the PHN16-71 the static call sometimes shows the new colours but keeps the keys at the
+    /// previous brightness (4 times in a few hundred camera-measured changes, every time with a new
+    /// brightness). So when the brightness changes, or the previous one can't be read, the same static
+    /// call is sent a second time after <see cref="BacklightConfirmDelay"/>, when the colours are stored
+    /// and the first call has been handled. Re-sending the same colours and brightness changes nothing
+    /// when the first call worked. A colour-only change (same brightness) sends the static call once.
+    /// </remarks>
     public HardwareResult SetKeyboardZoneColors(KeyboardZones zones)
     {
+        byte brightness = Math.Clamp(zones.Brightness, (byte)0, (byte)100);
+        byte? previousBrightness = TryReadKeyboardBrightness();
+
         RgbColor[] colors = [zones.Zone1, zones.Zone2, zones.Zone3, zones.Zone4];
         for (int i = 0; i < KeyboardZoneMasks.Length; i++)
         {
@@ -237,11 +265,33 @@ public sealed class AcerGamingWmi : IAcerGamingWmi
         var staticConfig = new PulsarEffectConfig(
             PulsarEffect.Static,
             Speed: 0,
-            Brightness: Math.Clamp(zones.Brightness, (byte)0, (byte)100),
+            Brightness: brightness,
             Direction: 1,
             Color: zones.Zone1);
 
+        HardwareResult applied = SetKeyboardPulsarEffect(staticConfig);
+        if (!applied.IsOk || previousBrightness == brightness)
+        {
+            return applied;
+        }
+
+        _sleep(BacklightConfirmDelay);
         return SetKeyboardPulsarEffect(staticConfig);
+    }
+
+    /// <summary>
+    /// The brightness of the firmware's current keyboard effect (byte 2 of <c>GetGamingKBBacklight</c>),
+    /// or <c>null</c> when it can't be read or the reply doesn't look like an effect.
+    /// </summary>
+    private byte? TryReadKeyboardBrightness()
+    {
+        HardwareResult<byte[]> raw = GetKeyboardPulsarEffectRaw();
+        if (!raw.IsOk || raw.Value is not { Length: >= 3 } bytes || !Enum.IsDefined((PulsarEffect)bytes[0]))
+        {
+            return null;
+        }
+
+        return bytes[2];
     }
 
     public HardwareResult<RgbColor> GetKeyboardZoneColor(byte zoneMask)
