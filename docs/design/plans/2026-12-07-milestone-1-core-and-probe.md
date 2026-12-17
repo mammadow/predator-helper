@@ -1,14 +1,12 @@
 # PredatorHelper Milestone 1 — Core Hardware Backends and Live Probe Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Build and unit-test the UI-free `PredatorHelper.Core` hardware backends (WMI, EC SMBus-D, NVAPI, Display, Battery/SMART, user-mode CPU telemetry, and Acer Service Manager) plus the elevated `PredatorHelper.Probe` CLI to verify all PHN16-71 BIOS V1.20 hardware controls live before building automation engines or the WPF tray UI.
 
 **Architecture:** Clean layered .NET 10 solution placed at `PredatorHelper/` inside this repository. Every hardware backend sits behind a testable interface returning typed `HardwareResult<T>` values, keeping WMI bit-packing, EC register whitelisting, NVAPI safety bounds, and Acer service backup/restore 100% unit-testable without touching live hardware. `PredatorHelper.Probe` wires the real Windows backends into read-only default diagnostics and explicit `--yes` opt-in hardware checks.
 
 **Tech Stack:** C# / .NET 10 (`net10.0-windows`), `System.Management`, `System.ServiceProcess.ServiceController`, Win32/NVAPI P/Invoke (`nvapi64.dll`, `user32.dll`, `gdi32.dll`, `kernel32.dll`), `xUnit`.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-predator-helper-design.md`
+**Spec:** `docs/design/specs/2026-12-07-predator-helper-design.md`
 
 **Scope Note:** Per `writing-plans` scope rules, PredatorHelper is split into four independently working plans:
 1. **Plan 1 (this document):** Milestone 1 — `PredatorHelper.Core` hardware backends + `PredatorHelper.Probe` live PHN16-71 verification.
