@@ -74,6 +74,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         nameof(SelectedModeLedEffect),
         nameof(ModeLedEffectSpeed),
         nameof(RestoreStockModeLedOnExit),
+        nameof(ColorCorrection),
     ];
 
     private readonly AppRuntimeHost _host;
@@ -112,6 +113,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
     private ModeLedEffect _selectedModeLedEffect = ModeLedEffect.Static;
     private byte _modeLedEffectSpeed;
     private bool _restoreStockModeLedOnExit = true;
+    private bool _colorCorrection = true;
 
     private KeyboardZones _previewZones;
     private bool _isEcAvailable;
@@ -410,6 +412,28 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
     }
     public bool RestoreStockModeLedOnExit { get => _restoreStockModeLedOnExit; set => SetProperty(ref _restoreStockModeLedOnExit, value); }
 
+    /// <summary>
+    /// Send colors corrected for this keyboard (the keys show the picked color) instead of the raw bytes.
+    /// Saved with the scenario's lighting.
+    /// </summary>
+    public bool ColorCorrection
+    {
+        get => _colorCorrection;
+        set
+        {
+            if (SetProperty(ref _colorCorrection, value))
+            {
+                OnPropertyChanged(nameof(PreviewZone1Color));
+                OnPropertyChanged(nameof(PreviewZone2Color));
+                OnPropertyChanged(nameof(PreviewZone3Color));
+                OnPropertyChanged(nameof(PreviewZone4Color));
+            }
+        }
+    }
+
+    /// <summary>True when this keyboard has a measured color profile, so the correction switch does something.</summary>
+    public bool IsColorCorrectionAvailable => _host.RgbAnimationEngine.ColorProfile is not null;
+
     public KeyboardZones PreviewZones
     {
         get => _previewZones;
@@ -487,6 +511,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         int swFps = SoftwareFpsCap;
         bool pauseOnBat = PauseSoftwareOnBattery;
         bool restoreOnExit = RestoreStockModeLedOnExit;
+        bool correctColors = ColorCorrection;
         StoreWorkingModeLedRule();
         Dictionary<ThermalMode, ModeLedRule> ledRules = new(_workingModeLedRules);
 
@@ -517,7 +542,8 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
                 swBri,
                 swFps,
                 pauseOnBat,
-                swParams);
+                swParams,
+                correctColors);
 
             List<ScenarioProfile> nextScenarios = cfg.Scenarios
                 .Select(s => string.Equals(s.Id, active.Id, StringComparison.OrdinalIgnoreCase)
@@ -737,6 +763,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
             SoftwareBrightness = l.SoftwareBrightness;
             SoftwareFpsCap = l.SoftwareFpsCap;
             PauseSoftwareOnBattery = l.PauseSoftwareOnBattery;
+            ColorCorrection = l.ColorCorrection;
 
             SoftwareEffectParameters sw = l.SoftwareParameters ?? SoftwareEffectParameters.CreateDefault();
             SoftwareSpeed = sw.Speed;
@@ -829,9 +856,19 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         return c == default ? Color.FromRgb(0x1E, 0x29, 0x3B) : ToMediaColor(c);
     }
 
-    /// <summary>Approximates how the keyboard looks at this brightness (0 % is off).</summary>
-    private static Color ToPreviewColor(RgbColor c, byte brightness)
+    /// <summary>
+    /// How the keys look with this color at this brightness (0 % is off). With a measured profile this follows
+    /// the camera measurements: the picked color when correction is on, the raw bytes' real look when it is off.
+    /// </summary>
+    private Color ToPreviewColor(RgbColor c, byte brightness)
     {
+        if (_host.RgbAnimationEngine.ColorProfile is { } profile)
+        {
+            return ToMediaColor(_colorCorrection
+                ? KeyboardColorCorrection.PreviewCorrected(c, brightness, profile)
+                : KeyboardColorCorrection.PreviewRaw(c, brightness, profile));
+        }
+
         int level = Math.Clamp((int)brightness, 0, 100);
         return Color.FromRgb((byte)(c.R * level / 100), (byte)(c.G * level / 100), (byte)(c.B * level / 100));
     }

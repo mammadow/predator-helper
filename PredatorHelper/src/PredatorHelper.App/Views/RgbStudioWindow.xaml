@@ -151,6 +151,14 @@
                                 <TextBlock Text="Mode LED" Style="{StaticResource ZoneLabel}" />
                             </Border>
                         </Grid>
+                        <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding ColorCorrection}" Margin="0,12,0,0"
+                                  Visibility="{Binding IsColorCorrectionAvailable, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Text="Color correction" />
+                                <TextBlock Style="{StaticResource HintText}" FontSize="10.5" TextWrapping="Wrap"
+                                           Text="Calibrated for this keyboard so white looks white and the keys match the picked colors. Off sends the exact values you pick; the preview then shows how they really look." />
+                            </StackPanel>
+                        </CheckBox>
                     </StackPanel>
                 </Border>
 
