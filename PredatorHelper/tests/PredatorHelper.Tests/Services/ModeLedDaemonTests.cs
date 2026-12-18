@@ -1536,6 +1536,53 @@ public sealed class ModeLedDaemonTests
     }
 
     [Fact]
+    public async Task ColorCycle_ModeKeyPress_StopsAtOnce_AndStartsAgainIfTheModeStays()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: true));
+        using (daemon)
+        {
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            time.Advance(TimeSpan.FromMilliseconds(300));
+            Assert.NotEmpty(CycleFrames(ec));
+
+            // Acer's agent may set the next mode (and the EC flash) about 450 ms after the press, before a poll
+            // could see it, so no frame may go out from the press on.
+            daemon.OnModeKeyPressed();
+            ec.ClearSequences();
+            time.Advance(PresetFlash.AfterModeKeyPress - TimeSpan.FromMilliseconds(10));
+            Assert.Empty(ec.SnapshotSequences());
+
+            // Nothing changed the mode, so the cycle comes back once the press's hold is over.
+            time.Advance(TimeSpan.FromMilliseconds(10));
+            await daemon.DeferredWriteTask;
+            time.Advance(TimeSpan.FromMilliseconds(300));
+            AssertBlockWrite(ec.SnapshotSequences()[0].Steps[1], 0x03, [0xFF, 0, 0]);
+            Assert.NotEmpty(CycleFrames(ec));
+        }
+    }
+
+    [Fact]
+    public async Task ColorCycle_ModeKeyPressThatChangesTheMode_DoesNotStartTheOldCycleAgain()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: true));
+        using (daemon)
+        {
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            time.Advance(TimeSpan.FromMilliseconds(300));
+
+            daemon.OnModeKeyPressed();
+            ec.CurrentEcMode = ThermalMode.Turbo;
+            ec.ClearSequences();
+            time.Advance(PresetFlash.AfterModeKeyPress);
+            await daemon.DeferredWriteTask;
+            time.Advance(TimeSpan.FromMilliseconds(300));
+
+            // Balanced's cycle must not paint over Turbo's preset; Turbo's own apply handles the LED.
+            Assert.Empty(ec.SnapshotSequences());
+        }
+    }
+
+    [Fact]
     public async Task ColorCycle_FailedFrame_IsSkipped_AndTheSharedBackoffHoldsTheNextOnes()
     {
         (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: true, timePerColorMs: 2000));

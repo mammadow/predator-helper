@@ -1142,6 +1142,8 @@ public sealed class AppRuntimeHost : IDisposable
             return;
         }
 
+        // Stop the Mode LED's colour cycle before the flash the press leads to, as the RGB engine holds its frames.
+        SafeRun(ModeLedDaemon.OnModeKeyPressed);
         _ = HandleModeKeyPressAsync();
     }
 

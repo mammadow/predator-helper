@@ -25,6 +25,7 @@ public interface IModeLedDaemon : IDisposable
 
     void UpdateRules(IReadOnlyDictionary<ThermalMode, ModeLedRule> rules, bool restoreStockOnExit);
     void BeginAppModeTransition(ThermalMode mode) { }
+    void OnModeKeyPressed() { }
     void OnSystemSuspending() { }
     void OnSystemResumed() { }
     Task<HardwareResult> ApplyForModeAsync(ThermalMode mode, bool waitSettleDelay, CancellationToken ct = default);
@@ -222,16 +223,51 @@ public sealed class ModeLedDaemon : IModeLedDaemon
         // The flash's end undoes cycle frames, and writes during the flash are best kept off the bus.
         _cycleRunner.Stop();
 
+        // If no apply follows (the mode set failed, so nothing flashed), put the custom colour or cycle back once a
+        // flash would be over, provided the EC still reports the mode the LED shows.
+        RewriteCustomLedLaterIfModeStays(FirmwareFlashDuration);
+    }
+
+    /// <summary>
+    /// A Mode key press. Acer's agent sets the next mode, and the EC plays its flash, about 450 ms after the press,
+    /// before the EC poll can see the change, so the colour cycle stops now rather than when the poll notices. If the
+    /// mode stays the same, the cycle or custom colour is written again once <see cref="PresetFlash.AfterModeKeyPress"/>
+    /// is over; if it changes, the apply for the new mode takes over.
+    /// </summary>
+    public void OnModeKeyPressed()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
         lock (_stateSync)
         {
-            // If no apply follows (the mode set failed, so nothing flashed), put the custom colour or cycle back
-            // once a flash would be over, provided the EC still reports the mode the LED shows.
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            // A colour still waiting for an earlier flash would land in the one this press starts.
+            _deferredWriteGeneration++;
+        }
+
+        _cycleRunner.Stop();
+        RewriteCustomLedLaterIfModeStays(PresetFlash.AfterModeKeyPress);
+    }
+
+    // Puts the current mode's custom colour or cycle back after the delay, unless the EC has left that mode by then
+    // or a newer write was planned.
+    private void RewriteCustomLedLaterIfModeStays(TimeSpan delay)
+    {
+        lock (_stateSync)
+        {
             if (Volatile.Read(ref _disposed) == 0 &&
                 _ledMode is { } ledMode &&
                 _rules.TryGetValue(ledMode, out ModeLedRule? rule) &&
                 (rule.IsColorCycle || rule.IsCustomColor))
             {
-                ScheduleDeferredWrite(ledMode, rule, FirmwareFlashDuration, _deferredWriteGeneration, onlyIfEcShowsMode: true);
+                ScheduleDeferredWrite(ledMode, rule, delay, _deferredWriteGeneration, onlyIfEcShowsMode: true);
             }
         }
     }
