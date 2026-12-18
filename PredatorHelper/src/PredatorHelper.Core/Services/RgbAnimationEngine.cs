@@ -31,21 +31,29 @@ public interface IRgbAnimationEngine : IDisposable
     HardwareResult TickOnce();
 
     /// <summary>
-    /// Keeps software frames off the EC for <paramref name="duration"/> from now (a hold that ends later stays) and
-    /// repaints when it ends. Returns once no frame is being written, so nothing reaches the EC before the hold is over.
-    /// Used around the EC's preset flash (<see cref="PresetFlash"/>). Hardware layers go over WMI and aren't held.
+    /// Holds software keyboard frames for <paramref name="duration"/> from now (a hold that ends later stays) and
+    /// repaints, with the full static setup, when it ends. Returns once no frame is being written. Used around the
+    /// EC's preset flash (<see cref="PresetFlash"/>), while the firmware drives the lighting itself. Hardware layers
+    /// aren't held.
     /// </summary>
     void HoldForPresetFlash(TimeSpan duration);
 }
 
+/// <summary>
+/// Drives the keyboard lighting. Software effects are frames over WMI (<see cref="IAcerGamingWmi.SetKeyboardZoneFrame"/>):
+/// the firmware does the bus work itself. Writing the frames straight to the EC's SMBus-D host raced the firmware on
+/// that host and corrupted the lighting controller until a full shutdown (PHN16-71, 2026-12-18), so it's not done.
+/// </summary>
 public sealed class RgbAnimationEngine : IRgbAnimationEngine
 {
     // Shortest wait when the hold-end timer fires a little before the hold is over.
     private static readonly TimeSpan MinHoldTimerDue = TimeSpan.FromMilliseconds(1);
 
+    // After a failed frame: the next one waits this long (and repaints in full).
+    private static readonly TimeSpan FailedFrameBackoff = TimeSpan.FromSeconds(1);
+
     private readonly IAcerGamingWmi _gamingWmi;
-    private readonly FastKeyboardRgbDriver _rgbDriver;
-    private readonly IIt5570EcClient _ecClient;
+    private readonly LightingBusGate _lightingGate;
     private readonly IModeLedDaemon? _modeLedDaemon;
     private readonly IModeKeySource? _modeKeySource;
     private readonly ISessionDisplayWatcher? _sessionDisplayWatcher;
@@ -79,6 +87,9 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
     private long _backoffUntilTicks;
     private bool _forceRepaintAfterYield;
     private KeyboardZones? _lastSentZones;
+
+    // What the last frame sent to the keyboard (after colour correction), for sending only the zones that change.
+    private KeyboardZones? _lastSentHardwareZones;
     private bool _lastCaptureWantedAudio;
     private bool _lastCaptureWantedTyping;
     private bool _lastCaptureWantedScreen;
@@ -99,10 +110,11 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
     /// Mode key presses. A press holds frames for <see cref="PresetFlash.AfterModeKeyPress"/>, since Acer's agent may
     /// set the next mode (and the EC flash) shortly after it.
     /// </param>
+    /// <param name="lightingGate">
+    /// Shared with the Mode LED daemon, whose writes go straight to the EC: keyboard writes never overlap them.
+    /// </param>
     public RgbAnimationEngine(
         IAcerGamingWmi gamingWmi,
-        FastKeyboardRgbDriver rgbDriver,
-        IIt5570EcClient ecClient,
         IModeLedDaemon? modeLedDaemon = null,
         IModeKeySource? modeKeySource = null,
         ISessionDisplayWatcher? sessionDisplayWatcher = null,
@@ -111,15 +123,13 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         IScreenAmbientSampler? screenSampler = null,
         RgbEffectRegistry? effectRegistry = null,
         TimeProvider? timeProvider = null,
-        KeyboardColorProfile? colorProfile = null)
+        KeyboardColorProfile? colorProfile = null,
+        LightingBusGate? lightingGate = null)
     {
         ArgumentNullException.ThrowIfNull(gamingWmi);
-        ArgumentNullException.ThrowIfNull(rgbDriver);
-        ArgumentNullException.ThrowIfNull(ecClient);
 
         _gamingWmi = gamingWmi;
-        _rgbDriver = rgbDriver;
-        _ecClient = ecClient;
+        _lightingGate = lightingGate ?? new LightingBusGate();
         _modeLedDaemon = modeLedDaemon;
         _modeKeySource = modeKeySource;
         _sessionDisplayWatcher = sessionDisplayWatcher;
@@ -314,7 +324,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         }
 
         // Every software write runs under the apply gate and checks the hold there first, so once the gate is free no
-        // frame is on its way to the EC: one being written has finished, and one being rendered will see the hold.
+        // frame is on its way to the keyboard: one being written has finished, and one being rendered will see the hold.
         lock (_applyGate)
         {
         }
@@ -428,12 +438,21 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                 heldForFlash = _timeProvider.GetTimestamp() < _yieldUntilTicks;
             }
 
+            if (config.ActiveLayer != KeyboardLightingLayer.SoftwareEffect)
+            {
+                // A hardware layer changes the keyboard's effect: the next software frame sends the full setup.
+                lock (_sync)
+                {
+                    _lastSentHardwareZones = null;
+                }
+            }
+
             if (config.ActiveLayer == KeyboardLightingLayer.HardwareStatic)
             {
                 StopSoftwareLoop();
                 SyncCaptureSources(wantAudio: false, wantTyping: false, wantScreen: false);
 
-                result = _gamingWmi.SetKeyboardZoneColors(ToHardware(config.StaticZones, config));
+                result = WriteKeyboardWaiting(() => _gamingWmi.SetKeyboardZoneColors(ToHardware(config.StaticZones, config)));
                 pendingState = new RgbEngineState(
                     KeyboardLightingLayer.HardwareStatic,
                     config.SoftwareEffectId,
@@ -452,14 +471,14 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                 // The firmware's Static effect ignores the colour in the effect call and shows the stored
                 // zone colours, so store the picked colour in all four zones (which applies Static too).
                 RgbColor pulsarColor = ToHardware(config.Pulsar.Color, config);
-                result = config.Pulsar.Effect == PulsarEffect.Static
+                result = WriteKeyboardWaiting(() => config.Pulsar.Effect == PulsarEffect.Static
                     ? _gamingWmi.SetKeyboardZoneColors(new KeyboardZones(
                         pulsarColor,
                         pulsarColor,
                         pulsarColor,
                         pulsarColor,
                         config.Pulsar.Brightness))
-                    : _gamingWmi.SetKeyboardPulsarEffect(config.Pulsar with { Color = pulsarColor });
+                    : _gamingWmi.SetKeyboardPulsarEffect(config.Pulsar with { Color = pulsarColor }));
                 var representative = new KeyboardZones(
                     config.Pulsar.Color,
                     config.Pulsar.Color,
@@ -484,8 +503,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                     isOnAcPower,
                     systemSuspended,
                     sessionLocked,
-                    displayOff,
-                    _ecClient.IsAvailable);
+                    displayOff);
 
                 if (pauseReason is not null)
                 {
@@ -500,7 +518,6 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
 
                     // During a preset flash the zero frame waits: the repaint when the hold ends comes back here.
                     if (string.Equals(pauseReason, "BrightnessZero", StringComparison.Ordinal) &&
-                        _ecClient.IsAvailable &&
                         !systemSuspended &&
                         !sessionLocked &&
                         !displayOff &&
@@ -508,11 +525,13 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                         Volatile.Read(ref _disposed) == 0)
                     {
                         KeyboardZones zeroZones = currentZones with { Brightness = 0 };
-                        _ = _rgbDriver.ApplyZones(ToHardware(zeroZones, config), waitQuietWindow: false);
+                        KeyboardZones zeroHardware = ToHardware(zeroZones, config);
+                        HardwareResult zeroResult = WriteKeyboardWaiting(() => _gamingWmi.SetKeyboardZoneColors(zeroHardware));
                         currentZones = zeroZones;
                         lock (_sync)
                         {
                             _lastSentZones = zeroZones;
+                            _lastSentHardwareZones = zeroResult.IsOk ? zeroHardware : null;
                         }
 
                         pendingFrame = zeroZones;
@@ -545,6 +564,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                         if (forceSoftwareRepaint)
                         {
                             _lastSentZones = null;
+                            _lastSentHardwareZones = null;
                             _forceRepaintAfterYield = true;
                         }
 
@@ -616,8 +636,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
             isOnAcPower,
             systemSuspended,
             sessionLocked,
-            displayOff,
-            _ecClient.IsAvailable);
+            displayOff);
         if (pauseReason is not null)
         {
             return ApplyActiveConfiguration(forceSoftwareRepaint: false);
@@ -669,6 +688,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
 
         lock (_applyGate)
         {
+            KeyboardZones? previous;
             lock (_sync)
             {
                 // A hold for a preset flash may have started while this frame was rendered.
@@ -681,9 +701,18 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                 {
                     return HardwareResult.Ok();
                 }
+
+                // A repaint sends the full static setup (zone colours, the static effect, the brightness): the flash
+                // or whatever ran meanwhile may have changed the keyboard's effect. Otherwise only the changed zones.
+                previous = _forceRepaintAfterYield ? null : _lastSentHardwareZones;
             }
 
-            writeRes = _rgbDriver.ApplyZones(ToHardware(zones, config), waitQuietWindow: false);
+            KeyboardZones hardwareZones = ToHardware(zones, config);
+            if (!_lightingGate.TryRunKeyboard(() => _gamingWmi.SetKeyboardZoneFrame(hardwareZones, previous), out writeRes))
+            {
+                // A Mode LED write straight to the EC is in progress: this frame is skipped, the next one follows.
+                return HardwareResult.Ok();
+            }
 
             lock (_sync)
             {
@@ -695,6 +724,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                 if (writeRes.IsOk)
                 {
                     _lastSentZones = zones;
+                    _lastSentHardwareZones = hardwareZones;
                     if (_flashGeneration == flashGen)
                     {
                         _forceRepaintAfterYield = false;
@@ -704,12 +734,10 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                 }
                 else
                 {
+                    // Some zones may have changed and others not: repaint everything once the backoff is over.
                     _forceRepaintAfterYield = true;
-                    TimeSpan backoff = _rgbDriver.RecommendedBackoffDelay;
-                    if (backoff > TimeSpan.Zero)
-                    {
-                        _backoffUntilTicks = nowTicks + ToTimestampTicks(backoff, freq);
-                    }
+                    _lastSentHardwareZones = null;
+                    _backoffUntilTicks = nowTicks + ToTimestampTicks(FailedFrameBackoff, freq);
                 }
 
                 RgbEngineState nextState = new(
@@ -738,18 +766,13 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
             }
         }
 
-        if (!_ecClient.IsAvailable)
-        {
-            _ = ApplyActiveConfiguration(forceSoftwareRepaint: false);
-        }
-
         return writeRes;
     }
 
     private void StartSoftwareLoop(int fpsCap)
     {
-        int clampedFps = Math.Clamp(fpsCap, 1, 30);
-        TimeSpan period = TimeSpan.FromMilliseconds(Math.Max(16.0, Math.Round(1000.0 / clampedFps)));
+        int clampedFps = Math.Clamp(fpsCap, 1, KeyboardLightingConfig.MaxSoftwareFps);
+        TimeSpan period = TimeSpan.FromMilliseconds(Math.Round(1000.0 / clampedFps));
         ITimer? oldTimer;
 
         lock (_sync)
@@ -981,8 +1004,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         bool isOnAcPower,
         bool systemSuspended,
         bool sessionLocked,
-        bool displayOff,
-        bool ecAvailable)
+        bool displayOff)
     {
         if (systemSuspended)
         {
@@ -1009,12 +1031,14 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
             return "BrightnessZero";
         }
 
-        if (!ecAvailable)
-        {
-            return "EcUnavailable";
-        }
-
         return null;
+    }
+
+    // A one-off keyboard write (a static colour, a firmware effect): waits for a Mode LED write in progress.
+    private HardwareResult WriteKeyboardWaiting(Func<HardwareResult> write)
+    {
+        _ = _lightingGate.TryRunKeyboard(write, out HardwareResult result, wait: true);
+        return result;
     }
 
     private static long ToTimestampTicks(TimeSpan duration, long frequency)

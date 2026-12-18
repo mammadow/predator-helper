@@ -117,7 +117,7 @@ public sealed class ModeLedController
             new(SmbusStepKind.BlockWrite, CmdWriteData, 0, [clampedBrightness]),
         };
 
-        // Static needs no effect page; breathing and the cycle take their speed from it, as in ApplyEffect.
+        // Static needs no effect page; breathing and the firmware's cycle take their speed from it, as in ApplyEffect.
         if (effect != ModeLedEffect.Static)
         {
             byte clampedSpeed = Math.Clamp(speed, (byte)0, MaxEffectSpeed);
@@ -129,32 +129,6 @@ public sealed class ModeLedController
         steps.Add(new SmbusStep(SmbusStepKind.WriteByte, CmdExecute, (byte)effect));
 
         return _ecClient.RunLightingSequence(steps);
-    }
-
-    /// <summary>
-    /// One frame of a software colour animation: the button's RGB, commit and static, without waiting for a
-    /// quiet bus window (that wait takes about a second). The brightness stays latched from
-    /// <see cref="ApplyColor"/>, so it isn't sent. A write that collides with the EC's own sensor reads fails;
-    /// the next frame covers it, and <see cref="RecommendedBackoffDelay"/> says how long to hold off.
-    /// </summary>
-    public HardwareResult ApplyColorFrame(RgbColor color)
-    {
-        if (!_ecClient.IsAvailable)
-        {
-            return HardwareResult.Fail(
-                HardwareStatus.Unavailable,
-                "IT5570 EC client is not available.");
-        }
-
-        SmbusStep[] steps =
-        [
-            new SmbusStep(SmbusStepKind.WriteWord, CmdSelectPage, PageButtonColor),
-            new SmbusStep(SmbusStepKind.BlockWrite, CmdWriteData, 0, [color.R, color.G, color.B]),
-            new SmbusStep(SmbusStepKind.WriteWord, CmdSelectPage, PageCommit),
-            new SmbusStep(SmbusStepKind.WriteByte, CmdExecute, (byte)ModeLedEffect.Static),
-        ];
-
-        return _ecClient.RunLightingSequence(steps, waitQuietWindow: false);
     }
 
     public TimeSpan RecommendedBackoffDelay => EcBusBackoff.For(_ecClient.ConsecutiveBusErrors);

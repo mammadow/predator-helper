@@ -245,23 +245,23 @@ public sealed class AppRuntimeHost : IDisposable
         _currentTelemetry = new LiveHardwareSnapshot(null, null, null, null, [], 0, false, DateTimeOffset.UtcNow);
 
         FanCurveEngine = new FanCurveEngine(gamingWmi);
-        ModeLedDaemon = new ModeLedDaemon(ecClient);
+        // One gate for the two kinds of lighting write: the Mode LED's go straight to the EC, the keyboard's over WMI.
+        var lightingGate = new LightingBusGate();
+        ModeLedDaemon = new ModeLedDaemon(ecClient, lightingGate: lightingGate);
         BatteryCalibration = new BatteryCalibrationController(batteryWmi, _readBatteryTelemetry);
         ServiceManager = new AcerServiceManager(serviceBackend);
         TaskScheduler = new TaskSchedulerHelper(taskSchedulerBackend);
 
-        var rgbDriver = new FastKeyboardRgbDriver(ecClient);
         RgbAnimationEngine = new RgbAnimationEngine(
             gamingWmi,
-            rgbDriver,
-            ecClient,
             modeLedDaemon: ModeLedDaemon,
             modeKeySource: modeKeySource,
             sessionDisplayWatcher: sessionWatcher,
             audioProvider: audioProvider,
             typingSource: typingSource,
             screenSampler: screenSampler,
-            colorProfile: keyboardColorProfile);
+            colorProfile: keyboardColorProfile,
+            lightingGate: lightingGate);
 
         var calibrationGuardedBattery = new CalibrationGuardedBatteryWmi(_batteryWmi, () =>
             BatteryCalibration.CurrentStatus.Phase == BatteryCalibrationPhase.ActiveInFirmware);
@@ -1142,7 +1142,7 @@ public sealed class AppRuntimeHost : IDisposable
             return;
         }
 
-        // Stop the Mode LED's colour cycle before the flash the press leads to, as the RGB engine holds its frames.
+        // Drop a Mode LED colour still waiting for an earlier flash before the flash the press leads to.
         SafeRun(ModeLedDaemon.OnModeKeyPressed);
         _ = HandleModeKeyPressAsync();
     }

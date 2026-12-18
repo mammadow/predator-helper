@@ -206,7 +206,7 @@ public sealed class AppConfigStoreTests : IDisposable
                     Color: new RgbColor(0, 174, 199)),
                 SoftwareEffectId: "audio-visualizer",
                 SoftwareBrightness: 75,
-                SoftwareFpsCap: 30,
+                SoftwareFpsCap: 8,
                 PauseSoftwareOnBattery: false),
             RefreshRateOverrideHz: 165,
             LockWindowsKey: true,
@@ -219,7 +219,7 @@ public sealed class AppConfigStoreTests : IDisposable
                 ActiveLayer = KeyboardLightingLayer.SoftwareEffect,
                 SoftwareEffectId = "temp-reactive",
                 SoftwareBrightness = 65,
-                SoftwareFpsCap = 20,
+                SoftwareFpsCap = 6,
             },
             LinkedExecutables = ["code.exe"],
         };
@@ -526,7 +526,7 @@ public sealed class AppConfigStoreTests : IDisposable
 
         ScenarioProfile s1 = cfg.Scenarios[1];
         Assert.Equal((byte)9, s1.Lighting.Pulsar.Speed);
-        Assert.Equal(60, s1.Lighting.SoftwareFpsCap);
+        Assert.Equal(10, s1.Lighting.SoftwareFpsCap);
     }
 
     [Fact]
@@ -1107,21 +1107,15 @@ public sealed class AppConfigStoreTests : IDisposable
     }
 
     [Fact]
-    public void ModeLedColourCycle_RoundTrips_WithLimits_AndASourceWithoutItsColoursFallsBackToThePreset()
+    public void ModeLedCustomSource_WithoutItsColour_FallsBackToThePreset()
     {
-        string configPath = Path.Combine(_tempDir, "mode-led-cycle", "config.json");
+        string configPath = Path.Combine(_tempDir, "mode-led-source", "config.json");
         var store = new AppConfigStore(configPath);
         AppConfig defaults = AppConfig.CreateDefault();
-        var red = new RgbColor(0xFF, 0, 0);
-        var blue = new RgbColor(0, 0, 0xFF);
         var rules = new Dictionary<ThermalMode, ModeLedRule>(defaults.Global.ModeLedRules)
         {
-            [ThermalMode.Turbo] = new(5, CustomBrightness: 40, Source: ModeLedSource.ColorCycle,
-                CycleColors: [red, blue, red], CycleTimePerColorMs: 750, CycleFade: false),
-            [ThermalMode.Performance] = new(4, Source: ModeLedSource.ColorCycle,
-                CycleColors: Enumerable.Repeat(blue, 12).ToList(), CycleTimePerColorMs: 50),
-            [ThermalMode.Quiet] = new(2, Source: ModeLedSource.ColorCycle, CycleColors: [red]),
             [ThermalMode.Eco] = new(1, Source: ModeLedSource.CustomColor),
+            [ThermalMode.Turbo] = new(5, CustomColor: new RgbColor(0xFF, 0, 0), CustomBrightness: 40, Source: ModeLedSource.CustomColor),
         };
 
         Assert.True(store.Save(defaults with { Global = defaults.Global with { ModeLedRules = rules } }).IsOk);
@@ -1130,17 +1124,28 @@ public sealed class AppConfigStoreTests : IDisposable
         Dictionary<ThermalMode, ModeLedRule> loadedRules = loaded.Config.Global.ModeLedRules;
 
         Assert.Equal(rules[ThermalMode.Turbo], loadedRules[ThermalMode.Turbo]);
-        Assert.True(loadedRules[ThermalMode.Turbo].IsColorCycle);
-        Assert.Equal(new ModeLedCycle([red, blue, red], TimeSpan.FromMilliseconds(750), fade: false), loadedRules[ThermalMode.Turbo].ToCycle());
-
-        ModeLedRule capped = loadedRules[ThermalMode.Performance];
-        Assert.Equal(ModeLedCycle.MaxColors, capped.CycleColors!.Count);
-        Assert.Equal((int)ModeLedCycle.MinTimePerColor.TotalMilliseconds, capped.CycleTimePerColorMs);
-
-        // One colour is not a cycle, and a custom source with no colour has nothing to show.
-        Assert.Equal(ModeLedSource.Preset, loadedRules[ThermalMode.Quiet].Source);
-        Assert.Equal([red], loadedRules[ThermalMode.Quiet].CycleColors!);
         Assert.Equal(ModeLedSource.Preset, loadedRules[ThermalMode.Eco].Source);
-        Assert.Null(loadedRules[ThermalMode.Balanced].ToCycle());
     }
+
+    [Theory]
+    [InlineData(24, 10)]
+    [InlineData(60, 10)]
+    [InlineData(7, 7)]
+    [InlineData(0, 1)]
+    public void SoftwareFpsCap_IsCappedAtTenOnLoad(int saved, int expected)
+    {
+        string configPath = Path.Combine(_tempDir, $"fps-{saved}", "config.json");
+        var store = new AppConfigStore(configPath);
+        AppConfig defaults = AppConfig.CreateDefault();
+        ScenarioProfile first = defaults.Scenarios[0];
+        AppConfig config = defaults with
+        {
+            Scenarios = [first with { Lighting = first.Lighting with { SoftwareFpsCap = saved } }, .. defaults.Scenarios.Skip(1)],
+        };
+
+        Assert.True(store.Save(config).IsOk);
+        Assert.Equal(expected, store.Load().Config.Scenarios[0].Lighting.SoftwareFpsCap);
+        Assert.All(AppConfig.CreateDefault().Scenarios, scenario => Assert.Equal(10, scenario.Lighting.SoftwareFpsCap));
+    }
+
 }

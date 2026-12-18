@@ -202,27 +202,6 @@ public class EcLightingControllersTests
         Assert.Empty(fakeEc.Sequences);
     }
 
-    [Fact]
-    public void ModeLedController_ApplyColorFrame_WritesColourCommitAndA0_WithoutWaitingForAQuietWindow()
-    {
-        var fakeEc = new FakeIt5570EcClient();
-        var controller = new ModeLedController(fakeEc);
-
-        Assert.True(controller.ApplyColorFrame(new RgbColor(0x10, 0x80, 0xF0)).IsOk);
-
-        (IReadOnlyList<SmbusStep> steps, bool waitQuiet) = Assert.Single(fakeEc.Sequences);
-        Assert.False(waitQuiet);
-        Assert.Equal(4, steps.Count);
-        AssertWriteWord(steps[0], 0x00, 0xF281);
-        AssertBlockWrite(steps[1], 0x03, [0x10, 0x80, 0xF0]);
-        AssertWriteWord(steps[2], 0x00, 0xE080);
-        AssertWriteByte(steps[3], 0x01, 0xA0);
-
-        fakeEc.IsAvailable = false;
-        Assert.Equal(HardwareStatus.Unavailable, controller.ApplyColorFrame(default).Status);
-        Assert.Single(fakeEc.Sequences);
-    }
-
     [Theory]
     [InlineData(0, 0)]
     [InlineData(1, 50)]
@@ -235,7 +214,6 @@ public class EcLightingControllersTests
         Assert.Equal(TimeSpan.FromMilliseconds(expectedMs), EcBusBackoff.For(errors));
         var fakeEc = new FakeIt5570EcClient { ConsecutiveBusErrors = errors };
         Assert.Equal(TimeSpan.FromMilliseconds(expectedMs), new ModeLedController(fakeEc).RecommendedBackoffDelay);
-        Assert.Equal(TimeSpan.FromMilliseconds(expectedMs), new FastKeyboardRgbDriver(fakeEc).RecommendedBackoffDelay);
     }
 
     [Fact]
@@ -281,97 +259,19 @@ public class EcLightingControllersTests
     }
 
     [Fact]
-    public void FastKeyboardRgbDriver_ApplyZones_SendsExactSixStepSequence()
-    {
-        var fakeEc = new FakeIt5570EcClient();
-        var driver = new FastKeyboardRgbDriver(fakeEc);
-        var zones = new KeyboardZones(
-            new RgbColor(0x11, 0x22, 0x33),
-            new RgbColor(0x44, 0x55, 0x66),
-            new RgbColor(0x77, 0x88, 0x99),
-            new RgbColor(0xAA, 0xBB, 0xCC),
-            Brightness: 85);
-
-        HardwareResult result = driver.ApplyZones(zones);
-
-        Assert.True(result.IsOk);
-        (IReadOnlyList<SmbusStep> steps, bool waitQuiet) = Assert.Single(fakeEc.Sequences);
-        Assert.False(waitQuiet);
-        Assert.Equal(6, steps.Count);
-        AssertWriteWord(steps[0], 0x00, 0xF280);
-        AssertBlockWrite(
-            steps[1],
-            0x03,
-            [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 85]);
-        AssertWriteWord(steps[2], 0x00, 0xFD81);
-        AssertBlockWrite(steps[3], 0x03, [0x01, 0x00]);
-        AssertWriteWord(steps[4], 0x00, 0xE080);
-        AssertWriteByte(steps[5], 0x01, 0xC2);
-    }
-
-    [Fact]
-    public void FastKeyboardRgbDriver_ApplyZones_ClampsBrightnessTo100()
-    {
-        var fakeEc = new FakeIt5570EcClient();
-        var driver = new FastKeyboardRgbDriver(fakeEc);
-        var zones = new KeyboardZones(
-            new RgbColor(1, 2, 3),
-            new RgbColor(4, 5, 6),
-            new RgbColor(7, 8, 9),
-            new RgbColor(10, 11, 12),
-            Brightness: 200);
-
-        HardwareResult result = driver.ApplyZones(zones, waitQuietWindow: true);
-
-        Assert.True(result.IsOk);
-        (IReadOnlyList<SmbusStep> steps, bool waitQuiet) = Assert.Single(fakeEc.Sequences);
-        Assert.True(waitQuiet);
-        Assert.NotNull(steps[1].BlockData);
-        Assert.Equal(13, steps[1].BlockData!.Length);
-        Assert.Equal(100, steps[1].BlockData![12]);
-    }
-
-    [Fact]
-    public void BothControllers_ReturnUnavailableGracefully_WhenEcNotAvailable()
+    public void ModeLedController_ReturnsUnavailableGracefully_WhenEcNotAvailable()
     {
         var fakeEc = new FakeIt5570EcClient { IsAvailable = false };
         var modeLed = new ModeLedController(fakeEc);
-        var keyboard = new FastKeyboardRgbDriver(fakeEc);
-        var zones = new KeyboardZones(
-            new RgbColor(255, 0, 0),
-            new RgbColor(0, 255, 0),
-            new RgbColor(0, 0, 255),
-            new RgbColor(255, 255, 255),
-            Brightness: 100);
 
         HardwareResult presetResult = modeLed.ApplyPreset(7);
         HardwareResult effectResult = modeLed.ApplyEffect(ModeLedEffect.Static, 0);
         HardwareResult restoreResult = modeLed.RestoreStockForCurrentMode();
-        HardwareResult zonesResult = keyboard.ApplyZones(zones);
 
         Assert.Equal(HardwareStatus.Unavailable, presetResult.Status);
         Assert.Equal(HardwareStatus.Unavailable, effectResult.Status);
         Assert.Equal(HardwareStatus.Unavailable, restoreResult.Status);
-        Assert.Equal(HardwareStatus.Unavailable, zonesResult.Status);
         Assert.Empty(fakeEc.Sequences);
-    }
-
-    [Theory]
-    [InlineData(0, 0)]
-    [InlineData(1, 50)]
-    [InlineData(2, 100)]
-    [InlineData(3, 200)]
-    [InlineData(4, 400)]
-    [InlineData(5, 800)]
-    [InlineData(6, 1600)]
-    [InlineData(7, 2000)]
-    [InlineData(50, 2000)]
-    public void FastKeyboardRgbDriver_ComputesExponentialBackoffOnBusErrors(int consecutiveErrors, int expectedMs)
-    {
-        var fakeEc = new FakeIt5570EcClient { ConsecutiveBusErrors = consecutiveErrors };
-        var driver = new FastKeyboardRgbDriver(fakeEc);
-
-        Assert.Equal(TimeSpan.FromMilliseconds(expectedMs), driver.RecommendedBackoffDelay);
     }
 
     private static void AssertWriteWord(SmbusStep step, byte command, ushort word)

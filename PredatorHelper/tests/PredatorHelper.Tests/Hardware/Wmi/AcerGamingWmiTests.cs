@@ -269,6 +269,68 @@ public class AcerGamingWmiTests
         Assert.Equal(6, sleep.CallsSoFar);
     }
 
+    [Fact]
+    public void SetKeyboardZoneFrame_SendsOnlyTheZonesThatChanged()
+    {
+        var transport = new FakeWmiTransport();
+        transport.EnqueueOutput(("gmOutput", 0u));
+        transport.EnqueueOutput(("gmOutput", 0u));
+        var wmi = new AcerGamingWmi(transport, _ => throw new InvalidOperationException("No wait expected."));
+        var red = new RgbColor(0xFF, 0, 0);
+        var blue = new RgbColor(0, 0, 0xFF);
+        var previous = new KeyboardZones(red, red, red, red, 80);
+
+        HardwareResult result = wmi.SetKeyboardZoneFrame(previous with { Zone2 = blue, Zone4 = blue }, previous);
+
+        Assert.True(result.IsOk);
+        Assert.Equal(
+            [AcerGamingPayload.PackRgbZone(2, blue), AcerGamingPayload.PackRgbZone(8, blue)],
+            transport.Calls.Select(c => Assert.IsType<ulong>(c.Inputs["gmInput"])));
+        Assert.All(transport.Calls, c => Assert.Equal("SetGamingRgbKb", c.MethodName));
+
+        // An unchanged frame sends nothing.
+        Assert.True(wmi.SetKeyboardZoneFrame(previous, previous).IsOk);
+        Assert.Equal(2, transport.Calls.Count);
+    }
+
+    [Fact]
+    public void SetKeyboardZoneFrame_WithNoPreviousFrameOrAnotherBrightness_SendsTheFullStaticSetup()
+    {
+        var red = new RgbColor(0xFF, 0, 0);
+        var zones = new KeyboardZones(red, red, red, red, 80);
+        foreach (KeyboardZones? previous in new KeyboardZones?[] { null, zones with { Brightness = 40 } })
+        {
+            var transport = new FakeWmiTransport();
+            transport.EnqueueKeyboardEffectReply(PulsarEffect.Static, brightness: 80);
+            for (int i = 0; i < 5; i++)
+            {
+                transport.EnqueueOutput(("gmOutput", 0u));
+            }
+
+            var wmi = new AcerGamingWmi(transport, _ => { });
+            Assert.True(wmi.SetKeyboardZoneFrame(zones, previous).IsOk);
+            Assert.Equal(
+                ["GetGamingKBBacklight", "SetGamingRgbKb", "SetGamingRgbKb", "SetGamingRgbKb", "SetGamingRgbKb", "SetGamingKBBacklight"],
+                transport.Calls.Select(c => c.MethodName));
+        }
+    }
+
+    [Fact]
+    public void SetKeyboardZoneFrame_StopsAtTheFirstFailedZone()
+    {
+        var transport = new FakeWmiTransport();
+        transport.EnqueueResult(HardwareResult<WmiMethodOutput>.Fail(HardwareStatus.TransportError, "WMI call failed"));
+        var wmi = new AcerGamingWmi(transport, _ => { });
+        var red = new RgbColor(0xFF, 0, 0);
+        var blue = new RgbColor(0, 0, 0xFF);
+        var previous = new KeyboardZones(red, red, red, red, 80);
+
+        HardwareResult result = wmi.SetKeyboardZoneFrame(new KeyboardZones(blue, blue, blue, blue, 80), previous);
+
+        Assert.Equal(HardwareStatus.TransportError, result.Status);
+        Assert.Single(transport.Calls);
+    }
+
     public static TheoryData<string, (string Key, object? Value)[]> UnreadableBrightnessReplies => new()
     {
         { "rejected", [("gmOutput", new byte[15]), ("gmReturn", 1u)] },

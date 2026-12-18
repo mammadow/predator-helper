@@ -1832,7 +1832,6 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
         var gamingWmi = new AcerGamingWmi(wmiTransport);
         var batteryWmi = new AcerBatteryWmi(wmiTransport);
         var fakeEc = new FakeIt5570EcClient();
-        var rgbDriver = new FastKeyboardRgbDriver(fakeEc);
         var fakeNvApi = new FakeNvApiController();
         var fakeDisplay = new FakeDisplayController();
         var fakePower = new FakePowerPlanWatcher { IsOnAcPower = true };
@@ -1850,8 +1849,6 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
             rgbYieldDuration: TimeSpan.FromMilliseconds(600));
         using var rgbEngine = new RgbAnimationEngine(
             gamingWmi,
-            rgbDriver,
-            fakeEc,
             modeLedDaemon: modeLedDaemon,
             sessionDisplayWatcher: sessionWatcher,
             typingSource: typingListener,

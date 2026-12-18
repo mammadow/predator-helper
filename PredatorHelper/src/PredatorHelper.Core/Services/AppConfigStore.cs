@@ -402,20 +402,13 @@ public sealed class AppConfigStore
                 EffectSpeed: ClampByte(rule.EffectSpeed, 0, 9),
                 CustomColor: rule.CustomColor,
                 CustomBrightness: ClampByte(rule.CustomBrightness, 0, 100),
-                Source: rule.Source,
-                CycleColors: rule.CycleColors?.Take(ModeLedCycle.MaxColors).ToList(),
-                CycleTimePerColorMs: (int)Math.Clamp(
-                    rule.CycleTimePerColorMs,
-                    ModeLedCycle.MinTimePerColor.TotalMilliseconds,
-                    ModeLedCycle.MaxTimePerColor.TotalMilliseconds),
-                CycleFade: rule.CycleFade);
+                Source: rule.Source);
 
-            // A source this build doesn't know, or one missing its colours, falls back to the preset.
+            // A source this build doesn't know, or one missing its colour, falls back to the preset.
             bool sourceUsable = normalizedRule.Source switch
             {
                 ModeLedSource.Preset => true,
                 ModeLedSource.CustomColor => normalizedRule.IsCustomColor,
-                ModeLedSource.ColorCycle => normalizedRule.IsColorCycle,
                 _ => false,
             };
             normalizedModeLedRules[mode] = sourceUsable ? normalizedRule : normalizedRule with { Source = ModeLedSource.Preset };
@@ -484,7 +477,7 @@ public sealed class AppConfigStore
                 StaticZones = staticZones,
                 Pulsar = pulsar,
                 SoftwareBrightness = ClampByte(scenario.Lighting.SoftwareBrightness, 0, 100),
-                SoftwareFpsCap = Math.Clamp(scenario.Lighting.SoftwareFpsCap, 1, 60),
+                SoftwareFpsCap = Math.Clamp(scenario.Lighting.SoftwareFpsCap, 1, KeyboardLightingConfig.MaxSoftwareFps),
                 SoftwareParameters = scenario.Lighting.SoftwareParameters is null
                     ? null
                     : NormalizeSoftwareParameters(scenario.Lighting.SoftwareParameters),

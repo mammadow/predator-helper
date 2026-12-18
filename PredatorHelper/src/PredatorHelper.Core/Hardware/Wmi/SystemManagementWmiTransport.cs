@@ -11,7 +11,14 @@ public sealed class SystemManagementWmiTransport : IWmiTransport
     private const int HResultWbemNotFound = unchecked((int)0x80041002);
     private const int HResultWbemInvalidClass = unchecked((int)0x80041010);
 
+    private const int HResultRpcDisconnected = unchecked((int)0x80010108);
+    private const int HResultRpcServerUnavailable = unchecked((int)0x800706BA);
+    private const int HResultRpcCallFailed = unchecked((int)0x800706BE);
+    private const int HResultWbemTransportFailure = unchecked((int)0x80041015);
+
     private readonly string _scopePath;
+    private readonly object _instanceSync = new();
+    private readonly Dictionary<string, ManagementObject> _instances = new(StringComparer.OrdinalIgnoreCase);
 
     public SystemManagementWmiTransport(string scopePath = @"root\wmi")
     {
@@ -28,7 +35,43 @@ public sealed class SystemManagementWmiTransport : IWmiTransport
         ArgumentException.ThrowIfNullOrWhiteSpace(methodName);
         ArgumentNullException.ThrowIfNull(inputs);
 
-        try
+        // One WMI call at a time, on an instance kept per class: reconnecting and looking the instance up again
+        // cost about a third of each keyboard frame (14 ms a call instead of 10 on the PHN16-71).
+        lock (_instanceSync)
+        {
+            try
+            {
+                return InvokeCore(className, methodName, inputs);
+            }
+            catch (Exception ex) when (IsMappedException(ex))
+            {
+                DropInstanceLocked(className);
+                if (!IsConnectionLost(ex))
+                {
+                    return MapException<WmiMethodOutput>(ex, $"{className}.{methodName}");
+                }
+            }
+
+            // The kept connection went away (the WMI service restarted): once more on a new one.
+            try
+            {
+                return InvokeCore(className, methodName, inputs);
+            }
+            catch (Exception ex) when (IsMappedException(ex))
+            {
+                DropInstanceLocked(className);
+                return MapException<WmiMethodOutput>(ex, $"{className}.{methodName}");
+            }
+        }
+    }
+
+    // Caller holds _instanceSync.
+    private HardwareResult<WmiMethodOutput> InvokeCore(
+        string className,
+        string methodName,
+        IReadOnlyDictionary<string, object> inputs)
+    {
+        if (!_instances.TryGetValue(className, out ManagementObject? instance))
         {
             var scope = new ManagementScope(_scopePath);
             scope.Connect();
@@ -38,49 +81,60 @@ public sealed class SystemManagementWmiTransport : IWmiTransport
                 new ManagementPath(className),
                 new ObjectGetOptions());
 
-            using ManagementObject? firstInstance = GetFirstInstance(managementClass);
-            if (firstInstance is null)
+            instance = GetFirstInstance(managementClass);
+            if (instance is null)
             {
                 return HardwareResult<WmiMethodOutput>.Fail(
                     HardwareStatus.Unavailable,
                     $"No concrete WMI instance found for '{className}' in '{_scopePath}'.");
             }
 
-            using ManagementBaseObject? inParams = firstInstance.GetMethodParameters(methodName);
-            if (inputs.Count > 0)
-            {
-                if (inParams is null)
-                {
-                    return HardwareResult<WmiMethodOutput>.Fail(
-                        HardwareStatus.InvalidArgument,
-                        $"WMI method '{className}.{methodName}' does not accept input parameters.");
-                }
-
-                if (!TryAssignInputs(inParams, inputs, out string? missingParam))
-                {
-                    return HardwareResult<WmiMethodOutput>.Fail(
-                        HardwareStatus.InvalidArgument,
-                        $"Unknown WMI input parameter '{missingParam}' for '{className}.{methodName}'.");
-                }
-            }
-
-            using ManagementBaseObject? outParams = firstInstance.InvokeMethod(methodName, inParams, options: null);
-            var properties = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-            if (outParams is not null)
-            {
-                foreach (PropertyData property in outParams.Properties)
-                {
-                    properties[property.Name] = property.Value;
-                }
-            }
-
-            return HardwareResult<WmiMethodOutput>.Ok(new WmiMethodOutput(properties));
+            _instances[className] = instance;
         }
-        catch (Exception ex) when (IsMappedException(ex))
+
+        using ManagementBaseObject? inParams = instance.GetMethodParameters(methodName);
+        if (inputs.Count > 0)
         {
-            return MapException<WmiMethodOutput>(ex, $"{className}.{methodName}");
+            if (inParams is null)
+            {
+                return HardwareResult<WmiMethodOutput>.Fail(
+                    HardwareStatus.InvalidArgument,
+                    $"WMI method '{className}.{methodName}' does not accept input parameters.");
+            }
+
+            if (!TryAssignInputs(inParams, inputs, out string? missingParam))
+            {
+                return HardwareResult<WmiMethodOutput>.Fail(
+                    HardwareStatus.InvalidArgument,
+                    $"Unknown WMI input parameter '{missingParam}' for '{className}.{methodName}'.");
+            }
+        }
+
+        using ManagementBaseObject? outParams = instance.InvokeMethod(methodName, inParams, options: null);
+        var properties = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+        if (outParams is not null)
+        {
+            foreach (PropertyData property in outParams.Properties)
+            {
+                properties[property.Name] = property.Value;
+            }
+        }
+
+        return HardwareResult<WmiMethodOutput>.Ok(new WmiMethodOutput(properties));
+    }
+
+    private void DropInstanceLocked(string className)
+    {
+        if (_instances.Remove(className, out ManagementObject? instance))
+        {
+            instance.Dispose();
         }
     }
+
+    private static bool IsConnectionLost(Exception ex) =>
+        ex.HResult is HResultRpcDisconnected or HResultRpcServerUnavailable or HResultRpcCallFailed
+            or HResultWbemTransportFailure ||
+        ex is ManagementException { ErrorCode: ManagementStatus.TransportFailure };
 
     public HardwareResult<IDisposable> SubscribeEvent(
         string className,

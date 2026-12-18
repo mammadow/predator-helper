@@ -11,7 +11,6 @@ public enum ProbeCommand
     TestFan,
     TestBattery,
     TestNvapiOc,
-    TestEcRgb,
     TestMisc,
     Fps,
 }
@@ -179,15 +178,6 @@ public static class ProbeArgs
                     command = ProbeCommand.TestNvapiOc;
                     break;
 
-                case "test-ec-rgb":
-                    if (positionals.Count != 1)
-                    {
-                        return InvalidArgs("Command 'test-ec-rgb' does not accept positional arguments.");
-                    }
-
-                    command = ProbeCommand.TestEcRgb;
-                    break;
-
                 case "test-misc":
                     if (positionals.Count != 3)
                     {
@@ -237,7 +227,6 @@ public static class ProbeArgs
         command is ProbeCommand.TestFan
             or ProbeCommand.TestBattery
             or ProbeCommand.TestNvapiOc
-            or ProbeCommand.TestEcRgb
             or ProbeCommand.TestMisc;
 
     private static bool TryParseHexByte(string token, out byte value)
