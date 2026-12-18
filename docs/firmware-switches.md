@@ -37,8 +37,10 @@ Notes:
   effect written straight to the EC kept running through a mode set, and about 0.2 s into the flash the button and most
   of the keyboard went dark. From then on every lighting write was acknowledged and ignored (presets, colours,
   keyboard zones over the EC and over WMI, the EC's own flash on the next mode set, key presses). A restart and
-  sleep/wake didn't help; only a full shutdown did. It happened once and wasn't narrowed down. So PredatorHelper keeps
-  software keyboard frames off the EC for the whole flash: from before it sets the mode until 2 s after the call, for
+  sleep/wake didn't help; only a full shutdown did. The same kind of damage (the numpad zone losing its blue) came back
+  on 2026-12-18 with no mode change at all: frames written straight to the EC race the firmware on its SMBus-D host (see
+  [EC research](ec-research.md)). Software keyboard effects now go over WMI, and PredatorHelper still holds their frames
+  for the whole flash: from before it sets the mode until 2 s after the call, for
   3 s after a Mode key press (before Acer's agent sets the mode), and for 2 s from when its EC poll (every 250 ms)
   sees a mode change made by anything else.
 - PredatorHelper reads every switch back after writing it and reports a mismatch, so a wrong layout on another

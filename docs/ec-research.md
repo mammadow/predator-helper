@@ -261,7 +261,7 @@ Tested on camera (the minimum was narrowed down step by step):
   0.37, 0.9 and 1.43 s, and ends at about 1.5 s. When it ends, it restores the preset colour. A
   custom colour written up to 1.42 s after `0xCD` was lost this way, while one written at
   1.62 s or later stayed (timed from the `0xCD` acknowledgement, no quiet-window waits). Wait
-  about 2 s after a mode change before writing the colour or resuming a software cycle.
+  about 2 s after a mode change before writing the colour.
 * The other bytes near it (`F5–F7`, `F9–FB`) changed nothing in static. A 3-byte write that
   starts at `EF81` doesn't reach F2. Longer writes from `EF81`/`EE81` do reach it (F2 at offset
   3/4), which is what the page sweep saw; when those writes put `00` into F8, the button went dark.
@@ -279,8 +279,26 @@ Tested on camera (the minimum was narrowed down step by step):
   per second the camera saw a smooth hue rotation, and the keyboard didn't change. At 30 fps,
   3 of 600 writes failed (0.5 %; one took 83 ms), most likely by colliding with the EC's own
   once-a-second sensor read on the same channel. The next frame covers a lost one. Waiting for a
-  quiet window instead makes each write take about 1 s, so it's no use for animation. The
-  keyboard's software effects use the same bus, so running both means keeping the rates modest.
+  quiet window instead makes each write take about 1 s, so it's no use for animation. PredatorHelper
+  doesn't do this: see the next point.
+* **Direct writes race the firmware.** Filmed on 2026-12-18: keyboard breathing written straight to
+  the EC at 30 fps (page `F280` + `0xC2`) next to a software cycle on the button at 15 fps, with no
+  mode change, and at 89 s the numpad zone lost its blue (white turned yellowish) and stayed that
+  way through a restart. Only a full shutdown cleared it. Every write in the second before it was
+  acknowledged. About 2 % of the keyboard writes and under 1 % of the button's failed, at roughly
+  one-second intervals: bus busy, error states in `HOSTA`, and block writes that ended after 1 of
+  13 bytes. The EC firmware drives the same SMBus-D host (about once a second), and nothing
+  arbitrates between it and a host driven over XRAM: the busy check comes once, then address,
+  command, data and start are separate writes, so a transaction can go out mixed with the
+  firmware's and still read back as done. The keyboard's WMI call (`SetGamingRgbKb`) makes the
+  firmware do the bus work itself. With the WMI connection kept open a zone call takes about
+  10–12 ms (14 ms when it reconnects each time); one call with all four zone bits set changes
+  nothing visible, so a frame is one call per zone. The firmware shows zone colours about every
+  80–100 ms and the latest write wins: at 10 writes a second the camera saw 39 of 40 colours, at
+  15 a second 39 of 60, at 20 a second 37 of 80. There were no failures in about 1,900 calls. So
+  PredatorHelper runs software keyboard effects over WMI at up to 10 fps, dropped the button's
+  software cycle, and holds keyboard frames while a button write (which still goes to the EC,
+  after a quiet-bus wait) is on its way.
 
 ## 3. Corrections to the old notes / tool
 
