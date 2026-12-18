@@ -55,27 +55,35 @@
             </Setter>
         </Style>
 
-        <!-- Color swatch + hex field. DataContext-free: set Tag to the hex binding target via the TextBox. -->
+        <!-- Round color chip; the button's DataContext is the hex string it shows. -->
+        <ControlTemplate x:Key="ColorChipTemplate" TargetType="Button">
+            <Grid>
+                <Ellipse x:Name="Ring" Stroke="Transparent" StrokeThickness="2" />
+                <Ellipse Margin="4" Fill="{Binding Converter={StaticResource HexBrush}}" />
+            </Grid>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="Ring" Property="Stroke" Value="{StaticResource TextPrimaryBrush}" />
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+
         <DataTemplate x:Key="QuickColorChip">
             <Button Width="22" Height="22" Margin="0,0,6,0" Padding="0" Cursor="Hand"
                     ToolTip="{Binding StringFormat='Set all zones to {0}'}"
                     AutomationProperties.Name="{Binding StringFormat='Set all zones to {0}'}"
                     Command="{Binding DataContext.SetAllStaticZonesCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                    CommandParameter="{Binding}">
-                <Button.Template>
-                    <ControlTemplate TargetType="Button">
-                        <Grid>
-                            <Ellipse x:Name="Ring" Stroke="Transparent" StrokeThickness="2" />
-                            <Ellipse Margin="4" Fill="{Binding Converter={StaticResource HexBrush}}" />
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Ring" Property="Stroke" Value="{StaticResource TextPrimaryBrush}" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Button.Template>
-            </Button>
+                    CommandParameter="{Binding}"
+                    Template="{StaticResource ColorChipTemplate}" />
+        </DataTemplate>
+
+        <DataTemplate x:Key="ModeLedColorChip">
+            <Button Width="22" Height="22" Margin="0,0,6,0" Padding="0" Cursor="Hand"
+                    ToolTip="{Binding StringFormat='Set the Mode LED to {0}'}"
+                    AutomationProperties.Name="{Binding StringFormat='Set the Mode LED to {0}'}"
+                    Command="{Binding DataContext.SetModeLedCustomColorCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                    CommandParameter="{Binding}"
+                    Template="{StaticResource ColorChipTemplate}" />
         </DataTemplate>
     </Window.Resources>
 
@@ -385,33 +393,69 @@
                         <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,12"
                                    Text="Pick a color for each performance mode. The LED on the Mode button switches to it whenever that mode turns on." />
 
-                        <TextBlock Text="Presets" Style="{StaticResource LabelText}" />
-                        <ItemsControl ItemsSource="{Binding NamedModeLedPresets}" Margin="0,0,0,8">
-                            <ItemsControl.ItemsPanel>
-                                <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
-                            </ItemsControl.ItemsPanel>
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Button Content="{Binding Name}"
-                                            Command="{Binding DataContext.ApplyNamedPresetCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                            CommandParameter="{Binding}"
-                                            Margin="0,0,6,6"
-                                            Padding="10,4" />
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                            <RadioButton GroupName="ModeLedSource" Style="{StaticResource SegmentedRadioStyle}" IsChecked="{Binding IsModeLedPreset}"
+                                         Content="Preset" Width="120" Margin="0,0,6,0"
+                                         ToolTip="One of the 128 colors built into the firmware" />
+                            <RadioButton GroupName="ModeLedSource" Style="{StaticResource SegmentedRadioStyle}" IsChecked="{Binding IsModeLedCustomColor}"
+                                         Content="Custom color" Width="120"
+                                         ToolTip="Any color, at the brightness you set" />
+                        </StackPanel>
 
-                        <DockPanel Margin="0,0,0,4">
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                                <Border Width="16" Height="16" CornerRadius="8" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1">
-                                    <Border.Background><SolidColorBrush Color="{Binding ModeLedPreviewColor}" /></Border.Background>
-                                </Border>
-                                <TextBlock Text="{Binding ModeLedPresetName}" Style="{StaticResource ValueText}" />
+                        <!-- Preset -->
+                        <StackPanel Visibility="{Binding IsModeLedPreset, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="Presets" Style="{StaticResource LabelText}" />
+                            <ItemsControl ItemsSource="{Binding NamedModeLedPresets}" Margin="0,0,0,8">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Content="{Binding Name}"
+                                                Command="{Binding DataContext.ApplyNamedPresetCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                CommandParameter="{Binding}"
+                                                Margin="0,0,6,6"
+                                                Padding="10,4" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+    
+                            <DockPanel Margin="0,0,0,4">
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                    <Border Width="16" Height="16" CornerRadius="8" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1">
+                                        <Border.Background><SolidColorBrush Color="{Binding ModeLedPreviewColor}" /></Border.Background>
+                                    </Border>
+                                    <TextBlock Text="{Binding ModeLedPresetName}" Style="{StaticResource ValueText}" />
+                                </StackPanel>
+                                <TextBlock Text="Palette color (0–127)" Style="{StaticResource LabelText}" Margin="0" />
+                            </DockPanel>
+                            <Slider Minimum="0" Maximum="127" Value="{Binding ModeLedCode}" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,12"
+                                    infra:SliderBehaviors.EnableMouseWheel="True" />
+                        </StackPanel>
+
+                        <!-- Custom color -->
+                        <StackPanel Visibility="{Binding IsModeLedCustomColor, Converter={StaticResource BoolToVis}}">
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                                <TextBlock Text="Color" Style="{StaticResource LabelText}" Margin="0,0,10,0" VerticalAlignment="Center" />
+                                <Border Width="26" Height="26" CornerRadius="13" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
+                                        Background="{Binding ModeLedCustomHex, Converter={StaticResource HexBrush}}" />
+                                <TextBox Text="{Binding ModeLedCustomHex, UpdateSourceTrigger=PropertyChanged}" Width="96" Margin="0,0,14,0"
+                                         ToolTip="Hex color, e.g. #FF4000" AutomationProperties.Name="Mode LED custom color" />
+                                <ItemsControl ItemsSource="{StaticResource QuickHexColors}" ItemTemplate="{StaticResource ModeLedColorChip}" VerticalAlignment="Center">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                </ItemsControl>
                             </StackPanel>
-                            <TextBlock Text="Palette color (0–127)" Style="{StaticResource LabelText}" Margin="0" />
-                        </DockPanel>
-                        <Slider Minimum="0" Maximum="127" Value="{Binding ModeLedCode}" TickFrequency="1" IsSnapToTickEnabled="True" Margin="0,0,0,12"
-                                infra:SliderBehaviors.EnableMouseWheel="True" />
+                            <DockPanel Margin="0,0,0,4">
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding ModeLedCustomBrightness, StringFormat={}{0}%}" Style="{StaticResource ValueText}" />
+                                <TextBlock Text="Brightness" Style="{StaticResource LabelText}" Margin="0" />
+                            </DockPanel>
+                            <Slider Minimum="0" Maximum="100" Value="{Binding ModeLedCustomBrightness}" SmallChange="5" LargeChange="10" Margin="0,0,0,6"
+                                    infra:SliderBehaviors.EnableMouseWheel="True" AutomationProperties.Name="Mode LED brightness" />
+                            <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,12"
+                                       Text="Changes without the preset flash. The preview shows the color as sent; the LED isn't color-matched yet, so whites come out warm on the button." />
+                        </StackPanel>
 
                         <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>

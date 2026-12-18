@@ -399,7 +399,9 @@ public sealed class AppConfigStore
             normalizedModeLedRules[mode] = new ModeLedRule(
                 PresetCode: ClampByte(rule.PresetCode, 0, 127),
                 Effect: rule.Effect,
-                EffectSpeed: ClampByte(rule.EffectSpeed, 0, 9));
+                EffectSpeed: ClampByte(rule.EffectSpeed, 0, 9),
+                CustomColor: rule.CustomColor,
+                CustomBrightness: ClampByte(rule.CustomBrightness, 0, 100));
         }
 
         foreach ((ThermalMode mode, ModeLedRule fallbackRule) in defaultModeLedRules)

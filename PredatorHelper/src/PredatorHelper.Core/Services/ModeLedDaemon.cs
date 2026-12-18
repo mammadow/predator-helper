@@ -59,9 +59,11 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     // new mode's stock preset (with its flash), and at startup or after resume the LED is assumed to show
     // the stock preset too, so a mode not seen yet counts as "stock preset". The effect state survives mode changes: whether the
     // EC's preset write stops breathing or cycling isn't known, so a non-static effect is always undone
-    // explicitly (that write doesn't flash).
+    // explicitly (that write doesn't flash). A custom colour (page F281) lasts until the next preset write,
+    // so a mode change, or any preset this daemon sends, puts the LED back on a preset.
     private ThermalMode? _ledMode;
     private byte _ledPreset;
+    private bool _ledShowsCustomColor;
     private bool _ledEffectNonStatic;
 
     private ITimer? _pollTimer;
@@ -713,58 +715,62 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                 // need to pause and repaint even if nothing more is sent here.
                 flashTriggered = plan.FirmwareFlashed;
 
-                if (plan.SendPreset)
+                if (plan.SendColor)
                 {
-                    HardwareResult presetResult = ExecuteEcCall(() => _controller.ApplyPreset(rule.PresetCode));
-                    if (!presetResult.IsOk)
+                    // Colour, brightness and effect in one flash-free write.
+                    RgbColor color = rule.CustomColor!.Value;
+                    result = ExecuteEcCall(() => _controller.ApplyColor(color, rule.CustomBrightness, rule.Effect, rule.EffectSpeed));
+                    if (!result.IsOk)
                     {
-                        lock (_stateSync)
-                        {
-                            if (reservation.Generation == _applyGeneration)
-                            {
-                                _pendingMode = null;
-                                if (presetResult.Status == HardwareStatus.InvalidArgument)
-                                {
-                                    _lastHandledMode = reservation.Mode;
-                                }
-                            }
-                        }
-
-                        return presetResult;
+                        AbandonAfterFailedWrite(reservation, result);
+                        return result;
                     }
 
-                    // 0xCD succeeded on hardware and triggered the keyboard + button flash.
-                    flashTriggered = true;
                     lock (_stateSync)
                     {
-                        _ledPreset = (byte)(rule.PresetCode & PresetMask);
+                        _ledShowsCustomColor = true;
+                        _ledEffectNonStatic = rule.Effect != ModeLedEffect.Static;
                     }
-                }
 
-                lock (_stateSync)
-                {
-                    if (reservation.Generation == _applyGeneration)
-                    {
-                        _pendingMode = null;
-                        _lastHandledMode = reservation.Mode;
-                        _lastEcReadMode = reservation.Mode;
-                    }
-                }
-
-                if (plan.SendEffect)
-                {
-                    result = ExecuteEcCall(() => _controller.ApplyEffect(rule.Effect, rule.EffectSpeed));
-                    if (result.IsOk)
-                    {
-                        lock (_stateSync)
-                        {
-                            _ledEffectNonStatic = rule.Effect != ModeLedEffect.Static;
-                        }
-                    }
+                    MarkHandled(reservation);
                 }
                 else
                 {
-                    result = HardwareResult.Ok();
+                    if (plan.SendPreset)
+                    {
+                        HardwareResult presetResult = ExecuteEcCall(() => _controller.ApplyPreset(rule.PresetCode));
+                        if (!presetResult.IsOk)
+                        {
+                            AbandonAfterFailedWrite(reservation, presetResult);
+                            return presetResult;
+                        }
+
+                        // 0xCD succeeded on hardware and triggered the keyboard + button flash.
+                        flashTriggered = true;
+                        lock (_stateSync)
+                        {
+                            _ledPreset = (byte)(rule.PresetCode & PresetMask);
+                            _ledShowsCustomColor = false;
+                        }
+                    }
+
+                    MarkHandled(reservation);
+
+                    if (plan.SendEffect)
+                    {
+                        result = ExecuteEcCall(() => _controller.ApplyEffect(rule.Effect, rule.EffectSpeed));
+                        if (result.IsOk)
+                        {
+                            lock (_stateSync)
+                            {
+                                _ledEffectNonStatic = rule.Effect != ModeLedEffect.Static;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        result = HardwareResult.Ok();
+                    }
                 }
             }
             finally
@@ -816,7 +822,8 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     /// Decides which writes a rule needs. The preset write (opcode 0xCD) always flashes the button and the
     /// keyboard, so it's skipped when the rule asks for the mode's stock preset and the LED shows it already.
     /// Custom presets are always sent: whether the firmware puts its stock preset back when the app re-sends
-    /// the same thermal mode isn't known.
+    /// the same thermal mode isn't known. A custom colour is always sent for the same reason, and it costs
+    /// no flash; leaving it for a preset takes a 0xCD, since nothing else puts a preset colour back.
     /// </summary>
     private LedWritePlan PlanLedWritesLocked(ThermalMode mode, ModeLedRule rule)
     {
@@ -826,12 +833,50 @@ public sealed class ModeLedDaemon : IModeLedDaemon
         {
             _ledMode = mode;
             _ledPreset = stock;
+            _ledShowsCustomColor = false;
+        }
+
+        if (rule.IsCustomColor)
+        {
+            return new LedWritePlan(SendColor: true, SendPreset: false, SendEffect: false, firmwareFlashed);
         }
 
         byte wanted = (byte)(rule.PresetCode & PresetMask);
-        bool sendPreset = wanted != stock || _ledPreset != stock;
+        bool sendPreset = wanted != stock || _ledPreset != stock || _ledShowsCustomColor;
         bool sendEffect = sendPreset || rule.Effect != ModeLedEffect.Static || _ledEffectNonStatic;
-        return new LedWritePlan(sendPreset, sendEffect, firmwareFlashed);
+        return new LedWritePlan(SendColor: false, sendPreset, sendEffect, firmwareFlashed);
+    }
+
+    private void MarkHandled(ApplyReservation reservation)
+    {
+        lock (_stateSync)
+        {
+            if (reservation.Generation == _applyGeneration)
+            {
+                _pendingMode = null;
+                _lastHandledMode = reservation.Mode;
+                _lastEcReadMode = reservation.Mode;
+            }
+        }
+    }
+
+    /// <summary>
+    /// After a failed write the mode stays unhandled, so the next poll tries again; a rule the controller
+    /// rejects outright would fail the same way every time, so that mode counts as handled.
+    /// </summary>
+    private void AbandonAfterFailedWrite(ApplyReservation reservation, HardwareResult failure)
+    {
+        lock (_stateSync)
+        {
+            if (reservation.Generation == _applyGeneration)
+            {
+                _pendingMode = null;
+                if (failure.Status == HardwareStatus.InvalidArgument)
+                {
+                    _lastHandledMode = reservation.Mode;
+                }
+            }
+        }
     }
 
     private void ClearPendingIfCurrent(long generation)
@@ -904,6 +949,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
             {
                 _ledMode = modeResult.Value;
                 _ledPreset = stockCode;
+                _ledShowsCustomColor = false;
             }
         }
 
@@ -936,7 +982,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
         }
     }
 
-    private readonly record struct LedWritePlan(bool SendPreset, bool SendEffect, bool FirmwareFlashed);
+    private readonly record struct LedWritePlan(bool SendColor, bool SendPreset, bool SendEffect, bool FirmwareFlashed);
 
     private sealed record ApplyReservation(
         ThermalMode Mode,

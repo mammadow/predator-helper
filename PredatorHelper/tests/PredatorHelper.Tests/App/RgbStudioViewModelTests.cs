@@ -132,4 +132,61 @@ public sealed class RgbStudioViewModelTests
         System.Windows.Media.Color led = vm.ModeLedPreviewColor;
         Assert.True(Math.Abs(led.R - led.G) <= 12 && Math.Abs(led.G - led.B) <= 12);
     }
+
+    [Fact]
+    public async Task ModeLedCustomColour_SavesWithoutAFlash_PreviewsDimmed_AndSwitchesBackToThePreset()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+        ThermalMode mode = rig.Host.ScenarioEngine.State.ActiveMode;
+        rig.EcClient.LightingSequences.Clear();
+
+        using (var vm = new RgbStudioViewModel(rig.Host))
+        {
+            Assert.Equal(mode, vm.SelectedModeLedTarget);
+            Assert.True(vm.IsModeLedPreset);
+            byte presetBefore = vm.ModeLedCode;
+
+            vm.SetModeLedCustomColorCommand.Execute("#FF4000");
+            Assert.True(vm.IsModeLedCustomColor);
+            Assert.False(vm.IsModeLedPreset);
+            vm.ModeLedCustomBrightness = 60;
+            Assert.Equal(System.Windows.Media.Color.FromRgb(0x99, 0x26, 0x00), vm.ModeLedPreviewColor);
+
+            // An invalid entry keeps the last valid color.
+            vm.ModeLedCustomHex = "#FF40";
+            Assert.True((await vm.SaveModeLedRulesAsync()).IsOk);
+
+            ModeLedRule saved = rig.ConfigStore.Load().Config.Global.ModeLedRules[mode];
+            Assert.Equal(new RgbColor(0xFF, 0x40, 0x00), saved.CustomColor);
+            Assert.Equal((byte)60, saved.CustomBrightness);
+            Assert.Equal(presetBefore, saved.PresetCode);
+
+            Assert.Contains(
+                rig.EcClient.LightingSequences,
+                seq => seq.Count == 6 &&
+                    seq[0].Kind == SmbusStepKind.WriteWord && seq[0].WordOrByte == 0xF281 &&
+                    seq[1].BlockData is [0xFF, 0x40, 0x00] &&
+                    seq[3].BlockData is [60]);
+            Assert.DoesNotContain(
+                rig.EcClient.LightingSequences,
+                seq => seq.Any(s => s.Kind == SmbusStepKind.WriteByte && s.WordOrByte == 0xCD));
+        }
+
+        // A fresh editor shows the saved custom color.
+        using (var vm = new RgbStudioViewModel(rig.Host))
+        {
+            Assert.True(vm.IsModeLedCustomColor);
+            Assert.Equal("#FF4000", vm.ModeLedCustomHex);
+            Assert.Equal((byte)60, vm.ModeLedCustomBrightness);
+
+            vm.ApplyNamedModeLedPreset("red");
+            Assert.True(vm.IsModeLedPreset);
+            Assert.True((await vm.SaveModeLedRulesAsync()).IsOk);
+
+            ModeLedRule saved = rig.ConfigStore.Load().Config.Global.ModeLedRules[mode];
+            Assert.Null(saved.CustomColor);
+            Assert.Equal(ModeLedPalette.NamedPresets["red"], saved.PresetCode);
+        }
+    }
 }

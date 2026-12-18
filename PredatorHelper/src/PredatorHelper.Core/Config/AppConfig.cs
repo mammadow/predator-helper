@@ -62,10 +62,23 @@ public sealed record FanCurveConfig(
     int CpuEmergencyTempC = 95,
     int GpuEmergencyTempC = 86);
 
+/// <summary>
+/// What the Mode button LED shows in one performance mode: one of the 128 firmware presets, or, when
+/// <see cref="CustomColor"/> is set, any colour at <see cref="CustomBrightness"/> (0–100). A custom colour
+/// replaces the preset; <see cref="PresetCode"/> is kept so switching back restores the last preset picked.
+/// </summary>
 public sealed record ModeLedRule(
     byte PresetCode,
     ModeLedEffect Effect = ModeLedEffect.Static,
-    byte EffectSpeed = 0);
+    byte EffectSpeed = 0,
+    RgbColor? CustomColor = null,
+    byte CustomBrightness = ModeLedRule.DefaultCustomBrightness)
+{
+    public const byte DefaultCustomBrightness = 100;
+
+    [JsonIgnore]
+    public bool IsCustomColor => CustomColor.HasValue;
+}
 
 public sealed record RgbTimelineKeyframe(
     int DurationMs,

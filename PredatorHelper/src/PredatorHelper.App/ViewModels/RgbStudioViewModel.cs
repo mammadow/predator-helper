@@ -73,8 +73,13 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         nameof(ModeLedCode),
         nameof(SelectedModeLedEffect),
         nameof(ModeLedEffectSpeed),
+        nameof(IsModeLedCustomColor),
+        nameof(ModeLedCustomHex),
+        nameof(ModeLedCustomBrightness),
         nameof(RestoreStockModeLedOnExit),
     ];
+
+    private const string DefaultModeLedCustomHex = "#00AEC7";
 
     private readonly AppRuntimeHost _host;
     private readonly Action<Action> _marshalToUi;
@@ -111,6 +116,10 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
     private byte _modeLedCode = 3;
     private ModeLedEffect _selectedModeLedEffect = ModeLedEffect.Static;
     private byte _modeLedEffectSpeed;
+    private bool _modeLedUseCustomColor;
+    private string _modeLedCustomHex = DefaultModeLedCustomHex;
+    private RgbColor _modeLedCustomColor = ParseOrDefault(DefaultModeLedCustomHex, default);
+    private byte _modeLedCustomBrightness = ModeLedRule.DefaultCustomBrightness;
     private bool _restoreStockModeLedOnExit = true;
 
     private KeyboardZones _previewZones;
@@ -175,6 +184,15 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
             else if (p is ModeLedPresetItem item)
             {
                 ModeLedCode = item.Code;
+                IsModeLedCustomColor = false;
+            }
+        });
+        SetModeLedCustomColorCommand = new RelayCommand(p =>
+        {
+            if (p is string hex && RgbColor.TryParseHex(hex, out _))
+            {
+                ModeLedCustomHex = hex;
+                IsModeLedCustomColor = true;
             }
         });
 
@@ -211,6 +229,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
     public RelayCommand MoveKeyframeUpCommand { get; }
     public RelayCommand MoveKeyframeDownCommand { get; }
     public RelayCommand ApplyNamedPresetCommand { get; }
+    public RelayCommand SetModeLedCustomColorCommand { get; }
 
     public int SelectedTabIndex
     {
@@ -408,6 +427,51 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
             }
         }
     }
+
+    /// <summary>True when the selected mode uses a custom color instead of one of the 128 presets.</summary>
+    public bool IsModeLedCustomColor
+    {
+        get => _modeLedUseCustomColor;
+        set
+        {
+            if (SetProperty(ref _modeLedUseCustomColor, value))
+            {
+                OnPropertyChanged(nameof(IsModeLedPreset));
+                OnPropertyChanged(nameof(ModeLedPreviewColor));
+                StoreWorkingModeLedRule();
+            }
+        }
+    }
+
+    public bool IsModeLedPreset { get => !_modeLedUseCustomColor; set { if (value) IsModeLedCustomColor = false; } }
+
+    /// <summary>The custom color as typed; the last valid value is what gets saved.</summary>
+    public string ModeLedCustomHex
+    {
+        get => _modeLedCustomHex;
+        set
+        {
+            if (SetProperty(ref _modeLedCustomHex, value) && RgbColor.TryParseHex(value, out RgbColor parsed))
+            {
+                _modeLedCustomColor = parsed;
+                OnPropertyChanged(nameof(ModeLedPreviewColor));
+                StoreWorkingModeLedRule();
+            }
+        }
+    }
+
+    public byte ModeLedCustomBrightness
+    {
+        get => _modeLedCustomBrightness;
+        set
+        {
+            if (SetProperty(ref _modeLedCustomBrightness, Math.Min(value, (byte)100)))
+            {
+                OnPropertyChanged(nameof(ModeLedPreviewColor));
+                StoreWorkingModeLedRule();
+            }
+        }
+    }
     public bool RestoreStockModeLedOnExit { get => _restoreStockModeLedOnExit; set => SetProperty(ref _restoreStockModeLedOnExit, value); }
 
     public KeyboardZones PreviewZones
@@ -429,7 +493,9 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
     public Color PreviewZone2Color => ToPreviewColor(_previewZones.Zone2, _previewZones.Brightness);
     public Color PreviewZone3Color => ToPreviewColor(_previewZones.Zone3, _previewZones.Brightness);
     public Color PreviewZone4Color => ToPreviewColor(_previewZones.Zone4, _previewZones.Brightness);
-    public Color ModeLedPreviewColor => ResolveModeLedColor(_modeLedCode);
+    public Color ModeLedPreviewColor => _modeLedUseCustomColor
+        ? ResolveModeLedCustomColor(_modeLedCustomColor, _modeLedCustomBrightness)
+        : ResolveModeLedColor(_modeLedCode);
 
     public bool IsEcAvailable
     {
@@ -454,6 +520,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         if (ModeLedPalette.TryParse(presetName, out byte code))
         {
             ModeLedCode = code;
+            IsModeLedCustomColor = false;
         }
     }
 
@@ -572,7 +639,12 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
     {
         if (!IsLoading)
         {
-            _workingModeLedRules[_selectedModeLedTarget] = new ModeLedRule(_modeLedCode, _selectedModeLedEffect, _modeLedEffectSpeed);
+            _workingModeLedRules[_selectedModeLedTarget] = new ModeLedRule(
+                _modeLedCode,
+                _selectedModeLedEffect,
+                _modeLedEffectSpeed,
+                _modeLedUseCustomColor ? _modeLedCustomColor : null,
+                _modeLedCustomBrightness);
         }
     }
 
@@ -778,12 +850,22 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
                 ModeLedCode = rule.PresetCode;
                 SelectedModeLedEffect = rule.Effect;
                 ModeLedEffectSpeed = rule.EffectSpeed;
+                IsModeLedCustomColor = rule.IsCustomColor;
+                ModeLedCustomBrightness = rule.CustomBrightness;
+
+                // A preset rule keeps whatever custom color is in the field, ready if the user switches over.
+                if (rule.CustomColor is RgbColor custom)
+                {
+                    ModeLedCustomHex = ToHex(custom);
+                }
             }
             else
             {
                 ModeLedCode = ThermalModeMap.ToStockLedCode(SelectedModeLedTarget);
                 SelectedModeLedEffect = ModeLedEffect.Static;
                 ModeLedEffectSpeed = 0;
+                IsModeLedCustomColor = false;
+                ModeLedCustomBrightness = ModeLedRule.DefaultCustomBrightness;
             }
         }
     }
@@ -827,6 +909,16 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
 
         // An unlit LED as dark slate, so the swatch stays visible on the dark card.
         return c == default ? Color.FromRgb(0x1E, 0x29, 0x3B) : ToMediaColor(c);
+    }
+
+    /// <summary>
+    /// The custom color as picked, dimmed by its brightness. The button's own color response isn't profiled,
+    /// so no correction is applied.
+    /// </summary>
+    private static Color ResolveModeLedCustomColor(RgbColor color, byte brightness)
+    {
+        Color c = ToPreviewColor(color, brightness);
+        return c == Colors.Black ? Color.FromRgb(0x1E, 0x29, 0x3B) : c;
     }
 
     /// <summary>Approximates how the keyboard looks at this brightness (0 % is off).</summary>

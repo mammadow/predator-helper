@@ -1048,4 +1048,31 @@ public sealed class AppConfigStoreTests : IDisposable
         Assert.Equal(opacity, loaded.Config.Global.OverlayOpacityPercent);
         Assert.Equal(corner, loaded.Config.Global.OverlayCorner);
     }
+
+    [Fact]
+    public void ModeLedCustomColour_RoundTrips_AndBrightnessIsClampedTo100()
+    {
+        string configPath = Path.Combine(_tempDir, "mode-led-custom", "config.json");
+        var store = new AppConfigStore(configPath);
+        AppConfig defaults = AppConfig.CreateDefault();
+        var rules = new Dictionary<ThermalMode, ModeLedRule>(defaults.Global.ModeLedRules)
+        {
+            [ThermalMode.Turbo] = new(5, ModeLedEffect.Breathing, 2, new RgbColor(0xFF, 0x10, 0x80), 35),
+            [ThermalMode.Quiet] = new(2, ModeLedEffect.Static, 0, new RgbColor(0, 0, 0xFF), 250),
+        };
+
+        Assert.True(store.Save(defaults with { Global = defaults.Global with { ModeLedRules = rules } }).IsOk);
+
+        string json = File.ReadAllText(configPath);
+        Assert.Contains("\"CustomColor\"", json, StringComparison.Ordinal);
+        Assert.DoesNotContain(nameof(ModeLedRule.IsCustomColor), json, StringComparison.Ordinal);
+
+        ConfigLoadResult loaded = store.Load();
+        Assert.False(loaded.RecoveredFromCorruption);
+        Dictionary<ThermalMode, ModeLedRule> loadedRules = loaded.Config.Global.ModeLedRules;
+        Assert.Equal(rules[ThermalMode.Turbo], loadedRules[ThermalMode.Turbo]);
+        Assert.Equal(new ModeLedRule(2, ModeLedEffect.Static, 0, new RgbColor(0, 0, 0xFF), 100), loadedRules[ThermalMode.Quiet]);
+        Assert.False(loadedRules[ThermalMode.Balanced].IsCustomColor);
+        Assert.Equal(ModeLedRule.DefaultCustomBrightness, loadedRules[ThermalMode.Balanced].CustomBrightness);
+    }
 }
