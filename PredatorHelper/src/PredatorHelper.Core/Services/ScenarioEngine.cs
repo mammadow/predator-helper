@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
+using PredatorHelper.Core.Hardware.Ec;
 using PredatorHelper.Core.Hardware.Gpu;
 using PredatorHelper.Core.Hardware.System;
 using PredatorHelper.Core.Hardware.Wmi;
@@ -472,8 +473,7 @@ public sealed class ScenarioEngine : IDisposable
         }
 
         ScenarioProfile activeScenario = GetActiveScenarioLocked(config);
-        _modeLedDaemon.BeginAppModeTransition(mode);
-        HardwareResult wmiResult = _gamingWmi.SetThermalMode(mode);
+        HardwareResult wmiResult = SetThermalModeLocked(mode);
         if (!wmiResult.IsOk)
         {
             return wmiResult;
@@ -967,8 +967,7 @@ public sealed class ScenarioEngine : IDisposable
         HardwareResult? firstFailure = null;
         ThermalMode effectiveMode = ResolveEffectiveMode(scenario, isOnAcPower, manualOverride);
 
-        _modeLedDaemon.BeginAppModeTransition(effectiveMode);
-        RecordFirstFailure(ref firstFailure, _gamingWmi.SetThermalMode(effectiveMode));
+        RecordFirstFailure(ref firstFailure, SetThermalModeLocked(effectiveMode));
 
         if (Volatile.Read(ref _suspended) != 0)
         {
@@ -1063,6 +1062,24 @@ public sealed class ScenarioEngine : IDisposable
         }
 
         return firstFailure ?? HardwareResult.Ok();
+    }
+
+    /// <summary>
+    /// Sets the thermal mode with software keyboard frames held off the EC. Setting the mode, even to the one it already
+    /// has, makes the EC play its preset flash on the Mode button and the keyboard, and keyboard frames sent during it
+    /// once hung the lighting controller until a full shutdown (see <see cref="PresetFlash"/>). Frames stop before the
+    /// call, so none is on its way when the flash starts, and stay stopped until the flash is over.
+    /// </summary>
+    private HardwareResult SetThermalModeLocked(ThermalMode mode)
+    {
+        _modeLedDaemon.BeginAppModeTransition(mode);
+        _rgbAnimationEngine?.HoldForPresetFlash(PresetFlash.Duration);
+        HardwareResult result = _gamingWmi.SetThermalMode(mode);
+
+        // The flash starts about 0.1 s after the call returns, however long the call took. Held even when the call
+        // failed: the EC may have taken the mode anyway.
+        _rgbAnimationEngine?.HoldForPresetFlash(PresetFlash.Duration);
+        return result;
     }
 
     private HardwareResult ApplyScenarioAudioPreset(ScenarioProfile scenario)

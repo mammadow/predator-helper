@@ -29,14 +29,25 @@ public interface IRgbAnimationEngine : IDisposable
     void OnSystemResumed(bool isOnAcPower, bool applyImmediately = true);
     void UpdateLiveTelemetry(ThermalSnapshot? thermal, int? batteryPercent);
     HardwareResult TickOnce();
+
+    /// <summary>
+    /// Keeps software frames off the EC for <paramref name="duration"/> from now (a hold that ends later stays) and
+    /// repaints when it ends. Returns once no frame is being written, so nothing reaches the EC before the hold is over.
+    /// Used around the EC's preset flash (<see cref="PresetFlash"/>). Hardware layers go over WMI and aren't held.
+    /// </summary>
+    void HoldForPresetFlash(TimeSpan duration);
 }
 
 public sealed class RgbAnimationEngine : IRgbAnimationEngine
 {
+    // Shortest wait when the hold-end timer fires a little before the hold is over.
+    private static readonly TimeSpan MinHoldTimerDue = TimeSpan.FromMilliseconds(1);
+
     private readonly IAcerGamingWmi _gamingWmi;
     private readonly FastKeyboardRgbDriver _rgbDriver;
     private readonly IIt5570EcClient _ecClient;
     private readonly IModeLedDaemon? _modeLedDaemon;
+    private readonly IModeKeySource? _modeKeySource;
     private readonly ISessionDisplayWatcher? _sessionDisplayWatcher;
     private readonly IAudioSpectrumProvider? _audioProvider;
     private readonly ITypingActivitySource? _typingSource;
@@ -57,9 +68,12 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
     private int? _latestBatteryPercent;
 
     private ITimer? _timer;
+    private ITimer? _holdEndTimer;
     private long _loopGeneration;
     private long _flashGeneration;
     private long _startTimestampTicks;
+
+    // No software frame is written before this timestamp: the EC is (or may be) playing its preset flash.
     private long _yieldUntilTicks;
     private long _backoffUntilTicks;
     private bool _forceRepaintAfterYield;
@@ -80,11 +94,16 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
     private int _tickInProgress;
     private int _disposed;
 
+    /// <param name="modeKeySource">
+    /// Mode key presses. A press holds frames for <see cref="PresetFlash.AfterModeKeyPress"/>, since Acer's agent may
+    /// set the next mode (and the EC flash) shortly after it.
+    /// </param>
     public RgbAnimationEngine(
         IAcerGamingWmi gamingWmi,
         FastKeyboardRgbDriver rgbDriver,
         IIt5570EcClient ecClient,
         IModeLedDaemon? modeLedDaemon = null,
+        IModeKeySource? modeKeySource = null,
         ISessionDisplayWatcher? sessionDisplayWatcher = null,
         IAudioSpectrumProvider? audioProvider = null,
         ITypingActivitySource? typingSource = null,
@@ -100,6 +119,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         _rgbDriver = rgbDriver;
         _ecClient = ecClient;
         _modeLedDaemon = modeLedDaemon;
+        _modeKeySource = modeKeySource;
         _sessionDisplayWatcher = sessionDisplayWatcher;
         _audioProvider = audioProvider;
         _typingSource = typingSource;
@@ -119,6 +139,12 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         if (_modeLedDaemon is not null)
         {
             _modeLedDaemon.HardwareFlashTriggered += OnHardwareFlashTriggered;
+            _modeLedDaemon.ExternalModeObserved += OnExternalModeObserved;
+        }
+
+        if (_modeKeySource is not null)
+        {
+            _modeKeySource.ModeKeyPressed += OnModeKeyPressed;
         }
     }
 
@@ -254,6 +280,40 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         }
     }
 
+    public void HoldForPresetFlash(TimeSpan duration)
+    {
+        if (Volatile.Read(ref _disposed) != 0 || duration <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        long now = _timeProvider.GetTimestamp();
+        long freq = _timeProvider.TimestampFrequency > 0 ? _timeProvider.TimestampFrequency : TimeSpan.TicksPerSecond;
+        long targetUntil = now + ToTimestampTicks(duration, freq);
+
+        lock (_sync)
+        {
+            if (_disposed != 0)
+            {
+                return;
+            }
+
+            _flashGeneration++;
+            _forceRepaintAfterYield = true;
+            if (targetUntil > _yieldUntilTicks)
+            {
+                _yieldUntilTicks = targetUntil;
+                ArmHoldEndTimerLocked(_timeProvider.GetElapsedTime(now, targetUntil));
+            }
+        }
+
+        // Every software write runs under the apply gate and checks the hold there first, so once the gate is free no
+        // frame is on its way to the EC: one being written has finished, and one being rendered will see the hold.
+        lock (_applyGate)
+        {
+        }
+    }
+
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -264,6 +324,12 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         if (_modeLedDaemon is not null)
         {
             _modeLedDaemon.HardwareFlashTriggered -= OnHardwareFlashTriggered;
+            _modeLedDaemon.ExternalModeObserved -= OnExternalModeObserved;
+        }
+
+        if (_modeKeySource is not null)
+        {
+            _modeKeySource.ModeKeyPressed -= OnModeKeyPressed;
         }
 
         if (_sessionDisplayWatcher is not null)
@@ -273,14 +339,18 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         }
 
         ITimer? timerToDispose;
+        ITimer? holdEndTimer;
         lock (_sync)
         {
             _loopGeneration++;
             timerToDispose = _timer;
             _timer = null;
+            holdEndTimer = _holdEndTimer;
+            _holdEndTimer = null;
         }
 
         timerToDispose?.Dispose();
+        holdEndTimer?.Dispose();
 
         lock (_applyGate)
         {
@@ -321,6 +391,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
             bool systemSuspended;
             bool sessionLocked;
             bool displayOff;
+            bool heldForFlash;
 
             lock (_sync)
             {
@@ -334,6 +405,7 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                 systemSuspended = _systemSuspended;
                 sessionLocked = _sessionLocked;
                 displayOff = _displayOff;
+                heldForFlash = _timeProvider.GetTimestamp() < _yieldUntilTicks;
             }
 
             if (config.ActiveLayer == KeyboardLightingLayer.HardwareStatic)
@@ -405,11 +477,13 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                         currentZones = _currentState.CurrentZones;
                     }
 
+                    // During a preset flash the zero frame waits: the repaint when the hold ends comes back here.
                     if (string.Equals(pauseReason, "BrightnessZero", StringComparison.Ordinal) &&
                         _ecClient.IsAvailable &&
                         !systemSuspended &&
                         !sessionLocked &&
                         !displayOff &&
+                        !heldForFlash &&
                         Volatile.Read(ref _disposed) == 0)
                     {
                         KeyboardZones zeroZones = currentZones with { Brightness = 0 };
@@ -576,11 +650,13 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         {
             lock (_sync)
             {
+                // A hold for a preset flash may have started while this frame was rendered.
                 if (_disposed != 0 ||
                     _activeConfig is not { ActiveLayer: KeyboardLightingLayer.SoftwareEffect } ||
                     _systemSuspended ||
                     _sessionLocked ||
-                    _displayOff)
+                    _displayOff ||
+                    nowTicks < _yieldUntilTicks)
                 {
                     return HardwareResult.Ok();
                 }
@@ -708,17 +784,34 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
         }
     }
 
-    private void OnHardwareFlashTriggered(TimeSpan yieldDuration)
+    // The Mode LED daemon sent a preset (0xCD), or followed a mode change; either way the EC plays its flash.
+    private void OnHardwareFlashTriggered(TimeSpan yieldDuration) => HoldForPresetFlash(yieldDuration);
+
+    // A mode change the app didn't make, seen by the EC poll up to a poll interval after the EC's flash began.
+    private void OnExternalModeObserved(ThermalMode mode) => HoldForPresetFlash(PresetFlash.Duration);
+
+    // Acer's agent may set the next mode shortly after the press; hold before it does, not when the poll sees it.
+    private void OnModeKeyPressed() => HoldForPresetFlash(PresetFlash.AfterModeKeyPress);
+
+    private void ArmHoldEndTimerLocked(TimeSpan due)
     {
-        if (Volatile.Read(ref _disposed) != 0 || yieldDuration <= TimeSpan.Zero)
+        if (due < MinHoldTimerDue)
         {
-            return;
+            due = MinHoldTimerDue;
         }
 
-        long now = _timeProvider.GetTimestamp();
-        long freq = _timeProvider.TimestampFrequency > 0 ? _timeProvider.TimestampFrequency : TimeSpan.TicksPerSecond;
-        long targetUntil = now + ToTimestampTicks(yieldDuration, freq);
+        if (_holdEndTimer is null)
+        {
+            _holdEndTimer = _timeProvider.CreateTimer(OnHoldEnded, state: null, due, Timeout.InfiniteTimeSpan);
+        }
+        else
+        {
+            _ = _holdEndTimer.Change(due, Timeout.InfiniteTimeSpan);
+        }
+    }
 
+    private void OnHoldEnded(object? state)
+    {
         lock (_sync)
         {
             if (_disposed != 0)
@@ -726,9 +819,23 @@ public sealed class RgbAnimationEngine : IRgbAnimationEngine
                 return;
             }
 
-            _flashGeneration++;
-            _yieldUntilTicks = Math.Max(_yieldUntilTicks, targetUntil);
-            _forceRepaintAfterYield = true;
+            long now = _timeProvider.GetTimestamp();
+            if (now < _yieldUntilTicks)
+            {
+                // Fired a little early, or the hold was extended meanwhile.
+                ArmHoldEndTimerLocked(_timeProvider.GetElapsedTime(now, _yieldUntilTicks));
+                return;
+            }
+        }
+
+        // Repaint now rather than on the next frame: with brightness 0 there's no frame loop to do it.
+        try
+        {
+            _ = TickOnce();
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"[RgbAnimationEngine] Repaint after the preset flash failed: {ex.Message}");
         }
     }
 

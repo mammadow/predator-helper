@@ -31,5 +31,15 @@ Notes:
   stopped the event still arrives but nothing changes, so PredatorHelper handles it then. Recorded on 2026-12-15:
   Cycle went Performance → Turbo → Quiet → Balanced → Performance on AC (no Eco); Turbo On/Off went
   Balanced → Turbo → Balanced.
+- Setting the thermal mode, even to the mode it already has, makes the EC play its preset flash on the Mode button and
+  the keyboard (the same flash as a Mode LED preset write, opcode `0xCD`). Filmed on 2026-12-18: it starts about 0.1 s
+  after the WMI call, blinks dark at about 0.5, 1.0 and 1.5 s, and ends at about 1.5 s. The same day a 30 fps keyboard
+  effect written straight to the EC kept running through a mode set, and about 0.2 s into the flash the button and most
+  of the keyboard went dark. From then on every lighting write was acknowledged and ignored (presets, colours,
+  keyboard zones over the EC and over WMI, the EC's own flash on the next mode set, key presses). A restart and
+  sleep/wake didn't help; only a full shutdown did. It happened once and wasn't narrowed down. So PredatorHelper keeps
+  software keyboard frames off the EC for the whole flash: from before it sets the mode until 2 s after the call, for
+  3 s after a Mode key press (before Acer's agent sets the mode), and for 2 s from when its EC poll (every 250 ms)
+  sees a mode change made by anything else.
 - PredatorHelper reads every switch back after writing it and reports a mismatch, so a wrong layout on another
   model shows up as an error instead of silently doing nothing.
