@@ -74,7 +74,6 @@ public class ProbeArgsTests
     [InlineData("test-fan", ProbeCommand.TestFan)]
     [InlineData("test-battery", ProbeCommand.TestBattery)]
     [InlineData("test-nvapi-oc", ProbeCommand.TestNvapiOc)]
-    [InlineData("test-ec-rgb", ProbeCommand.TestEcRgb)]
     public void Parse_WriteCommandsRequireYesFlag(string cmd, ProbeCommand expectedCommand)
     {
         Assert.Equal(HardwareStatus.InvalidArgument, ProbeArgs.Parse([cmd]).Status);
@@ -122,7 +121,6 @@ public class ProbeArgsTests
     [InlineData("test-fan", "--yes")]
     [InlineData("test-battery", "--yes")]
     [InlineData("test-nvapi-oc", "--yes")]
-    [InlineData("test-ec-rgb", "--yes")]
     [InlineData("test-misc", "0x0B", "0x01", "--yes")]
     public void Parse_JsonOptionRejectedOnNonReadOnlyCommands(params string[] baseArgs)
     {

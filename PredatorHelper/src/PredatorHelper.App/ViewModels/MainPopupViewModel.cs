@@ -957,7 +957,6 @@ public sealed class MainPopupViewModel : ViewModelBase, IConfirmingViewModel, ID
             {
                 ModeLedStatusText = ledRule switch
                 {
-                    { IsColorCycle: true } => $"Mode LED: color cycle, {ledRule.CycleColors!.Count} colors at {ledRule.CustomBrightness}%",
                     { IsCustomColor: true, CustomColor: RgbColor c } =>
                         $"Mode LED: #{c.R:X2}{c.G:X2}{c.B:X2} at {ledRule.CustomBrightness}% · {ledRule.Effect}",
                     _ => $"Mode LED: {ModeLedPalette.GetName(ledRule.PresetCode) ?? $"#{ledRule.PresetCode}"} · {ledRule.Effect}",

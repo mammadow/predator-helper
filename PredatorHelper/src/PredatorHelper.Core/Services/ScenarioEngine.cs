@@ -1065,9 +1065,9 @@ public sealed class ScenarioEngine : IDisposable
     }
 
     /// <summary>
-    /// Sets the thermal mode with software keyboard frames held off the EC. Setting the mode, even to the one it already
-    /// has, makes the EC play its preset flash on the Mode button and the keyboard, and keyboard frames sent during it
-    /// once hung the lighting controller until a full shutdown (see <see cref="PresetFlash"/>). Frames stop before the
+    /// Sets the thermal mode with software keyboard frames held. Setting the mode, even to the one it already has, makes
+    /// the EC play its preset flash on the Mode button and the keyboard, and keyboard frames sent during it once hung
+    /// the lighting controller until a full shutdown (see <see cref="PresetFlash"/>). Frames stop before the
     /// call, so none is on its way when the flash starts, and stay stopped until the flash is over.
     /// </summary>
     private HardwareResult SetThermalModeLocked(ThermalMode mode)

@@ -15,6 +15,15 @@ public interface IAcerGamingWmi
     HardwareResult<ushort> ReadSensorRaw(byte sensorId);
     HardwareResult<ThermalSnapshot> ReadThermalSnapshot();
     HardwareResult SetKeyboardZoneColors(KeyboardZones zones);
+
+    /// <summary>
+    /// One frame of a software keyboard effect. With no <paramref name="previous"/> frame, or another brightness,
+    /// it's <see cref="SetKeyboardZoneColors"/> (the zone colours, then the static effect at that brightness);
+    /// otherwise only the zones whose colour changed, one call each. The firmware shows zone colours about every
+    /// 100 ms on the PHN16-71, so frames faster than 10 a second are lost.
+    /// </summary>
+    HardwareResult SetKeyboardZoneFrame(KeyboardZones zones, KeyboardZones? previous) => SetKeyboardZoneColors(zones);
+
     HardwareResult<RgbColor> GetKeyboardZoneColor(byte zoneMask);
     HardwareResult SetKeyboardPulsarEffect(PulsarEffectConfig config);
     HardwareResult<byte[]> GetKeyboardPulsarEffectRaw();
@@ -277,6 +286,34 @@ public sealed class AcerGamingWmi : IAcerGamingWmi
 
         _sleep(BacklightConfirmDelay);
         return SetKeyboardPulsarEffect(staticConfig);
+    }
+
+    public HardwareResult SetKeyboardZoneFrame(KeyboardZones zones, KeyboardZones? previous)
+    {
+        if (previous is not { } last || last.Brightness != zones.Brightness)
+        {
+            return SetKeyboardZoneColors(zones);
+        }
+
+        RgbColor[] colors = [zones.Zone1, zones.Zone2, zones.Zone3, zones.Zone4];
+        RgbColor[] before = [last.Zone1, last.Zone2, last.Zone3, last.Zone4];
+        for (int i = 0; i < KeyboardZoneMasks.Length; i++)
+        {
+            if (colors[i] == before[i])
+            {
+                continue;
+            }
+
+            HardwareResult zoneRes = InvokeStatusCommand(
+                "SetGamingRgbKb",
+                AcerGamingPayload.PackRgbZone(KeyboardZoneMasks[i], colors[i]));
+            if (!zoneRes.IsOk)
+            {
+                return zoneRes;
+            }
+        }
+
+        return HardwareResult.Ok();
     }
 
     /// <summary>

@@ -77,15 +77,6 @@
                     Template="{StaticResource ColorChipTemplate}" />
         </DataTemplate>
 
-        <DataTemplate x:Key="ModeLedCycleChip">
-            <Button Width="22" Height="22" Margin="0,0,6,0" Padding="0" Cursor="Hand"
-                    ToolTip="{Binding StringFormat='Add {0} to the cycle'}"
-                    AutomationProperties.Name="{Binding StringFormat='Add {0} to the cycle'}"
-                    Command="{Binding DataContext.AddModeLedCycleColorCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                    CommandParameter="{Binding}"
-                    Template="{StaticResource ColorChipTemplate}" />
-        </DataTemplate>
-
         <DataTemplate x:Key="ModeLedColorChip">
             <Button Width="22" Height="22" Margin="0,0,6,0" Padding="0" Cursor="Hand"
                     ToolTip="{Binding StringFormat='Set the Mode LED to {0}'}"
@@ -317,9 +308,9 @@
                                     <DockPanel Margin="0,0,0,4">
                                         <TextBlock DockPanel.Dock="Right" Text="{Binding SoftwareFpsCap, StringFormat={}{0} FPS}" Style="{StaticResource ValueText}" />
                                         <TextBlock Text="Frame rate cap" Style="{StaticResource LabelText}" Margin="0"
-                                                   ToolTip="Lower frame rates use less CPU and power." />
+                                                   ToolTip="Lower frame rates use less CPU and power. The keyboard shows about 10 color changes a second, so 10 is the most." />
                                     </DockPanel>
-                                    <Slider Minimum="5" Maximum="30" Value="{Binding SoftwareFpsCap}" TickFrequency="1" IsSnapToTickEnabled="True"
+                                    <Slider Minimum="1" Maximum="10" Value="{Binding SoftwareFpsCap}" TickFrequency="1" IsSnapToTickEnabled="True"
                                             infra:SliderBehaviors.EnableMouseWheel="True" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
@@ -414,11 +405,8 @@
                                          Content="Preset" Width="120" Margin="0,0,6,0"
                                          ToolTip="One of the 128 colors built into the firmware" />
                             <RadioButton GroupName="ModeLedSource" Style="{StaticResource SegmentedRadioStyle}" IsChecked="{Binding IsModeLedCustomColor}"
-                                         Content="Custom color" Width="120" Margin="0,0,6,0"
+                                         Content="Custom color" Width="120"
                                          ToolTip="Any color, at the brightness you set" />
-                            <RadioButton GroupName="ModeLedSource" Style="{StaticResource SegmentedRadioStyle}" IsChecked="{Binding IsModeLedColorCycle}"
-                                         Content="Color cycle" Width="120"
-                                         ToolTip="Your own colors, one after another" />
                         </StackPanel>
 
                         <!-- Preset -->
@@ -468,59 +456,7 @@
                             </StackPanel>
                         </StackPanel>
 
-                        <!-- Color cycle -->
-                        <StackPanel Visibility="{Binding IsModeLedColorCycle, Converter={StaticResource BoolToVis}}">
-                            <TextBlock Text="Colors (2–8, in order)" Style="{StaticResource LabelText}" />
-                            <ItemsControl ItemsSource="{Binding ModeLedCycleColors}" Margin="0,0,0,4">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate><WrapPanel /></ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <StackPanel Orientation="Horizontal" Margin="0,0,14,8">
-                                            <Border Width="22" Height="22" CornerRadius="11" Margin="0,0,6,0" BorderBrush="{StaticResource BorderStrongBrush}" BorderThickness="1"
-                                                    Background="{Binding Hex, Converter={StaticResource HexBrush}}" />
-                                            <TextBox Text="{Binding Hex, UpdateSourceTrigger=PropertyChanged}" Width="84"
-                                                     ToolTip="Hex color, e.g. #FF4000" AutomationProperties.Name="Cycle color" />
-                                            <Button Style="{StaticResource IconButtonStyle}" Tag="&#xE711;" Margin="2,0,0,0"
-                                                    Command="{Binding DataContext.RemoveModeLedCycleColorCommand, RelativeSource={RelativeSource AncestorType=Window}}"
-                                                    CommandParameter="{Binding}"
-                                                    ToolTip="Remove this color" AutomationProperties.Name="Remove this color" />
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
-                                <Button Content="Add color" Command="{Binding AddModeLedCycleColorCommand}" Padding="10,4" Margin="0,0,12,0"
-                                        ToolTip="Add a copy of the last color" />
-                                <ItemsControl ItemsSource="{StaticResource QuickHexColors}" ItemTemplate="{StaticResource ModeLedCycleChip}" VerticalAlignment="Center">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate><StackPanel Orientation="Horizontal" /></ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                </ItemsControl>
-                            </StackPanel>
-                            <Grid Margin="0,0,0,12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="24" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0">
-                                    <DockPanel Margin="0,0,0,4">
-                                        <TextBlock DockPanel.Dock="Right" Text="{Binding ModeLedCycleSeconds, StringFormat={}{0:0.0} s}" Style="{StaticResource ValueText}" />
-                                        <TextBlock Text="Time per color" Style="{StaticResource LabelText}" Margin="0" />
-                                    </DockPanel>
-                                    <Slider Minimum="0.2" Maximum="10" Value="{Binding ModeLedCycleSeconds}" SmallChange="0.1" LargeChange="1"
-                                            TickFrequency="0.1" IsSnapToTickEnabled="True"
-                                            infra:SliderBehaviors.EnableMouseWheel="True" AutomationProperties.Name="Time per color" />
-                                </StackPanel>
-                                <CheckBox Grid.Column="2" Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding ModeLedCycleFade}" VerticalAlignment="Bottom">
-                                    <TextBlock Text="Fade between colors" />
-                                </CheckBox>
-                            </Grid>
-                        </StackPanel>
-
-                        <!-- Brightness: custom color and cycle -->
+                        <!-- Brightness: custom color -->
                         <StackPanel Visibility="{Binding ShowModeLedBrightness, Converter={StaticResource BoolToVis}}">
                             <DockPanel Margin="0,0,0,4">
                                 <TextBlock DockPanel.Dock="Right" Text="{Binding ModeLedCustomBrightness, StringFormat={}{0}%}" Style="{StaticResource ValueText}" />
@@ -529,14 +465,10 @@
                             <Slider Minimum="0" Maximum="100" Value="{Binding ModeLedCustomBrightness}" SmallChange="5" LargeChange="10" Margin="0,0,0,6"
                                     infra:SliderBehaviors.EnableMouseWheel="True" AutomationProperties.Name="Mode LED brightness" />
                             <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,12"
-                                       Visibility="{Binding IsModeLedCustomColor, Converter={StaticResource BoolToVis}}"
                                        Text="Changes without the preset flash. After a mode change it shows once the button's flash is over. Breathing uses this color; the Cycle effect plays the chip's own colors at this brightness. The preview shows the color as sent; the LED isn't color-matched yet, so whites come out warm on the button." />
-                            <TextBlock Style="{StaticResource HintText}" Margin="0,0,0,12"
-                                       Visibility="{Binding IsModeLedColorCycle, Converter={StaticResource BoolToVis}}"
-                                       Text="PredatorHelper changes the color up to 15 times a second while it runs. After a mode change it starts again once the button's flash is over. The LED isn't color-matched yet, so whites come out warm on the button." />
                         </StackPanel>
 
-                        <Grid Margin="0,0,0,8" Visibility="{Binding ShowModeLedEffect, Converter={StaticResource BoolToVis}}">
+                        <Grid Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="24" />

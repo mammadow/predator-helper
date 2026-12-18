@@ -353,7 +353,7 @@ internal sealed class AppTestRig : IDisposable
             {
                 return HardwareResult.Fail(HardwareStatus.Unavailable, "EC unavailable");
             }
-            // The Mode LED colour cycle writes from a timer thread.
+            // Deferred Mode LED writes come from a timer thread.
             lock (LightingSequences)
             {
                 LightingSequences.Add(steps.ToArray());

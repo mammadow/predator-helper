@@ -46,7 +46,6 @@ internal static class Program
             ProbeCommand.TestFan => RunTestFan(),
             ProbeCommand.TestBattery => RunTestBattery(),
             ProbeCommand.TestNvapiOc => RunTestNvapiOc(),
-            ProbeCommand.TestEcRgb => RunTestEcRgb(),
             ProbeCommand.TestMisc => RunTestMisc(options.MiscId!.Value, options.MiscValue!.Value),
             ProbeCommand.Fps => RunFps(options.DurationSeconds),
             _ => 1,
@@ -65,7 +64,6 @@ internal static class Program
         Console.WriteLine("  PredatorHelper.Probe test-fan --yes");
         Console.WriteLine("  PredatorHelper.Probe test-battery --yes");
         Console.WriteLine("  PredatorHelper.Probe test-nvapi-oc --yes");
-        Console.WriteLine("  PredatorHelper.Probe test-ec-rgb --yes");
         Console.WriteLine("  PredatorHelper.Probe test-misc <hexId> <hexVal> --yes");
     }
 
@@ -954,77 +952,6 @@ internal static class Program
             Console.WriteLine($"[finally] Reset 0/0: {FormatResult(resetRes)}");
             HardwareResult<GpuClockOffset> finalRes = nvapi.GetClockOffsets();
             Console.WriteLine($"[finally] Final:     {(finalRes.IsOk ? $"{finalRes.Value.CoreMhz:+#;-#;0} / {finalRes.Value.MemoryMhz:+#;-#;0} MHz" : FormatFailure(finalRes))}");
-        }
-    }
-
-    private static int RunTestEcRgb()
-    {
-        Console.WriteLine("=== PredatorHelper.Probe (test-ec-rgb) ===");
-        using var ec = new It5570EcClient(new InpoutPortIo());
-        HardwareResult ecInit = ec.Initialize();
-        if (!ecInit.IsOk)
-        {
-            Console.WriteLine($"EC init failed: {FormatFailure(ecInit)}");
-            return 1;
-        }
-
-        var driver = new FastKeyboardRgbDriver(ec);
-        var cyan = new RgbColor(0x00, 0xFF, 0xFF);
-        var purple = new RgbColor(0x80, 0x00, 0xFF);
-        const int frameCount = 30;
-        const byte brightness = 100;
-
-        double totalMs = 0.0;
-        double maxMs = 0.0;
-        int errorCount = 0;
-
-        try
-        {
-            for (int i = 0; i < frameCount; i++)
-            {
-                double t = frameCount == 1 ? 1.0 : (double)i / (frameCount - 1);
-                byte r = (byte)Math.Round(cyan.R + ((purple.R - cyan.R) * t));
-                byte g = (byte)Math.Round(cyan.G + ((purple.G - cyan.G) * t));
-                byte b = (byte)Math.Round(cyan.B + ((purple.B - cyan.B) * t));
-                var color = new RgbColor(r, g, b);
-                var zones = new KeyboardZones(color, color, color, color, brightness);
-
-                long start = Stopwatch.GetTimestamp();
-                HardwareResult res = driver.ApplyZones(zones, waitQuietWindow: false);
-                double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-
-                totalMs += elapsedMs;
-                if (elapsedMs > maxMs)
-                {
-                    maxMs = elapsedMs;
-                }
-
-                if (!res.IsOk)
-                {
-                    errorCount++;
-                    Console.WriteLine(string.Create(
-                        CultureInfo.InvariantCulture,
-                        $"Frame {i + 1:D2}/{frameCount}: FAILED ({elapsedMs:F2} ms) - {FormatFailure(res)}"));
-                    TimeSpan backoff = driver.RecommendedBackoffDelay;
-                    if (backoff > TimeSpan.Zero)
-                    {
-                        Thread.Sleep(backoff);
-                    }
-                }
-            }
-
-            double avgMs = totalMs / frameCount;
-            Console.WriteLine(string.Create(
-                CultureInfo.InvariantCulture,
-                $"Streamed {frameCount} frames: avg={avgMs:F2} ms, max={maxMs:F2} ms, errors={errorCount}"));
-            return errorCount == 0 ? 0 : 1;
-        }
-        finally
-        {
-            var stockCyan = new RgbColor(0x00, 0xAE, 0xC7);
-            var cyanZones = new KeyboardZones(stockCyan, stockCyan, stockCyan, stockCyan, brightness);
-            HardwareResult restoreRes = driver.ApplyZones(cyanZones, waitQuietWindow: true);
-            Console.WriteLine($"[finally] Restore cyan: {FormatResult(restoreRes)}");
         }
     }
 
