@@ -33,6 +33,12 @@ public class AcerGamingWmiTests
         public void EnqueueHandler(Func<RecordedCall, HardwareResult<WmiMethodOutput>> handler) =>
             _handlers.Enqueue(handler);
 
+        /// <summary>Queues a <c>GetGamingKBBacklight</c> reply laid out like the PHN16-71's 15 bytes.</summary>
+        public void EnqueueKeyboardEffectReply(PulsarEffect effect, byte brightness, RgbColor color = default) =>
+            EnqueueOutput(
+                ("gmOutput", new byte[] { (byte)effect, 0, brightness, 0, 1, color.R, color.G, color.B, 0, 0, 0, 0, 0, 0, 0 }),
+                ("gmReturn", 0u));
+
         public HardwareResult<WmiMethodOutput> InvokeInstanceMethod(
             string className,
             string methodName,
@@ -170,15 +176,17 @@ public class AcerGamingWmiTests
     }
 
     [Fact]
-    public void SetKeyboardZoneColors_WritesFourZoneMasksThenAppliesStaticBrightness()
+    public void SetKeyboardZoneColors_ReadsBrightnessThenWritesFourZoneMasksThenAppliesStaticBrightness()
     {
         var transport = new FakeWmiTransport();
+        transport.EnqueueKeyboardEffectReply(PulsarEffect.Wave, brightness: 75);
         for (int i = 0; i < 5; i++)
         {
             transport.EnqueueOutput(("gmOutput", 0u));
         }
 
-        var wmi = new AcerGamingWmi(transport);
+        var sleeps = new List<TimeSpan>();
+        var wmi = new AcerGamingWmi(transport, sleeps.Add);
         var zones = new KeyboardZones(
             Zone1: new RgbColor(0xFF, 0x00, 0x00),
             Zone2: new RgbColor(0x00, 0xFF, 0x00),
@@ -189,19 +197,23 @@ public class AcerGamingWmiTests
         HardwareResult result = wmi.SetKeyboardZoneColors(zones);
 
         Assert.True(result.IsOk);
-        Assert.Equal(5, transport.Calls.Count);
+        Assert.Equal(6, transport.Calls.Count);
+
+        Assert.Equal("GetGamingKBBacklight", transport.Calls[0].MethodName);
+        Assert.Equal(1u, Assert.IsType<uint>(transport.Calls[0].Inputs["gmInput"]));
 
         byte[] expectedMasks = [1, 2, 4, 8];
         RgbColor[] expectedColors = [zones.Zone1, zones.Zone2, zones.Zone3, zones.Zone4];
         for (int i = 0; i < 4; i++)
         {
-            Assert.Equal("AcerGamingFunction", transport.Calls[i].ClassName);
-            Assert.Equal("SetGamingRgbKb", transport.Calls[i].MethodName);
+            RecordedCall zoneCall = transport.Calls[i + 1];
+            Assert.Equal("AcerGamingFunction", zoneCall.ClassName);
+            Assert.Equal("SetGamingRgbKb", zoneCall.MethodName);
             ulong expectedPacked = AcerGamingPayload.PackRgbZone(expectedMasks[i], expectedColors[i]);
-            Assert.Equal(expectedPacked, Assert.IsType<ulong>(transport.Calls[i].Inputs["gmInput"]));
+            Assert.Equal(expectedPacked, Assert.IsType<ulong>(zoneCall.Inputs["gmInput"]));
         }
 
-        RecordedCall backlightCall = transport.Calls[4];
+        RecordedCall backlightCall = transport.Calls[5];
         Assert.Equal("AcerGamingFunction", backlightCall.ClassName);
         Assert.Equal("SetGamingKBBacklight", backlightCall.MethodName);
         byte[] bytes = Assert.IsType<byte[]>(backlightCall.Inputs["gmInput"]);
@@ -209,6 +221,271 @@ public class AcerGamingWmiTests
         Assert.Equal((byte)PulsarEffect.Static, bytes[0]);
         Assert.Equal((byte)75, bytes[2]);
         Assert.Equal((byte)1, bytes[9]);
+
+        // Same brightness as before (only the effect and colours change): one static call, no wait.
+        Assert.Empty(sleeps);
+    }
+
+    // The four changes where the keys kept the old brightness on the PHN16-71 (2026-12-17 calibration).
+    [Theory]
+    [InlineData("FFFFFF", 1, "FF0000", 100)]
+    [InlineData("00FF00", 5, "0000FF", 100)]
+    [InlineData("FFFFFF", 10, "FFFFFF", 5)]
+    [InlineData("FF0000", 50, "FFFF80", 100)]
+    public void SetKeyboardZoneColors_SendsStaticCallAgainAfterDelay_WhenBrightnessChanges(
+        string fromHex,
+        byte fromBrightness,
+        string toHex,
+        byte toBrightness)
+    {
+        var transport = new FakeWmiTransport();
+        transport.EnqueueKeyboardEffectReply(PulsarEffect.Static, fromBrightness, Hex(fromHex));
+        for (int i = 0; i < 6; i++)
+        {
+            transport.EnqueueOutput(("gmOutput", 0u));
+        }
+
+        var sleeps = new List<(TimeSpan Delay, int CallsSoFar)>();
+        var wmi = new AcerGamingWmi(transport, d => sleeps.Add((d, transport.Calls.Count)));
+        RgbColor to = Hex(toHex);
+
+        HardwareResult result = wmi.SetKeyboardZoneColors(new KeyboardZones(to, to, to, to, toBrightness));
+
+        Assert.True(result.IsOk);
+        Assert.Equal(
+            ["GetGamingKBBacklight", "SetGamingRgbKb", "SetGamingRgbKb", "SetGamingRgbKb", "SetGamingRgbKb",
+             "SetGamingKBBacklight", "SetGamingKBBacklight"],
+            transport.Calls.Select(c => c.MethodName));
+
+        byte[] first = Assert.IsType<byte[]>(transport.Calls[5].Inputs["gmInput"]);
+        byte[] second = Assert.IsType<byte[]>(transport.Calls[6].Inputs["gmInput"]);
+        Assert.Equal(first, second);
+        Assert.Equal((byte)PulsarEffect.Static, second[0]);
+        Assert.Equal(toBrightness, second[2]);
+
+        // One wait, between the two static calls.
+        var sleep = Assert.Single(sleeps);
+        Assert.Equal(AcerGamingWmi.BacklightConfirmDelay, sleep.Delay);
+        Assert.Equal(6, sleep.CallsSoFar);
+    }
+
+    public static TheoryData<string, (string Key, object? Value)[]> UnreadableBrightnessReplies => new()
+    {
+        { "rejected", [("gmOutput", new byte[15]), ("gmReturn", 1u)] },
+        { "empty", [("gmOutput", Array.Empty<byte>()), ("gmReturn", 0u)] },
+        { "too short", [("gmOutput", new byte[] { 0, 0 }), ("gmReturn", 0u)] },
+        { "unknown effect", [("gmOutput", new byte[] { 0x7F, 0, 40, 0, 1 }), ("gmReturn", 0u)] },
+        { "no byte array", [("gmOutput", 0u), ("gmReturn", 0u)] },
+    };
+
+    [Theory]
+    [MemberData(nameof(UnreadableBrightnessReplies))]
+    public void SetKeyboardZoneColors_SendsStaticCallAgain_WhenPreviousBrightnessCannotBeRead(
+        string caseName,
+        (string Key, object? Value)[] reply)
+    {
+        Assert.False(string.IsNullOrEmpty(caseName));
+        var transport = new FakeWmiTransport();
+        transport.EnqueueOutput(reply);
+        for (int i = 0; i < 6; i++)
+        {
+            transport.EnqueueOutput(("gmOutput", 0u));
+        }
+
+        var sleeps = new List<TimeSpan>();
+        var wmi = new AcerGamingWmi(transport, sleeps.Add);
+        RgbColor white = new(0xFF, 0xFF, 0xFF);
+
+        // 40 is also what the "unknown effect" reply holds at byte 2; it must not count as a match.
+        HardwareResult result = wmi.SetKeyboardZoneColors(new KeyboardZones(white, white, white, white, 40));
+
+        Assert.True(result.IsOk);
+        Assert.Equal(7, transport.Calls.Count);
+        Assert.Equal("SetGamingKBBacklight", transport.Calls[5].MethodName);
+        Assert.Equal("SetGamingKBBacklight", transport.Calls[6].MethodName);
+        Assert.Equal([AcerGamingWmi.BacklightConfirmDelay], sleeps);
+    }
+
+    [Fact]
+    public void SetKeyboardZoneColors_DoesNotSendAgain_WhenFirstStaticCallIsRejected()
+    {
+        var transport = new FakeWmiTransport();
+        transport.EnqueueKeyboardEffectReply(PulsarEffect.Static, brightness: 10);
+        for (int i = 0; i < 4; i++)
+        {
+            transport.EnqueueOutput(("gmOutput", 0u));
+        }
+
+        transport.EnqueueOutput(("gmOutput", 0x02u)); // static call rejected
+
+        var sleeps = new List<TimeSpan>();
+        var wmi = new AcerGamingWmi(transport, sleeps.Add);
+        RgbColor red = new(0xFF, 0, 0);
+
+        HardwareResult result = wmi.SetKeyboardZoneColors(new KeyboardZones(red, red, red, red, 100));
+
+        Assert.Equal(HardwareStatus.RejectedByFirmware, result.Status);
+        Assert.Equal(2u, result.FirmwareCode);
+        Assert.Equal(6, transport.Calls.Count);
+        Assert.Empty(sleeps);
+    }
+
+    [Fact]
+    public void SetKeyboardZoneColors_ReportsFailureOfTheConfirmingStaticCall()
+    {
+        var transport = new FakeWmiTransport();
+        transport.EnqueueKeyboardEffectReply(PulsarEffect.Static, brightness: 10);
+        for (int i = 0; i < 5; i++)
+        {
+            transport.EnqueueOutput(("gmOutput", 0u));
+        }
+
+        transport.EnqueueOutput(("gmOutput", 0x03u)); // confirming static call rejected
+
+        var wmi = new AcerGamingWmi(transport, _ => { });
+        RgbColor red = new(0xFF, 0, 0);
+
+        HardwareResult result = wmi.SetKeyboardZoneColors(new KeyboardZones(red, red, red, red, 100));
+
+        Assert.Equal(HardwareStatus.RejectedByFirmware, result.Status);
+        Assert.Equal(3u, result.FirmwareCode);
+        Assert.Equal(7, transport.Calls.Count);
+    }
+
+    [Fact]
+    public void SetKeyboardZoneColors_StopsAtTheFirstRejectedZoneWrite()
+    {
+        var transport = new FakeWmiTransport();
+        transport.EnqueueKeyboardEffectReply(PulsarEffect.Static, brightness: 10);
+        transport.EnqueueOutput(("gmOutput", 0u));
+        transport.EnqueueOutput(("gmOutput", 0x01u)); // zone 2 rejected
+
+        var sleeps = new List<TimeSpan>();
+        var wmi = new AcerGamingWmi(transport, sleeps.Add);
+        RgbColor red = new(0xFF, 0, 0);
+
+        HardwareResult result = wmi.SetKeyboardZoneColors(new KeyboardZones(red, red, red, red, 100));
+
+        Assert.Equal(HardwareStatus.RejectedByFirmware, result.Status);
+        Assert.Equal(3, transport.Calls.Count);
+        Assert.DoesNotContain(transport.Calls, c => c.MethodName == "SetGamingKBBacklight");
+        Assert.Empty(sleeps);
+    }
+
+    [Fact]
+    public void SetKeyboardZoneColors_ShowsNewBrightness_WhenFirmwareKeepsOldBrightnessOnFirstStaticCall()
+    {
+        // Firmware model of the glitch: the static call shows the stored colours but keeps the old
+        // brightness, while GetGamingKBBacklight already reports the new one (so a read-back can't see it).
+        var firmware = new SimulatedKeyboardFirmware();
+        var wmi = new AcerGamingWmi(firmware, _ => { });
+        RgbColor white = new(0xFF, 0xFF, 0xFF);
+        RgbColor red = new(0xFF, 0, 0);
+
+        Assert.True(wmi.SetKeyboardZoneColors(new KeyboardZones(white, white, white, white, 1)).IsOk);
+        Assert.Equal((white, (byte)1), (firmware.ShownZones[0], firmware.ShownBrightness));
+
+        firmware.KeepOldBrightnessOnNextStaticCall = true;
+        Assert.True(wmi.SetKeyboardZoneColors(new KeyboardZones(red, red, red, red, 100)).IsOk);
+
+        Assert.Equal([red, red, red, red], firmware.ShownZones);
+        Assert.Equal((byte)100, firmware.ShownBrightness);
+        Assert.Equal((byte)100, firmware.StoredEffect[2]);
+    }
+
+    [Fact]
+    public void SetKeyboardZoneColors_SendsStaticCallOnce_WhenOnlyTheColourChanges()
+    {
+        var firmware = new SimulatedKeyboardFirmware();
+        var wmi = new AcerGamingWmi(firmware, _ => { });
+        RgbColor red = new(0xFF, 0, 0);
+        RgbColor blue = new(0, 0, 0xFF);
+
+        Assert.True(wmi.SetKeyboardZoneColors(new KeyboardZones(red, red, red, red, 60)).IsOk);
+        int staticCallsBefore = firmware.StaticCalls;
+
+        firmware.KeepOldBrightnessOnNextStaticCall = true;
+        Assert.True(wmi.SetKeyboardZoneColors(new KeyboardZones(blue, blue, blue, blue, 60)).IsOk);
+
+        Assert.Equal(1, firmware.StaticCalls - staticCallsBefore);
+        Assert.Equal([blue, blue, blue, blue], firmware.ShownZones);
+        Assert.Equal((byte)60, firmware.ShownBrightness);
+    }
+
+    private static RgbColor Hex(string hex)
+    {
+        Assert.True(RgbColor.TryParseHex(hex, out RgbColor color));
+        return color;
+    }
+
+    /// <summary>
+    /// The keyboard side of AcerGamingFunction as seen on the PHN16-71: <c>SetGamingRgbKb</c> only stores a
+    /// zone colour, a static <c>SetGamingKBBacklight</c> shows the stored colours at its brightness, and
+    /// <c>GetGamingKBBacklight</c> returns the stored effect bytes.
+    /// </summary>
+    private sealed class SimulatedKeyboardFirmware : IWmiTransport
+    {
+        private readonly RgbColor[] _storedZones = new RgbColor[4];
+
+        public byte[] StoredEffect { get; private set; } = [(byte)PulsarEffect.Wave, 3, 100, 0, 1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0];
+
+        public RgbColor[] ShownZones { get; } = new RgbColor[4];
+
+        public byte ShownBrightness { get; private set; } = 100;
+
+        public int StaticCalls { get; private set; }
+
+        /// <summary>Makes the next static call keep the brightness the keys already have.</summary>
+        public bool KeepOldBrightnessOnNextStaticCall { get; set; }
+
+        public HardwareResult<WmiMethodOutput> InvokeInstanceMethod(
+            string className,
+            string methodName,
+            IReadOnlyDictionary<string, object> inputs)
+        {
+            Assert.Equal(AcerGamingWmi.WmiClassName, className);
+            object input = inputs["gmInput"];
+            switch (methodName)
+            {
+                case "SetGamingRgbKb":
+                {
+                    (byte mask, RgbColor color) = ((byte)((ulong)input & 0xFF), AcerGamingPayload.UnpackRgbZone((ulong)input).Color);
+                    _storedZones[Array.IndexOf([1, 2, 4, 8], mask)] = color;
+                    return Output(("gmOutput", 0UL));
+                }
+
+                case "SetGamingKBBacklight":
+                {
+                    byte[] payload = (byte[])input;
+                    StoredEffect = payload[..15];
+                    if (payload[0] == (byte)PulsarEffect.Static)
+                    {
+                        StaticCalls++;
+                        _storedZones.CopyTo(ShownZones, 0);
+                        if (!KeepOldBrightnessOnNextStaticCall)
+                        {
+                            ShownBrightness = payload[2];
+                        }
+
+                        KeepOldBrightnessOnNextStaticCall = false;
+                    }
+
+                    return Output(("gmOutput", 0UL));
+                }
+
+                case "GetGamingKBBacklight":
+                    return Output(("gmOutput", StoredEffect.ToArray()), ("gmReturn", 0u));
+
+                default:
+                    throw new InvalidOperationException($"Unexpected WMI method {methodName}.");
+            }
+        }
+
+        public HardwareResult<IDisposable> SubscribeEvent(string className, Action<byte[]> onEventDetail) =>
+            HardwareResult<IDisposable>.Fail(HardwareStatus.Unavailable, "Not configured in test.");
+
+        private static HardwareResult<WmiMethodOutput> Output(params (string Key, object? Value)[] properties) =>
+            HardwareResult<WmiMethodOutput>.Ok(new WmiMethodOutput(properties.ToDictionary(p => p.Key, p => p.Value)));
     }
 
     [Fact]
