@@ -229,7 +229,7 @@ public sealed class ModeLedDaemonTests
     }
 
     [Fact]
-    public async Task PollOnceAsync_OnModeChange_WaitsSettleDelay_AppliesPresetAndEffect_AndSignals600msFlashYield()
+    public async Task PollOnceAsync_OnModeChange_WaitsSettleDelay_AppliesPresetAndEffect_AndSignalsTwoSecondFlashYield()
     {
         var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
         var fakeTime = new FakeTimeProvider();
@@ -261,7 +261,7 @@ public sealed class ModeLedDaemonTests
         Assert.Empty(flashYields);
         Assert.False(changePollTask.IsCompleted);
 
-        // At 200 ms settle completion, applies Preset(7) + Breathing(4) and signals 600 ms yield.
+        // At 200 ms settle completion, applies Preset(7) + Breathing(4) and signals a yield for the whole 2 s flash.
         fakeTime.Advance(TimeSpan.FromMilliseconds(1));
         HardwareResult changeResult = await changePollTask;
         Assert.True(changeResult.IsOk);
@@ -284,9 +284,9 @@ public sealed class ModeLedDaemonTests
         AssertWriteByte(sequences[1].Steps[3], 0x01, 0xA1);
 
         TimeSpan yield = Assert.Single(flashYields);
-        Assert.Equal(TimeSpan.FromMilliseconds(600), yield);
+        Assert.Equal(TimeSpan.FromSeconds(2), yield);
         Assert.Equal(IModeLedDaemon.DefaultSettleDelay, TimeSpan.FromMilliseconds(200));
-        Assert.Equal(IModeLedDaemon.DefaultRgbYieldDuration, TimeSpan.FromMilliseconds(600));
+        Assert.Equal(IModeLedDaemon.DefaultRgbYieldDuration, PresetFlash.Duration);
     }
 
     [Fact]

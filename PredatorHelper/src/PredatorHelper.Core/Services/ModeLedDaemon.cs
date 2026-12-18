@@ -9,10 +9,19 @@ namespace PredatorHelper.Core.Services;
 public interface IModeLedDaemon : IDisposable
 {
     static readonly TimeSpan DefaultSettleDelay = TimeSpan.FromMilliseconds(200);
-    static readonly TimeSpan DefaultRgbYieldDuration = TimeSpan.FromMilliseconds(600);
+
+    // A preset this daemon writes plays the whole preset flash, so software keyboard frames stay off the EC until
+    // it's over.
+    static readonly TimeSpan DefaultRgbYieldDuration = PresetFlash.Duration;
 
     bool IsEnabled { get; }
     event Action<TimeSpan>? HardwareFlashTriggered;
+
+    /// <summary>
+    /// Raised as soon as a poll sees a thermal mode change the app didn't make (the Mode button, another program),
+    /// before the settle delay. The EC is already playing its preset flash by then.
+    /// </summary>
+    event Action<ThermalMode>? ExternalModeObserved { add { } remove { } }
 
     void UpdateRules(IReadOnlyDictionary<ThermalMode, ModeLedRule> rules, bool restoreStockOnExit);
     void BeginAppModeTransition(ThermalMode mode) { }

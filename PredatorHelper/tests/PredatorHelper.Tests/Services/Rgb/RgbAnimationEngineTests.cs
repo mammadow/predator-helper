@@ -456,6 +456,271 @@ public sealed class RgbAnimationEngineTests
         Assert.True(ec.LightingSequenceCount >= 1);
     }
 
+    [Fact]
+    public void HoldForPresetFlash_KeepsFramesOffTheEcForTheWholeHold_ThenRepaintsTheUnchangedFrame()
+    {
+        var time = new FakeTimeProvider();
+        var ec = new FakeEcClient();
+        using var engine = new RgbAnimationEngine(new FakeGamingWmi(), new FastKeyboardRgbDriver(ec), ec, timeProvider: time);
+        Assert.True(engine.ApplyLighting(CreateSteadySoftwareConfig(), isOnAcPower: true).IsOk);
+        Assert.Equal(1, ec.LightingSequenceCount);
+
+        engine.HoldForPresetFlash(PresetFlash.Duration);
+        ec.LightingSequenceCount = 0;
+
+        time.Advance(TimeSpan.FromMilliseconds(1999));
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        // The frame hasn't changed, but the flash painted over it, so it's sent again as soon as the hold ends.
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(1, ec.LightingSequenceCount);
+    }
+
+    [Fact]
+    public void HoldForPresetFlash_AShorterHoldKeepsTheLongerOne_AndALaterHoldExtendsIt()
+    {
+        var time = new FakeTimeProvider();
+        var ec = new FakeEcClient();
+        using var engine = new RgbAnimationEngine(new FakeGamingWmi(), new FastKeyboardRgbDriver(ec), ec, timeProvider: time);
+        Assert.True(engine.ApplyLighting(CreateSteadySoftwareConfig(), isOnAcPower: true).IsOk);
+
+        engine.HoldForPresetFlash(PresetFlash.Duration);
+        ec.LightingSequenceCount = 0;
+
+        time.Advance(TimeSpan.FromMilliseconds(1000));
+        engine.HoldForPresetFlash(TimeSpan.FromMilliseconds(500));
+        time.Advance(TimeSpan.FromMilliseconds(900));
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        // 1.9 s in: a new flash starts, so the hold now ends at 3.9 s.
+        engine.HoldForPresetFlash(PresetFlash.Duration);
+        time.Advance(TimeSpan.FromMilliseconds(1999));
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(1, ec.LightingSequenceCount);
+    }
+
+    [Fact]
+    public async Task HoldForPresetFlash_ReturnsOnlyOnceTheFrameBeingWrittenIsDone()
+    {
+        var time = new FakeTimeProvider();
+        var ec = new FakeEcClient();
+        using var engine = new RgbAnimationEngine(new FakeGamingWmi(), new FastKeyboardRgbDriver(ec), ec, timeProvider: time);
+        using var writing = new ManualResetEventSlim(false);
+        using var finishWrite = new ManualResetEventSlim(false);
+        ec.BeforeSequenceAction = () =>
+        {
+            writing.Set();
+            finishWrite.Wait(TimeSpan.FromSeconds(5));
+        };
+
+        Task<HardwareResult> applyTask = Task.Run(() => engine.ApplyLighting(CreateSteadySoftwareConfig(), isOnAcPower: true));
+        Assert.True(writing.Wait(TimeSpan.FromSeconds(5)));
+
+        Task holdTask = Task.Run(() => engine.HoldForPresetFlash(PresetFlash.Duration));
+        await Task.Delay(100);
+        Assert.False(holdTask.IsCompleted, "The hold returned while a frame was still on its way to the EC.");
+
+        finishWrite.Set();
+        await holdTask.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True((await applyTask.WaitAsync(TimeSpan.FromSeconds(5))).IsOk);
+        ec.BeforeSequenceAction = null;
+        ec.LightingSequenceCount = 0;
+
+        time.Advance(TimeSpan.FromMilliseconds(1999));
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        // The frame written as the hold began may have landed in the flash: it's repainted afterwards.
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(1, ec.LightingSequenceCount);
+    }
+
+    [Fact]
+    public void HoldForPresetFlash_StartingWhileAFrameIsRendered_KeepsThatFrameOffTheEc()
+    {
+        var time = new FakeTimeProvider();
+        var ec = new FakeEcClient();
+        var effect = new CallbackEffect();
+        using var engine = new RgbAnimationEngine(
+            new FakeGamingWmi(),
+            new FastKeyboardRgbDriver(ec),
+            ec,
+            effectRegistry: new RgbEffectRegistry([effect]),
+            timeProvider: time);
+
+        // The first frame checks for a hold before rendering, and the hold starts while it renders.
+        bool holdNextRender = true;
+        effect.OnRender = () =>
+        {
+            if (holdNextRender)
+            {
+                holdNextRender = false;
+                engine.HoldForPresetFlash(PresetFlash.Duration);
+            }
+        };
+
+        Assert.True(engine.ApplyLighting(CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, CallbackEffect.Id), isOnAcPower: true).IsOk);
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        time.Advance(TimeSpan.FromMilliseconds(1999));
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(1, ec.LightingSequenceCount);
+    }
+
+    [Fact]
+    public void HoldForPresetFlash_ZeroBrightnessFrameWaitsForTheHoldToEnd()
+    {
+        var time = new FakeTimeProvider();
+        var ec = new FakeEcClient();
+        using var engine = new RgbAnimationEngine(new FakeGamingWmi(), new FastKeyboardRgbDriver(ec), ec, timeProvider: time);
+
+        engine.HoldForPresetFlash(PresetFlash.Duration);
+        KeyboardLightingConfig zeroBrightness = CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "breathing", softwareBrightness: 0);
+        Assert.True(engine.ApplyLighting(zeroBrightness, isOnAcPower: true).IsOk);
+        Assert.Equal("BrightnessZero", engine.CurrentState.PauseReason);
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        // No frame loop runs at brightness 0; the end of the hold sends the dark frame itself.
+        time.Advance(TimeSpan.FromMilliseconds(1999));
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(1, ec.LightingSequenceCount);
+        Assert.Equal((byte)0, ec.LastWrittenZones!.Value.Brightness);
+    }
+
+    [Fact]
+    public void ModeKeyPress_HoldsFramesUntilAcersAgentHasSetTheModeAndTheFlashIsOver()
+    {
+        var time = new FakeTimeProvider();
+        var ec = new FakeEcClient();
+        var modeKey = new FakeModeKeySource();
+        using var engine = new RgbAnimationEngine(
+            new FakeGamingWmi(),
+            new FastKeyboardRgbDriver(ec),
+            ec,
+            modeKeySource: modeKey,
+            timeProvider: time);
+        Assert.True(engine.ApplyLighting(CreateSteadySoftwareConfig(), isOnAcPower: true).IsOk);
+        ec.LightingSequenceCount = 0;
+
+        // APGeEvent comes about 450 ms before Acer's agent sets the next mode.
+        modeKey.Press();
+        time.Advance(PresetFlash.AfterModeKeyPress - TimeSpan.FromMilliseconds(1));
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(1, ec.LightingSequenceCount);
+
+        engine.Dispose();
+        Assert.False(modeKey.HasSubscribers);
+    }
+
+    [Fact]
+    public async Task ExternalModeChange_HoldsFramesFromWhenThePollSeesIt_EvenWithoutAModeLedRule()
+    {
+        var time = new FakeTimeProvider();
+        var ec = new FakeEcClient { CurrentEcMode = ThermalMode.Balanced };
+        using var modeLed = new ModeLedDaemon(ec, time);
+        modeLed.UpdateRules(new Dictionary<ThermalMode, ModeLedRule>(), restoreStockOnExit: false);
+        int flashSignals = 0;
+        modeLed.HardwareFlashTriggered += _ => flashSignals++;
+
+        using var engine = new RgbAnimationEngine(
+            new FakeGamingWmi(),
+            new FastKeyboardRgbDriver(ec),
+            ec,
+            modeLedDaemon: modeLed,
+            timeProvider: time);
+        Assert.True(engine.ApplyLighting(CreateSteadySoftwareConfig(), isOnAcPower: true).IsOk);
+        Assert.True((await modeLed.PollOnceAsync()).IsOk);
+        ec.LightingSequenceCount = 0;
+
+        // Another program (or the Mode button through Acer's agent) sets Turbo; the EC is already flashing.
+        ec.CurrentEcMode = ThermalMode.Turbo;
+        Assert.True((await modeLed.PollOnceAsync()).IsOk);
+        Assert.Equal(0, flashSignals);
+
+        time.Advance(TimeSpan.FromMilliseconds(1999));
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(1, ec.LightingSequenceCount);
+    }
+
+    [Fact]
+    public async Task ScenarioEngine_SettingTheMode_HoldsFramesFromBeforeTheWmiCallUntilTheFlashAfterItIsOver()
+    {
+        var time = new FakeTimeProvider();
+        var wmi = new FakeGamingWmi();
+        var ec = new FakeEcClient();
+        using var modeLed = new ModeLedDaemon(ec, time, settleDelay: TimeSpan.Zero);
+        using var rgb = new RgbAnimationEngine(wmi, new FastKeyboardRgbDriver(ec), ec, modeLedDaemon: modeLed, timeProvider: time);
+        using var scenarioEngine = new ScenarioEngine(
+            wmi,
+            new FakeNvApiController(),
+            new FakeDisplayController(),
+            new FakeFanCurveEngine(),
+            modeLed,
+            new FakePowerPlanWatcher { IsOnAcPower = true },
+            new FakeProcessSnapshotProvider(),
+            new FakeWindowsKeyFilter(),
+            new FakeBatteryWmi(),
+            rgb);
+
+        // No Mode LED rules, so the mode set's own flash is the only one.
+        AppConfig defaults = AppConfig.CreateDefault();
+        AppConfig config = defaults with
+        {
+            Scenarios = [defaults.Scenarios[0] with { Lighting = CreateSteadySoftwareConfig() }],
+            Global = defaults.Global with { ModeLedRules = new Dictionary<ThermalMode, ModeLedRule>() },
+        };
+
+        // Startup sets the mode too: the effect's first frame waits for that flash to end.
+        Assert.True((await scenarioEngine.ApplyConfigAsync(config)).IsOk);
+        Assert.Equal(0, ec.LightingSequenceCount);
+        time.Advance(PresetFlash.Duration);
+        Assert.Equal(1, ec.LightingSequenceCount);
+
+        // A slow WMI call (500 ms). Frames due during it stay off the EC.
+        int framesSentDuringCall = -1;
+        wmi.OnSetThermalMode = mode =>
+        {
+            int before = ec.LightingSequenceCount;
+            _ = rgb.TickOnce();
+            time.Advance(TimeSpan.FromMilliseconds(500));
+            framesSentDuringCall = ec.LightingSequenceCount - before;
+        };
+
+        Assert.True((await scenarioEngine.ApplyManualThermalModeOverrideAsync(ThermalMode.Performance)).IsOk);
+        Assert.Equal(0, framesSentDuringCall);
+        wmi.OnSetThermalMode = null;
+        ec.LightingSequenceCount = 0;
+
+        // The flash starts after the call returns, so the hold runs 2 s from then, not from before the call.
+        time.Advance(TimeSpan.FromMilliseconds(1999));
+        Assert.Equal(0, ec.LightingSequenceCount);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(1, ec.LightingSequenceCount);
+    }
+
+    private static KeyboardLightingConfig CreateSteadySoftwareConfig()
+    {
+        // One steady colour, so a frame is only sent again when a repaint is forced.
+        var steadyColor = new RgbColor(0, 180, 255);
+        var steadyParams = new SoftwareEffectParameters(
+            Speed: 1.0,
+            Reversed: false,
+            PrimaryColor: steadyColor,
+            SecondaryColor: steadyColor,
+            CustomKeyframes: [new RgbTimelineKeyframe(1000, steadyColor, steadyColor, steadyColor, steadyColor, SmoothTransition: false)]);
+        return CreateLightingConfig(KeyboardLightingLayer.SoftwareEffect, "custom-timeline", parameters: steadyParams);
+    }
+
     private static KeyboardLightingConfig CreateLightingConfig(
         KeyboardLightingLayer layer,
         string effectId,
@@ -628,9 +893,17 @@ public sealed class RgbAnimationEngineTests
         public KeyboardZones LastStaticZones { get; private set; }
         public PulsarEffectConfig LastPulsar { get; private set; }
         public ThermalMode CurrentMode { get; private set; } = ThermalMode.Balanced;
+        public Action<ThermalMode>? OnSetThermalMode { get; set; }
 
         public HardwareResult<ThermalMode> GetThermalMode() => HardwareResult<ThermalMode>.Ok(CurrentMode);
-        public HardwareResult SetThermalMode(ThermalMode mode) { CurrentMode = mode; return HardwareResult.Ok(); }
+
+        public HardwareResult SetThermalMode(ThermalMode mode)
+        {
+            OnSetThermalMode?.Invoke(mode);
+            CurrentMode = mode;
+            return HardwareResult.Ok();
+        }
+
         public HardwareResult<ulong> GetSupportedProfilesRaw() => HardwareResult<ulong>.Ok(0x73);
         public HardwareResult<FanBehaviorState> GetFanBehavior(FanChannel mask = FanChannel.Both) =>
             HardwareResult<FanBehaviorState>.Ok(new FanBehaviorState(FanMode.Auto, FanMode.Auto));
@@ -783,5 +1056,29 @@ public sealed class RgbAnimationEngineTests
         public HardwareResult SetCalibrationMode(bool enabled, byte batteryNo = 1) => HardwareResult.Ok();
         public HardwareResult<WmiMethodOutput> GetBatteryFunctionDataRaw(byte functionMask) =>
             HardwareResult<WmiMethodOutput>.Fail(HardwareStatus.Unavailable);
+    }
+
+    private sealed class FakeModeKeySource : IModeKeySource
+    {
+        public event Action? ModeKeyPressed;
+        public bool HasSubscribers => ModeKeyPressed is not null;
+        public HardwareResult Start() => HardwareResult.Ok();
+        public void Press() => ModeKeyPressed?.Invoke();
+        public void Dispose() { }
+    }
+
+    private sealed class CallbackEffect : IRgbEffect
+    {
+        public const string Id = "test-callback";
+        private static readonly RgbColor Color = new(200, 40, 90);
+
+        public Action? OnRender { get; set; }
+        public RgbEffectMetadata Metadata { get; } = new(Id, "Test callback");
+
+        public KeyboardZones RenderFrame(RgbFrameContext context)
+        {
+            OnRender?.Invoke();
+            return new KeyboardZones(Color, Color, Color, Color, context.Brightness);
+        }
     }
 }

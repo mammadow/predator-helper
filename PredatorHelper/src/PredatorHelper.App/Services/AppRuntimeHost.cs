@@ -249,6 +249,7 @@ public sealed class AppRuntimeHost : IDisposable
             rgbDriver,
             ecClient,
             modeLedDaemon: ModeLedDaemon,
+            modeKeySource: modeKeySource,
             sessionDisplayWatcher: sessionWatcher,
             audioProvider: audioProvider,
             typingSource: typingSource,

@@ -1578,7 +1578,7 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
         Assert.False(winKeyFilter.IsLocked);
         Assert.Equal([BlueLightLevel.Low], fakeDisplay.SetBlueLightCalls);
 
-        // 2. Game launches -> Gaming scenario (Turbo + +100/+200 OC + custom fan curve + WinLock + Mode-LED + 600ms flash yield).
+        // 2. Game launches -> Gaming scenario (Turbo + +100/+200 OC + custom fan curve + WinLock + Mode-LED + 2 s flash yield).
         fakeProcesses.Running.Add("eldenring");
         fakeEc.CurrentEcMode = ThermalMode.Turbo;
         fanEngine.StartBackgroundLoop();
@@ -1601,7 +1601,7 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
         Assert.Equal(FanMode.Custom, fanEngine.CurrentState.Mode);
         Assert.Contains(new EcCommand(7, null, null), fakeEc.AppliedCommands);
         Assert.Contains(new EcCommand(null, ModeLedEffect.Breathing, 4), fakeEc.AppliedCommands);
-        Assert.Equal(TimeSpan.FromMilliseconds(600), flashYields[^1]);
+        Assert.Equal(PresetFlash.Duration, flashYields[^1]);
         Assert.Equal((ThermalMode.Turbo, "Gaming"), osdNotifications[^1]);
 
         // 3. Deterministic FanCurveEngine background tick drives CPU/GPU percentages via AcerGamingWmi,
@@ -1646,7 +1646,7 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
         HardwareResult pollRes = await pollTask;
         Assert.True(pollRes.IsOk, pollRes.Message);
         Assert.Equal(flashCountBeforePoll + 1, flashYields.Count);
-        Assert.Equal(TimeSpan.FromMilliseconds(600), flashYields[^1]);
+        Assert.Equal(PresetFlash.Duration, flashYields[^1]);
 
         Assert.True((await scenarioEngine.ClearManualModeOverrideAsync()).IsOk);
         Assert.Equal(ThermalMode.Turbo, scenarioEngine.State.ActiveMode);
@@ -1878,7 +1878,7 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
         Assert.False(typingListener.IsActive);
 
         // 2. Game launches -> switches to SoftwareEffect typing-reactive, starts pass-through hook lazily,
-        //    and Mode-LED 600ms flash holds EC keyboard streaming until yield window passes.
+        //    and the preset flash of the mode set holds EC keyboard streaming until it is over.
         fakeEc.AppliedCommands.Clear();
         fakeProcesses.Running.Add("hl2.exe");
         Assert.True((await scenarioEngine.EvaluateRunningProcessesAsync()).IsOk);
@@ -1891,7 +1891,7 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
         _ = InvokeHookCallback(typingHook.CapturedProc!, 0x0100, 0x41);
         Assert.Equal(1, typingHook.CallNextHookCount);
 
-        // Simulate external Mode-LED flash (e.g., Mode key on AC -> triggers 600ms yield).
+        // Simulate an external mode change (e.g., Mode key on AC): frames stay held for 2 s from when the poll sees it.
         fakeEc.CurrentEcMode = ThermalMode.Turbo;
         await modeLedDaemon.PollOnceAsync().WaitAsync(TimeSpan.FromSeconds(2));
         fakeEc.CurrentEcMode = ThermalMode.Performance;
@@ -1909,9 +1909,13 @@ public sealed class TaskSchedulerAndIntegrationTests : IDisposable
         Assert.False(rgbEngine.CurrentState.IsPaused);
         Assert.True(typingListener.IsActive);
 
-        // Yield expires -> frames resume streaming via EC.
+        // Still inside the preset flash (1.7 s after the change was seen): no frames, even after the unlock's repaint.
         int framesBeforeAdvance = renderedFrames.Count;
-        fakeTime.Advance(TimeSpan.FromMilliseconds(650));
+        fakeTime.Advance(TimeSpan.FromMilliseconds(1500));
+        Assert.Equal(framesBeforeAdvance, renderedFrames.Count);
+
+        // Hold expires -> frames resume streaming via EC.
+        fakeTime.Advance(TimeSpan.FromMilliseconds(400));
         Assert.True(renderedFrames.Count > framesBeforeAdvance);
 
         // Battery unplug pauses software RGB and unhooks typing listener cleanly.
