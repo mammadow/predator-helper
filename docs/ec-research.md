@@ -211,7 +211,8 @@ be given as a number. A camera pass over 128–255 confirmed that bit 7 is ignor
   |---|---|
   | Every page `0080–EF81` except the commit page `E080` (479 slots), RGB pattern `FF0000`×4 + `64`, then FD + `E080` + `0xA0`, then FC preset + `0xCD` | All ACKed. **Button:** only `EE81` (off) and `EF81` (red) changed; both are 13-byte writes that run into `F2` (below). **Keyboard:** pages `0780–1A80` (low byte `80`) shift the keyboard colours, rotating R→G→B by one byte per page, so they write into the keyboard's colour buffer; the next `0xCD` puts it back. `0E81` gave one small keyboard reading that didn't repeat. |
   | The 28 opcodes never sent before (`0x94–0x9F`, `0xA4–0xB3`), each after an FC preset + FD and after `F280` red zones + FD | All ACKed. Nothing changed on the button or the keyboard, and the controller behaved the same afterwards. |
-  | Effects | Breathing (`0xA1`, speed `00`) fades fully off and back in about 3.3 s. Colour cycle (`0xA2`): about 7.3 s per round at speed `00`, 2.8 s at `09`. On camera the cycle reads red → dark red → teal-green → dim warm pink → dim purple → dim teal; the first round starts on orange. |
+  | Every opcode except `0xA0–0xA3` and `0xC0–0xCF` (236), one at a time, each after a static custom red + FD `[01, 05]` + `E080`, with a 2 s trace | All ACKed. None changed the button's level (±4 %), colour or steadiness (no blinking), or the keyboard. That includes `0xFF` and `0x30`, which the by-eye sweep had flagged. The button's only effects are `0xA0–0xA2` and the `0xCD` preset. |
+  | Effects | Breathing (`0xA1`) fades fully off and back. One breath takes 3.3 s at speed `00`/`01`, 3.85 s at `03`, 1.86 s at `05` and 1.11 s at `07`. At `09` and above it's a **fast flash**, 0.28 s per blink (about 3.5 a second); `0A`, `10`, `20` and `FF` are no faster. Colour cycle (`0xA2`) per round: about 7.3 s at `00`, 5.5 s at `03`, 3.9 s at `06`, 2.8 s at `09`. On camera the cycle reads red → dark red → teal-green → dim warm pink → dim purple → dim teal; the first round starts on orange. The `0xCD` preset flash is three short dark blinks (30–100 ms each, about 0.5 s apart), then steady from about 1.4 s. |
 
   Pages `F0–FF` were mostly covered by the earlier sweep, but `F281` itself had not been tried.
 
@@ -255,13 +256,19 @@ Tested on camera (the minimum was narrowed down step by step):
   [palette notes](keyboard-color-calibration.md#mode-button-led) for how they were measured).
 * The colour and the brightness stay latched: a bare commit + `0xA0` keeps them, and so does
   breathing. The next `0xCD` (a preset, which the EC sends on every mode change) overrides both,
-  so software has to re-apply the colour after a mode change.
+  so software has to re-apply the colour after a mode change, and **not before the flash has
+  ended**. The flash shows the preset colour from about 0.1 s after `0xCD`, blinks dark at about
+  0.37, 0.9 and 1.43 s, and ends at about 1.5 s. When it ends, it restores the preset colour. A
+  custom colour written up to 1.42 s after `0xCD` was lost this way, while one written at
+  1.62 s or later stayed (timed from the `0xCD` acknowledgement, no quiet-window waits). Wait
+  about 2 s after a mode change before writing the colour or resuming a software cycle.
 * The other bytes near it (`F5–F7`, `F9–FB`) changed nothing in static. A 3-byte write that
   starts at `EF81` doesn't reach F2. Longer writes from `EF81`/`EE81` do reach it (F2 at offset
   3/4), which is what the page sweep saw; when those writes put `00` into F8, the button went dark.
 * The same writes with low byte `80` (`F280`) are the keyboard zones, not the button.
 * **Effects with a custom colour:** breathing (`0xA1`) runs in any custom colour, but only one;
-  a second colour in `F5–F7` is ignored. The colour cycle (`0xA2`) keeps its fixed sequence. It
+  a second colour in `F5–F7` is ignored. At speed `09` it becomes a fast blink (0.28 s), which
+  works as an alert in any colour. The colour cycle (`0xA2`) keeps its fixed sequence. It
   starts by fading from the current colour, so a custom colour only changes its first second.
   Writing `F5–F7`, `F9–FB`, `E0–F1` (zeros or `FF`), or a third byte in page FD changed nothing
   measurable in the cycle. `F8` does scale it (`10` → about 36 % of the light), and FD sets the
