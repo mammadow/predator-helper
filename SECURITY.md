@@ -41,7 +41,7 @@ Only the latest release gets security fixes.
   repository's release workflow from the tagged commit.
 - CodeQL scans the C# app, the C tools and the workflows on every pull request, every push to
   `main` and once a week. Findings appear in the repository's Security tab.
-- Release tags are signed (`git tag -v v2.4.0`).
+- Release tags are signed (`git tag -v v2.5.0`).
 
 ## Known limitations
 
