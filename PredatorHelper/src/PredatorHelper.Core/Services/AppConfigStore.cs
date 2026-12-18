@@ -396,12 +396,29 @@ public sealed class AppConfigStore
         var normalizedModeLedRules = new Dictionary<ThermalMode, ModeLedRule>();
         foreach ((ThermalMode mode, ModeLedRule rule) in config.Global.ModeLedRules)
         {
-            normalizedModeLedRules[mode] = new ModeLedRule(
+            var normalizedRule = new ModeLedRule(
                 PresetCode: ClampByte(rule.PresetCode, 0, 127),
                 Effect: rule.Effect,
                 EffectSpeed: ClampByte(rule.EffectSpeed, 0, 9),
                 CustomColor: rule.CustomColor,
-                CustomBrightness: ClampByte(rule.CustomBrightness, 0, 100));
+                CustomBrightness: ClampByte(rule.CustomBrightness, 0, 100),
+                Source: rule.Source,
+                CycleColors: rule.CycleColors?.Take(ModeLedCycle.MaxColors).ToList(),
+                CycleTimePerColorMs: (int)Math.Clamp(
+                    rule.CycleTimePerColorMs,
+                    ModeLedCycle.MinTimePerColor.TotalMilliseconds,
+                    ModeLedCycle.MaxTimePerColor.TotalMilliseconds),
+                CycleFade: rule.CycleFade);
+
+            // A source this build doesn't know, or one missing its colours, falls back to the preset.
+            bool sourceUsable = normalizedRule.Source switch
+            {
+                ModeLedSource.Preset => true,
+                ModeLedSource.CustomColor => normalizedRule.IsCustomColor,
+                ModeLedSource.ColorCycle => normalizedRule.IsColorCycle,
+                _ => false,
+            };
+            normalizedModeLedRules[mode] = sourceUsable ? normalizedRule : normalizedRule with { Source = ModeLedSource.Preset };
         }
 
         foreach ((ThermalMode mode, ModeLedRule fallbackRule) in defaultModeLedRules)

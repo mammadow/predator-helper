@@ -87,6 +87,10 @@ public sealed class ModeLedController
     /// on every mode change and which also resets the brightness, so callers re-apply it after a mode change.
     /// </summary>
     /// <param name="brightness">0 (off) to 100; higher values are clamped.</param>
+    /// <param name="effect">
+    /// Static, or breathing in this colour. The hardware cycle (0xA2) plays the chip's own fixed colours at
+    /// this brightness; the colour only shows while it fades in.
+    /// </param>
     /// <param name="speed">Effect speed 0–9, sent only for the non-static effects.</param>
     public HardwareResult ApplyColor(RgbColor color, byte brightness, ModeLedEffect effect = ModeLedEffect.Static, byte speed = 0)
     {
@@ -126,6 +130,34 @@ public sealed class ModeLedController
 
         return _ecClient.RunLightingSequence(steps);
     }
+
+    /// <summary>
+    /// One frame of a software colour animation: the button's RGB, commit and static, without waiting for a
+    /// quiet bus window (that wait takes about a second). The brightness stays latched from
+    /// <see cref="ApplyColor"/>, so it isn't sent. A write that collides with the EC's own sensor reads fails;
+    /// the next frame covers it, and <see cref="RecommendedBackoffDelay"/> says how long to hold off.
+    /// </summary>
+    public HardwareResult ApplyColorFrame(RgbColor color)
+    {
+        if (!_ecClient.IsAvailable)
+        {
+            return HardwareResult.Fail(
+                HardwareStatus.Unavailable,
+                "IT5570 EC client is not available.");
+        }
+
+        SmbusStep[] steps =
+        [
+            new SmbusStep(SmbusStepKind.WriteWord, CmdSelectPage, PageButtonColor),
+            new SmbusStep(SmbusStepKind.BlockWrite, CmdWriteData, 0, [color.R, color.G, color.B]),
+            new SmbusStep(SmbusStepKind.WriteWord, CmdSelectPage, PageCommit),
+            new SmbusStep(SmbusStepKind.WriteByte, CmdExecute, (byte)ModeLedEffect.Static),
+        ];
+
+        return _ecClient.RunLightingSequence(steps, waitQuietWindow: false);
+    }
+
+    public TimeSpan RecommendedBackoffDelay => EcBusBackoff.For(_ecClient.ConsecutiveBusErrors);
 
     public HardwareResult RestoreStockForCurrentMode()
     {

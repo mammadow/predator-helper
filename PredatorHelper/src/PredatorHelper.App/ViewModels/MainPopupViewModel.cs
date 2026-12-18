@@ -955,10 +955,13 @@ public sealed class MainPopupViewModel : ViewModelBase, IConfirmingViewModel, ID
 
             if (cfg.Global.ModeLedRules.TryGetValue(state.ActiveMode, out ModeLedRule? ledRule))
             {
-                string ledName = ledRule.CustomColor is RgbColor custom
-                    ? $"#{custom.R:X2}{custom.G:X2}{custom.B:X2} at {ledRule.CustomBrightness}%"
-                    : ModeLedPalette.GetName(ledRule.PresetCode) ?? $"#{ledRule.PresetCode}";
-                ModeLedStatusText = $"Mode LED: {ledName} · {ledRule.Effect}";
+                ModeLedStatusText = ledRule switch
+                {
+                    { IsColorCycle: true } => $"Mode LED: color cycle, {ledRule.CycleColors!.Count} colors at {ledRule.CustomBrightness}%",
+                    { IsCustomColor: true, CustomColor: RgbColor c } =>
+                        $"Mode LED: #{c.R:X2}{c.G:X2}{c.B:X2} at {ledRule.CustomBrightness}% · {ledRule.Effect}",
+                    _ => $"Mode LED: {ModeLedPalette.GetName(ledRule.PresetCode) ?? $"#{ledRule.PresetCode}"} · {ledRule.Effect}",
+                };
             }
             else
             {

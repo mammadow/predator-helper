@@ -158,6 +158,7 @@ public sealed class RgbStudioViewModelTests
             Assert.True((await vm.SaveModeLedRulesAsync()).IsOk);
 
             ModeLedRule saved = rig.ConfigStore.Load().Config.Global.ModeLedRules[mode];
+            Assert.Equal(ModeLedSource.CustomColor, saved.Source);
             Assert.Equal(new RgbColor(0xFF, 0x40, 0x00), saved.CustomColor);
             Assert.Equal((byte)60, saved.CustomBrightness);
             Assert.Equal(presetBefore, saved.PresetCode);
@@ -184,9 +185,66 @@ public sealed class RgbStudioViewModelTests
             Assert.True(vm.IsModeLedPreset);
             Assert.True((await vm.SaveModeLedRulesAsync()).IsOk);
 
+            // The custom color is kept for later; the preset is what shows.
             ModeLedRule saved = rig.ConfigStore.Load().Config.Global.ModeLedRules[mode];
-            Assert.Null(saved.CustomColor);
+            Assert.Equal(ModeLedSource.Preset, saved.Source);
+            Assert.Equal(new RgbColor(0xFF, 0x40, 0x00), saved.CustomColor);
             Assert.Equal(ModeLedPalette.NamedPresets["red"], saved.PresetCode);
         }
+    }
+
+    [Fact]
+    public async Task ModeLedColourCycle_EditsSavesAndStarts_ThenStopsWhenThePresetIsPicked()
+    {
+        using var rig = new AppTestRig();
+        await rig.InitializeAsync();
+        ThermalMode mode = rig.Host.ScenarioEngine.State.ActiveMode;
+        lock (rig.EcClient.LightingSequences)
+        {
+            rig.EcClient.LightingSequences.Clear();
+        }
+
+        using var vm = new RgbStudioViewModel(rig.Host);
+        vm.IsModeLedColorCycle = true;
+        Assert.False(vm.ShowModeLedEffect);
+        Assert.True(vm.ShowModeLedBrightness);
+        Assert.Equal(["#00AEC7", "#FF2060"], vm.ModeLedCycleColors.Select(c => c.Hex));
+        Assert.False(vm.RemoveModeLedCycleColorCommand.CanExecute(vm.ModeLedCycleColors[0]));
+
+        vm.AddModeLedCycleColorCommand.Execute("#22C55E");
+        vm.ModeLedCycleColors[0].Hex = "#FF0000";
+        vm.ModeLedCycleSeconds = 0.74;
+        vm.ModeLedCycleFade = false;
+        vm.ModeLedCustomBrightness = 40;
+        Assert.True(vm.HasUnsavedChanges);
+        Assert.Equal(0.7, vm.ModeLedCycleSeconds, precision: 3);
+        Assert.True(vm.RemoveModeLedCycleColorCommand.CanExecute(vm.ModeLedCycleColors[2]));
+
+        // Step mode: each color is a flat band in the swatch.
+        var swatch = Assert.IsType<System.Windows.Media.LinearGradientBrush>(vm.ModeLedPreviewBrush);
+        Assert.Equal(6, swatch.GradientStops.Count);
+
+        Assert.True((await vm.SaveModeLedRulesAsync()).IsOk);
+        ModeLedRule saved = rig.ConfigStore.Load().Config.Global.ModeLedRules[mode];
+        Assert.True(saved.IsColorCycle);
+        Assert.Equal([new RgbColor(0xFF, 0, 0), new RgbColor(0xFF, 0x20, 0x60), new RgbColor(0x22, 0xC5, 0x5E)], saved.CycleColors!);
+        Assert.Equal(700, saved.CycleTimePerColorMs);
+        Assert.False(saved.CycleFade);
+        Assert.Equal((byte)40, saved.CustomBrightness);
+
+        vm.ApplyNamedModeLedPreset("red");
+        Assert.True((await vm.SaveModeLedRulesAsync()).IsOk);
+
+        // The cycle has stopped now, so the bus log is stable.
+        List<IReadOnlyList<SmbusStep>> sequences;
+        lock (rig.EcClient.LightingSequences)
+        {
+            sequences = [.. rig.EcClient.LightingSequences];
+        }
+
+        int start = sequences.FindIndex(seq => seq.Count == 6 && seq[1].BlockData is [0xFF, 0, 0] && seq[3].BlockData is [40]);
+        int preset = sequences.FindIndex(seq => seq.Any(s => s.Kind == SmbusStepKind.WriteByte && s.WordOrByte == 0xCD));
+        Assert.True(start >= 0, "The cycle starts with its first color at the saved brightness.");
+        Assert.True(preset > start, "Picking a preset afterwards writes it with 0xCD.");
     }
 }

@@ -969,7 +969,7 @@ public sealed class ModeLedDaemonTests
         var fakeEc = new FakeIt5570EcClient();
         using var daemon = new ModeLedDaemon(fakeEc, new FakeTimeProvider());
         Dictionary<ThermalMode, ModeLedRule> rules = AppConfig.CreateDefaultModeLedRules();
-        rules[ThermalMode.Balanced] = new ModeLedRule(3, ModeLedEffect.Static, 0, new RgbColor(0xFF, 0x40, 0x00), 70);
+        rules[ThermalMode.Balanced] = new ModeLedRule(3, ModeLedEffect.Static, 0, new RgbColor(0xFF, 0x40, 0x00), 70, ModeLedSource.CustomColor);
         daemon.UpdateRules(rules, restoreStockOnExit: false);
         var yields = new List<TimeSpan>();
         daemon.HardwareFlashTriggered += yields.Add;
@@ -1002,7 +1002,7 @@ public sealed class ModeLedDaemonTests
         var fakeTime = new FakeTimeProvider();
         using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
         Dictionary<ThermalMode, ModeLedRule> rules = AppConfig.CreateDefaultModeLedRules();
-        rules[ThermalMode.Turbo] = new ModeLedRule(5, ModeLedEffect.Breathing, 3, new RgbColor(0x00, 0x20, 0xFF), 100);
+        rules[ThermalMode.Turbo] = new ModeLedRule(5, ModeLedEffect.Breathing, 3, new RgbColor(0x00, 0x20, 0xFF), 100, ModeLedSource.CustomColor);
         daemon.UpdateRules(rules, restoreStockOnExit: false);
         var yields = new List<TimeSpan>();
         daemon.HardwareFlashTriggered += yields.Add;
@@ -1047,7 +1047,7 @@ public sealed class ModeLedDaemonTests
         var fakeEc = new FakeIt5570EcClient();
         using var daemon = new ModeLedDaemon(fakeEc, new FakeTimeProvider());
         Dictionary<ThermalMode, ModeLedRule> rules = AppConfig.CreateDefaultModeLedRules();
-        rules[ThermalMode.Balanced] = new ModeLedRule(3, ModeLedEffect.Static, 0, new RgbColor(0x80, 0x00, 0x80), 40);
+        rules[ThermalMode.Balanced] = new ModeLedRule(3, ModeLedEffect.Static, 0, new RgbColor(0x80, 0x00, 0x80), 40, ModeLedSource.CustomColor);
         daemon.UpdateRules(rules, restoreStockOnExit: false);
         Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
         fakeEc.ClearSequences();
@@ -1082,7 +1082,7 @@ public sealed class ModeLedDaemonTests
         var fakeTime = new FakeTimeProvider();
         using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
         Dictionary<ThermalMode, ModeLedRule> rules = AppConfig.CreateDefaultModeLedRules();
-        rules[ThermalMode.Turbo] = new ModeLedRule(5, ModeLedEffect.Static, 0, new RgbColor(0xFF, 0, 0), 100);
+        rules[ThermalMode.Turbo] = new ModeLedRule(5, ModeLedEffect.Static, 0, new RgbColor(0xFF, 0, 0), 100, ModeLedSource.CustomColor);
         daemon.UpdateRules(rules, restoreStockOnExit: false);
         Assert.True((await daemon.PollOnceAsync()).IsOk);
 
@@ -1098,6 +1098,219 @@ public sealed class ModeLedDaemonTests
         Assert.True((await poll).IsOk);
         (IReadOnlyList<SmbusStep> steps, bool _) = Assert.Single(fakeEc.SnapshotSequences());
         AssertWriteWord(steps[0], 0x00, 0xF281);
+    }
+
+    private static readonly RgbColor CycleRed = new(0xFF, 0, 0);
+    private static readonly RgbColor CycleBlue = new(0, 0, 0xFF);
+
+    private static ModeLedRule CycleRule(bool fade, byte brightness = 50, int timePerColorMs = 1000) =>
+        new(
+            PresetCode: 3,
+            CustomBrightness: brightness,
+            Source: ModeLedSource.ColorCycle,
+            CycleColors: [CycleRed, CycleBlue],
+            CycleTimePerColorMs: timePerColorMs,
+            CycleFade: fade);
+
+    private static (ModeLedDaemon Daemon, FakeIt5570EcClient Ec, FakeTimeProvider Time, Dictionary<ThermalMode, ModeLedRule> Rules) CycleRig(
+        ModeLedRule balancedRule)
+    {
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
+        var fakeTime = new FakeTimeProvider();
+        var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+        Dictionary<ThermalMode, ModeLedRule> rules = AppConfig.CreateDefaultModeLedRules();
+        rules[ThermalMode.Balanced] = balancedRule;
+        daemon.UpdateRules(rules, restoreStockOnExit: false);
+        return (daemon, fakeEc, fakeTime, rules);
+    }
+
+    private static List<RgbColor> CycleFrames(FakeIt5570EcClient ec) =>
+        ec.SnapshotSequences()
+            .Where(s => !s.WaitQuietWindow && s.Steps.Count == 4 && s.Steps[0].WordOrByte == 0xF281)
+            .Select(s => new RgbColor(s.Steps[1].BlockData![0], s.Steps[1].BlockData![1], s.Steps[1].BlockData![2]))
+            .ToList();
+
+    private static bool SentPreset(FakeIt5570EcClient ec) =>
+        ec.SnapshotSequences().Any(s => s.Steps.Any(step => step.Kind == SmbusStepKind.WriteByte && step.WordOrByte == 0xCD));
+
+    [Fact]
+    public async Task ColorCycle_StartsWithBrightnessAndTheFirstColour_ThenWritesAFrameOnlyWhenTheColourChanges()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: false));
+        using (daemon)
+        {
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+
+            (IReadOnlyList<SmbusStep> start, bool startWaitsQuiet) = Assert.Single(ec.SnapshotSequences());
+            Assert.True(startWaitsQuiet);
+            AssertWriteWord(start[0], 0x00, 0xF281);
+            AssertBlockWrite(start[1], 0x03, [0xFF, 0, 0]);
+            AssertBlockWrite(start[3], 0x03, [50]);
+            AssertWriteByte(start[5], 0x01, 0xA0);
+
+            // Step mode: red holds for a second, so 15 frame ticks write nothing.
+            time.Advance(TimeSpan.FromMilliseconds(990));
+            Assert.Single(ec.SnapshotSequences());
+
+            time.Advance(TimeSpan.FromMilliseconds(80));
+            Assert.Equal([CycleBlue], CycleFrames(ec));
+
+            time.Advance(TimeSpan.FromSeconds(1));
+            Assert.Equal([CycleBlue, CycleRed], CycleFrames(ec));
+            Assert.False(SentPreset(ec));
+        }
+    }
+
+    [Fact]
+    public async Task ColorCycle_Fade_WritesAboutFifteenFramesASecond()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: true, timePerColorMs: 2000));
+        using (daemon)
+        {
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            time.Advance(TimeSpan.FromSeconds(1));
+
+            List<RgbColor> frames = CycleFrames(ec);
+            Assert.InRange(frames.Count, 14, 16);
+            Assert.All(frames, f => Assert.Equal(0, f.G));
+            Assert.True(frames[^1].B > frames[0].B, "The fade moves from red towards blue.");
+        }
+    }
+
+    [Fact]
+    public async Task ColorCycle_ReappliedUnchanged_RefreshesBrightnessAndKeepsItsTiming()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: false));
+        using (daemon)
+        {
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            time.Advance(TimeSpan.FromMilliseconds(1500));
+            ec.ClearSequences();
+
+            // A config save re-applies the mode: brightness and the colour showing now, no restart from red.
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            (IReadOnlyList<SmbusStep> refresh, _) = Assert.Single(ec.SnapshotSequences());
+            AssertBlockWrite(refresh[1], 0x03, [0, 0, 0xFF]);
+            AssertBlockWrite(refresh[3], 0x03, [50]);
+
+            time.Advance(TimeSpan.FromMilliseconds(560));
+            Assert.Equal([CycleRed], CycleFrames(ec));
+        }
+    }
+
+    [Fact]
+    public async Task ColorCycle_SwitchedToThePresetInTheSameMode_StopsAndPutsThePresetBack()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, Dictionary<ThermalMode, ModeLedRule> rules) =
+            CycleRig(CycleRule(fade: true));
+        using (daemon)
+        {
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            time.Advance(TimeSpan.FromMilliseconds(300));
+            ec.ClearSequences();
+
+            rules[ThermalMode.Balanced] = rules[ThermalMode.Balanced] with { Source = ModeLedSource.Preset };
+            daemon.UpdateRules(rules, restoreStockOnExit: false);
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            Assert.True(SentPreset(ec));
+            ec.ClearSequences();
+
+            time.Advance(TimeSpan.FromSeconds(3));
+            Assert.Empty(ec.SnapshotSequences());
+        }
+    }
+
+    [Fact]
+    public async Task ColorCycle_AppModeChange_StopsBeforeTheEcsPreset_SoAStockModeNeedsNoExtraFlash()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: true));
+        using (daemon)
+        {
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            time.Advance(TimeSpan.FromMilliseconds(300));
+
+            daemon.BeginAppModeTransition(ThermalMode.Turbo);
+            ec.ClearSequences();
+            time.Advance(TimeSpan.FromSeconds(1));
+            Assert.Empty(ec.SnapshotSequences());
+
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false)).IsOk);
+            Assert.Empty(ec.SnapshotSequences());
+        }
+    }
+
+    [Fact]
+    public async Task ColorCycle_ModeChangeSeenByPolling_StopsTheFrames_AndWritesTheNewModesPresetAgain()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: true));
+        using (daemon)
+        {
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            Assert.True((await daemon.PollOnceAsync()).IsOk);
+            time.Advance(TimeSpan.FromMilliseconds(300));
+
+            // Acer's own service switched to Turbo; frames went on until the poll saw it and may cover the preset.
+            ec.CurrentEcMode = ThermalMode.Turbo;
+            Task<HardwareResult> poll = daemon.PollOnceAsync();
+            ec.ClearSequences();
+            time.Advance(IModeLedDaemon.DefaultSettleDelay);
+            Assert.True((await poll).IsOk);
+
+            Assert.Empty(CycleFrames(ec));
+            Assert.True(SentPreset(ec));
+        }
+    }
+
+    [Fact]
+    public async Task ColorCycle_FailedFrame_IsSkipped_AndTheSharedBackoffHoldsTheNextOnes()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: true, timePerColorMs: 2000));
+        using (daemon)
+        {
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            ec.ClearSequences();
+
+            ec.NextSequenceResult = HardwareResult.Fail(HardwareStatus.BusError, "collision");
+            ec.ConsecutiveBusErrors = 3;
+            time.Advance(TimeSpan.FromMilliseconds(70));
+            Assert.Single(CycleFrames(ec));
+
+            // 3 errors in a row: 200 ms backoff, so the next two ticks write nothing.
+            time.Advance(TimeSpan.FromMilliseconds(132));
+            Assert.Single(CycleFrames(ec));
+
+            // The failed frame was at 66 ms, so the tick at 264 ms is still held and the one at 330 ms writes.
+            ec.NextSequenceResult = HardwareResult.Ok();
+            ec.ConsecutiveBusErrors = 0;
+            time.Advance(TimeSpan.FromMilliseconds(70));
+            Assert.Single(CycleFrames(ec));
+            time.Advance(TimeSpan.FromMilliseconds(70));
+            Assert.Equal(2, CycleFrames(ec).Count);
+        }
+    }
+
+    [Fact]
+    public async Task ColorCycle_OnExit_LeavesTheFirstColour_OrTheStockPresetWhenRestoring()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, Dictionary<ThermalMode, ModeLedRule> rules) =
+            CycleRig(CycleRule(fade: true));
+        Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+        time.Advance(TimeSpan.FromMilliseconds(500));
+        ec.ClearSequences();
+        daemon.Dispose();
+        Assert.Equal([CycleRed], CycleFrames(ec));
+        Assert.False(SentPreset(ec));
+
+        (daemon, ec, time, rules) = CycleRig(CycleRule(fade: true));
+        daemon.UpdateRules(rules, restoreStockOnExit: true);
+        Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+        time.Advance(TimeSpan.FromMilliseconds(500));
+        ec.ClearSequences();
+        daemon.Dispose();
+        Assert.Empty(CycleFrames(ec));
+        Assert.True(SentPreset(ec));
+        time.Advance(TimeSpan.FromSeconds(2));
+        Assert.Empty(CycleFrames(ec));
     }
 
     private static void AssertWriteWord(SmbusStep step, byte command, ushort word)

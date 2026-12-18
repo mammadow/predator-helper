@@ -1057,8 +1057,8 @@ public sealed class AppConfigStoreTests : IDisposable
         AppConfig defaults = AppConfig.CreateDefault();
         var rules = new Dictionary<ThermalMode, ModeLedRule>(defaults.Global.ModeLedRules)
         {
-            [ThermalMode.Turbo] = new(5, ModeLedEffect.Breathing, 2, new RgbColor(0xFF, 0x10, 0x80), 35),
-            [ThermalMode.Quiet] = new(2, ModeLedEffect.Static, 0, new RgbColor(0, 0, 0xFF), 250),
+            [ThermalMode.Turbo] = new(5, ModeLedEffect.Breathing, 2, new RgbColor(0xFF, 0x10, 0x80), 35, ModeLedSource.CustomColor),
+            [ThermalMode.Quiet] = new(2, ModeLedEffect.Static, 0, new RgbColor(0, 0, 0xFF), 250, ModeLedSource.CustomColor),
         };
 
         Assert.True(store.Save(defaults with { Global = defaults.Global with { ModeLedRules = rules } }).IsOk);
@@ -1071,8 +1071,46 @@ public sealed class AppConfigStoreTests : IDisposable
         Assert.False(loaded.RecoveredFromCorruption);
         Dictionary<ThermalMode, ModeLedRule> loadedRules = loaded.Config.Global.ModeLedRules;
         Assert.Equal(rules[ThermalMode.Turbo], loadedRules[ThermalMode.Turbo]);
-        Assert.Equal(new ModeLedRule(2, ModeLedEffect.Static, 0, new RgbColor(0, 0, 0xFF), 100), loadedRules[ThermalMode.Quiet]);
+        Assert.Equal(new ModeLedRule(2, ModeLedEffect.Static, 0, new RgbColor(0, 0, 0xFF), 100, ModeLedSource.CustomColor), loadedRules[ThermalMode.Quiet]);
         Assert.False(loadedRules[ThermalMode.Balanced].IsCustomColor);
         Assert.Equal(ModeLedRule.DefaultCustomBrightness, loadedRules[ThermalMode.Balanced].CustomBrightness);
+    }
+
+    [Fact]
+    public void ModeLedColourCycle_RoundTrips_WithLimits_AndASourceWithoutItsColoursFallsBackToThePreset()
+    {
+        string configPath = Path.Combine(_tempDir, "mode-led-cycle", "config.json");
+        var store = new AppConfigStore(configPath);
+        AppConfig defaults = AppConfig.CreateDefault();
+        var red = new RgbColor(0xFF, 0, 0);
+        var blue = new RgbColor(0, 0, 0xFF);
+        var rules = new Dictionary<ThermalMode, ModeLedRule>(defaults.Global.ModeLedRules)
+        {
+            [ThermalMode.Turbo] = new(5, CustomBrightness: 40, Source: ModeLedSource.ColorCycle,
+                CycleColors: [red, blue, red], CycleTimePerColorMs: 750, CycleFade: false),
+            [ThermalMode.Performance] = new(4, Source: ModeLedSource.ColorCycle,
+                CycleColors: Enumerable.Repeat(blue, 12).ToList(), CycleTimePerColorMs: 50),
+            [ThermalMode.Quiet] = new(2, Source: ModeLedSource.ColorCycle, CycleColors: [red]),
+            [ThermalMode.Eco] = new(1, Source: ModeLedSource.CustomColor),
+        };
+
+        Assert.True(store.Save(defaults with { Global = defaults.Global with { ModeLedRules = rules } }).IsOk);
+        ConfigLoadResult loaded = store.Load();
+        Assert.False(loaded.RecoveredFromCorruption);
+        Dictionary<ThermalMode, ModeLedRule> loadedRules = loaded.Config.Global.ModeLedRules;
+
+        Assert.Equal(rules[ThermalMode.Turbo], loadedRules[ThermalMode.Turbo]);
+        Assert.True(loadedRules[ThermalMode.Turbo].IsColorCycle);
+        Assert.Equal(new ModeLedCycle([red, blue, red], TimeSpan.FromMilliseconds(750), fade: false), loadedRules[ThermalMode.Turbo].ToCycle());
+
+        ModeLedRule capped = loadedRules[ThermalMode.Performance];
+        Assert.Equal(ModeLedCycle.MaxColors, capped.CycleColors!.Count);
+        Assert.Equal((int)ModeLedCycle.MinTimePerColor.TotalMilliseconds, capped.CycleTimePerColorMs);
+
+        // One colour is not a cycle, and a custom source with no colour has nothing to show.
+        Assert.Equal(ModeLedSource.Preset, loadedRules[ThermalMode.Quiet].Source);
+        Assert.Equal([red], loadedRules[ThermalMode.Quiet].CycleColors!);
+        Assert.Equal(ModeLedSource.Preset, loadedRules[ThermalMode.Eco].Source);
+        Assert.Null(loadedRules[ThermalMode.Balanced].ToCycle());
     }
 }

@@ -62,22 +62,87 @@ public sealed record FanCurveConfig(
     int CpuEmergencyTempC = 95,
     int GpuEmergencyTempC = 86);
 
+/// <summary>Where the Mode button LED's colour comes from in one performance mode.</summary>
+public enum ModeLedSource
+{
+    /// <summary>One of the firmware's 128 presets, set with opcode 0xCD (which flashes).</summary>
+    Preset,
+
+    /// <summary>Any colour at a brightness, written to the button's own colour store with no flash.</summary>
+    CustomColor,
+
+    /// <summary>2–8 colours the app cycles through in software, one frame at a time.</summary>
+    ColorCycle,
+}
+
 /// <summary>
-/// What the Mode button LED shows in one performance mode: one of the 128 firmware presets, or, when
-/// <see cref="CustomColor"/> is set, any colour at <see cref="CustomBrightness"/> (0–100). A custom colour
-/// replaces the preset; <see cref="PresetCode"/> is kept so switching back restores the last preset picked.
+/// What the Mode button LED shows in one performance mode. <see cref="Source"/> picks which of the settings
+/// apply; the others are kept, so switching back restores what was picked before. <see cref="CustomBrightness"/>
+/// (0–100) applies to the custom colour and the cycle; presets always show at full brightness.
+/// <see cref="Effect"/> and <see cref="EffectSpeed"/> apply to presets and the custom colour.
 /// </summary>
 public sealed record ModeLedRule(
     byte PresetCode,
     ModeLedEffect Effect = ModeLedEffect.Static,
     byte EffectSpeed = 0,
     RgbColor? CustomColor = null,
-    byte CustomBrightness = ModeLedRule.DefaultCustomBrightness)
+    byte CustomBrightness = ModeLedRule.DefaultCustomBrightness,
+    ModeLedSource Source = ModeLedSource.Preset,
+    IReadOnlyList<RgbColor>? CycleColors = null,
+    int CycleTimePerColorMs = ModeLedRule.DefaultCycleTimePerColorMs,
+    bool CycleFade = true)
 {
     public const byte DefaultCustomBrightness = 100;
+    public const int DefaultCycleTimePerColorMs = 2000;
 
+    /// <summary>True when the custom colour is the one in use (and there is one).</summary>
     [JsonIgnore]
-    public bool IsCustomColor => CustomColor.HasValue;
+    public bool IsCustomColor => Source == ModeLedSource.CustomColor && CustomColor.HasValue;
+
+    /// <summary>True when the software colour cycle is the one in use (and it has enough colours).</summary>
+    [JsonIgnore]
+    public bool IsColorCycle => Source == ModeLedSource.ColorCycle && CycleColors is { Count: >= ModeLedCycle.MinColors };
+
+    /// <summary>The cycle to run, or null when this rule doesn't use one.</summary>
+    public ModeLedCycle? ToCycle() =>
+        IsColorCycle
+            ? new ModeLedCycle(CycleColors!, TimeSpan.FromMilliseconds(CycleTimePerColorMs), CycleFade)
+            : null;
+
+    public bool Equals(ModeLedRule? other) =>
+        other is not null &&
+        PresetCode == other.PresetCode &&
+        Effect == other.Effect &&
+        EffectSpeed == other.EffectSpeed &&
+        CustomColor == other.CustomColor &&
+        CustomBrightness == other.CustomBrightness &&
+        Source == other.Source &&
+        CycleTimePerColorMs == other.CycleTimePerColorMs &&
+        CycleFade == other.CycleFade &&
+        (ReferenceEquals(CycleColors, other.CycleColors) ||
+            (CycleColors is not null && other.CycleColors is not null && CycleColors.SequenceEqual(other.CycleColors)));
+
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(PresetCode);
+        hash.Add(Effect);
+        hash.Add(EffectSpeed);
+        hash.Add(CustomColor);
+        hash.Add(CustomBrightness);
+        hash.Add(Source);
+        hash.Add(CycleTimePerColorMs);
+        hash.Add(CycleFade);
+        if (CycleColors is not null)
+        {
+            foreach (RgbColor c in CycleColors)
+            {
+                hash.Add(c);
+            }
+        }
+
+        return hash.ToHashCode();
+    }
 }
 
 public sealed record RgbTimelineKeyframe(

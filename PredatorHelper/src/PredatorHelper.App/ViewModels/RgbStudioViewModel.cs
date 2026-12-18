@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Windows.Media;
 using PredatorHelper.App.Infrastructure;
 using PredatorHelper.App.Services;
@@ -10,6 +11,38 @@ using PredatorHelper.Core.Services.Rgb;
 namespace PredatorHelper.App.ViewModels;
 
 public sealed record ModeLedPresetItem(string Name, byte Code);
+
+/// <summary>One colour of the Mode LED's software colour cycle, editable as hex.</summary>
+public sealed class ModeLedCycleColorItem : INotifyPropertyChanged
+{
+    private readonly Action _changed;
+    private string _hex;
+
+    public ModeLedCycleColorItem(string hex, Action changed)
+    {
+        _hex = hex;
+        _changed = changed;
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public string Hex
+    {
+        get => _hex;
+        set
+        {
+            if (!string.Equals(_hex, value, StringComparison.Ordinal))
+            {
+                _hex = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Hex)));
+                _changed();
+            }
+        }
+    }
+
+    /// <summary>The colour, or null while the hex is incomplete (it is then left out of the cycle).</summary>
+    public RgbColor? Color => RgbColor.TryParseHex(_hex, out RgbColor c) ? c : null;
+}
 
 public sealed record SoftwareEffectOption(string Id, string DisplayName, bool RequiresAudio, bool RequiresTypingHook, bool RequiresScreenCapture);
 
@@ -73,13 +106,16 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         nameof(ModeLedCode),
         nameof(SelectedModeLedEffect),
         nameof(ModeLedEffectSpeed),
-        nameof(IsModeLedCustomColor),
+        nameof(SelectedModeLedSource),
         nameof(ModeLedCustomHex),
         nameof(ModeLedCustomBrightness),
+        nameof(ModeLedCycleSeconds),
+        nameof(ModeLedCycleFade),
         nameof(RestoreStockModeLedOnExit),
     ];
 
     private const string DefaultModeLedCustomHex = "#00AEC7";
+    private static readonly string[] DefaultModeLedCycleHex = ["#00AEC7", "#FF2060"];
 
     private readonly AppRuntimeHost _host;
     private readonly Action<Action> _marshalToUi;
@@ -116,10 +152,12 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
     private byte _modeLedCode = 3;
     private ModeLedEffect _selectedModeLedEffect = ModeLedEffect.Static;
     private byte _modeLedEffectSpeed;
-    private bool _modeLedUseCustomColor;
+    private ModeLedSource _modeLedSource = ModeLedSource.Preset;
     private string _modeLedCustomHex = DefaultModeLedCustomHex;
     private RgbColor _modeLedCustomColor = ParseOrDefault(DefaultModeLedCustomHex, default);
     private byte _modeLedCustomBrightness = ModeLedRule.DefaultCustomBrightness;
+    private int _modeLedCycleTimeMs = ModeLedRule.DefaultCycleTimePerColorMs;
+    private bool _modeLedCycleFade = true;
     private bool _restoreStockModeLedOnExit = true;
 
     private KeyboardZones _previewZones;
@@ -184,9 +222,15 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
             else if (p is ModeLedPresetItem item)
             {
                 ModeLedCode = item.Code;
-                IsModeLedCustomColor = false;
+                IsModeLedPreset = true;
             }
         });
+        AddModeLedCycleColorCommand = new RelayCommand(
+            p => AddModeLedCycleColor(p as string),
+            _ => ModeLedCycleColors.Count < ModeLedCycle.MaxColors);
+        RemoveModeLedCycleColorCommand = new RelayCommand(
+            p => RemoveModeLedCycleColor(p as ModeLedCycleColorItem),
+            _ => ModeLedCycleColors.Count > ModeLedCycle.MinColors);
         SetModeLedCustomColorCommand = new RelayCommand(p =>
         {
             if (p is string hex && RgbColor.TryParseHex(hex, out _))
@@ -230,6 +274,11 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
     public RelayCommand MoveKeyframeDownCommand { get; }
     public RelayCommand ApplyNamedPresetCommand { get; }
     public RelayCommand SetModeLedCustomColorCommand { get; }
+    public RelayCommand AddModeLedCycleColorCommand { get; }
+    public RelayCommand RemoveModeLedCycleColorCommand { get; }
+
+    /// <summary>The colours of the software colour cycle, in order.</summary>
+    public ObservableCollection<ModeLedCycleColorItem> ModeLedCycleColors { get; } = [];
 
     public int SelectedTabIndex
     {
@@ -397,7 +446,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
             if (SetProperty(ref _modeLedCode, clamped))
             {
                 OnPropertyChanged(nameof(ModeLedPresetName));
-                OnPropertyChanged(nameof(ModeLedPreviewColor));
+                RaiseModeLedPreview();
                 StoreWorkingModeLedRule();
             }
         }
@@ -428,22 +477,69 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         }
     }
 
-    /// <summary>True when the selected mode uses a custom color instead of one of the 128 presets.</summary>
-    public bool IsModeLedCustomColor
+    /// <summary>Whether the selected mode uses a preset, a custom color or the software color cycle.</summary>
+    public ModeLedSource SelectedModeLedSource
     {
-        get => _modeLedUseCustomColor;
+        get => _modeLedSource;
         set
         {
-            if (SetProperty(ref _modeLedUseCustomColor, value))
+            if (!Enum.IsDefined(value))
+            {
+                return;
+            }
+
+            if (SetProperty(ref _modeLedSource, value))
             {
                 OnPropertyChanged(nameof(IsModeLedPreset));
-                OnPropertyChanged(nameof(ModeLedPreviewColor));
+                OnPropertyChanged(nameof(IsModeLedCustomColor));
+                OnPropertyChanged(nameof(IsModeLedColorCycle));
+                OnPropertyChanged(nameof(ShowModeLedBrightness));
+                OnPropertyChanged(nameof(ShowModeLedEffect));
+                RaiseModeLedPreview();
                 StoreWorkingModeLedRule();
             }
         }
     }
 
-    public bool IsModeLedPreset { get => !_modeLedUseCustomColor; set { if (value) IsModeLedCustomColor = false; } }
+    public bool IsModeLedPreset { get => _modeLedSource == ModeLedSource.Preset; set { if (value) SelectedModeLedSource = ModeLedSource.Preset; } }
+    public bool IsModeLedCustomColor { get => _modeLedSource == ModeLedSource.CustomColor; set { if (value) SelectedModeLedSource = ModeLedSource.CustomColor; } }
+    public bool IsModeLedColorCycle { get => _modeLedSource == ModeLedSource.ColorCycle; set { if (value) SelectedModeLedSource = ModeLedSource.ColorCycle; } }
+
+    /// <summary>Presets always show at full brightness; the custom color and the cycle have their own.</summary>
+    public bool ShowModeLedBrightness => _modeLedSource != ModeLedSource.Preset;
+
+    /// <summary>The firmware effects apply to presets and the custom color, not to the software cycle.</summary>
+    public bool ShowModeLedEffect => _modeLedSource != ModeLedSource.ColorCycle;
+
+    /// <summary>How long each color of the cycle lasts, 0.2–10 s in 0.1 s steps.</summary>
+    public double ModeLedCycleSeconds
+    {
+        get => _modeLedCycleTimeMs / 1000.0;
+        set
+        {
+            int ms = (int)Math.Round(Math.Clamp(value, 0.2, 10.0) * 10) * 100;
+            if (ms != _modeLedCycleTimeMs)
+            {
+                _modeLedCycleTimeMs = ms;
+                OnPropertyChanged();
+                StoreWorkingModeLedRule();
+            }
+        }
+    }
+
+    /// <summary>Blend from each color into the next, instead of holding it and jumping.</summary>
+    public bool ModeLedCycleFade
+    {
+        get => _modeLedCycleFade;
+        set
+        {
+            if (SetProperty(ref _modeLedCycleFade, value))
+            {
+                RaiseModeLedPreview();
+                StoreWorkingModeLedRule();
+            }
+        }
+    }
 
     /// <summary>The custom color as typed; the last valid value is what gets saved.</summary>
     public string ModeLedCustomHex
@@ -454,7 +550,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
             if (SetProperty(ref _modeLedCustomHex, value) && RgbColor.TryParseHex(value, out RgbColor parsed))
             {
                 _modeLedCustomColor = parsed;
-                OnPropertyChanged(nameof(ModeLedPreviewColor));
+                RaiseModeLedPreview();
                 StoreWorkingModeLedRule();
             }
         }
@@ -467,7 +563,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         {
             if (SetProperty(ref _modeLedCustomBrightness, Math.Min(value, (byte)100)))
             {
-                OnPropertyChanged(nameof(ModeLedPreviewColor));
+                RaiseModeLedPreview();
                 StoreWorkingModeLedRule();
             }
         }
@@ -493,9 +589,52 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
     public Color PreviewZone2Color => ToPreviewColor(_previewZones.Zone2, _previewZones.Brightness);
     public Color PreviewZone3Color => ToPreviewColor(_previewZones.Zone3, _previewZones.Brightness);
     public Color PreviewZone4Color => ToPreviewColor(_previewZones.Zone4, _previewZones.Brightness);
-    public Color ModeLedPreviewColor => _modeLedUseCustomColor
-        ? ResolveModeLedCustomColor(_modeLedCustomColor, _modeLedCustomBrightness)
-        : ResolveModeLedColor(_modeLedCode);
+    public Color ModeLedPreviewColor => _modeLedSource switch
+    {
+        ModeLedSource.CustomColor => ResolveModeLedCustomColor(_modeLedCustomColor, _modeLedCustomBrightness),
+        ModeLedSource.ColorCycle when ValidCycleColors() is [RgbColor first, ..] => ResolveModeLedCustomColor(first, _modeLedCustomBrightness),
+        _ => ResolveModeLedColor(_modeLedCode),
+    };
+
+    /// <summary>
+    /// The Mode LED swatch: one color, or for the cycle its colors side by side (blended when it fades),
+    /// dimmed by the brightness.
+    /// </summary>
+    public Brush ModeLedPreviewBrush
+    {
+        get
+        {
+            List<RgbColor> cycle = ValidCycleColors();
+            if (_modeLedSource != ModeLedSource.ColorCycle || cycle.Count < ModeLedCycle.MinColors)
+            {
+                return Frozen(new SolidColorBrush(ModeLedPreviewColor));
+            }
+
+            var stops = new GradientStopCollection();
+            for (int i = 0; i < cycle.Count; i++)
+            {
+                Color c = ResolveModeLedCustomColor(cycle[i], _modeLedCustomBrightness);
+                double start = (double)i / cycle.Count;
+                double end = (double)(i + 1) / cycle.Count;
+                if (_modeLedCycleFade)
+                {
+                    stops.Add(new GradientStop(c, start));
+                }
+                else
+                {
+                    stops.Add(new GradientStop(c, start));
+                    stops.Add(new GradientStop(c, end));
+                }
+            }
+
+            if (_modeLedCycleFade)
+            {
+                stops.Add(new GradientStop(ResolveModeLedCustomColor(cycle[0], _modeLedCustomBrightness), 1.0));
+            }
+
+            return Frozen(new LinearGradientBrush(stops, new System.Windows.Point(0, 0.5), new System.Windows.Point(1, 0.5)));
+        }
+    }
 
     public bool IsEcAvailable
     {
@@ -520,7 +659,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
         if (ModeLedPalette.TryParse(presetName, out byte code))
         {
             ModeLedCode = code;
-            IsModeLedCustomColor = false;
+            IsModeLedPreset = true;
         }
     }
 
@@ -643,9 +782,73 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
                 _modeLedCode,
                 _selectedModeLedEffect,
                 _modeLedEffectSpeed,
-                _modeLedUseCustomColor ? _modeLedCustomColor : null,
-                _modeLedCustomBrightness);
+                _modeLedCustomColor,
+                _modeLedCustomBrightness,
+                _modeLedSource,
+                ValidCycleColors(),
+                _modeLedCycleTimeMs,
+                _modeLedCycleFade);
         }
+    }
+
+    private List<RgbColor> ValidCycleColors() =>
+        ModeLedCycleColors.Select(i => i.Color).Where(c => c.HasValue).Select(c => c!.Value).ToList();
+
+    private void SetModeLedCycleColors(IEnumerable<string> hexes)
+    {
+        ModeLedCycleColors.Clear();
+        foreach (string hex in hexes.Take(ModeLedCycle.MaxColors))
+        {
+            ModeLedCycleColors.Add(new ModeLedCycleColorItem(hex, OnModeLedCycleColorsEdited));
+        }
+
+        AddModeLedCycleColorCommand.RaiseCanExecuteChanged();
+        RemoveModeLedCycleColorCommand.RaiseCanExecuteChanged();
+        RaiseModeLedPreview();
+    }
+
+    private void AddModeLedCycleColor(string? hex)
+    {
+        if (ModeLedCycleColors.Count >= ModeLedCycle.MaxColors)
+        {
+            return;
+        }
+
+        string next = hex is not null && RgbColor.TryParseHex(hex, out _)
+            ? hex
+            : ModeLedCycleColors.LastOrDefault()?.Hex ?? DefaultModeLedCycleHex[0];
+        ModeLedCycleColors.Add(new ModeLedCycleColorItem(next, OnModeLedCycleColorsEdited));
+        OnModeLedCycleColorsEdited();
+    }
+
+    private void RemoveModeLedCycleColor(ModeLedCycleColorItem? item)
+    {
+        if (item is not null && ModeLedCycleColors.Count > ModeLedCycle.MinColors && ModeLedCycleColors.Remove(item))
+        {
+            OnModeLedCycleColorsEdited();
+        }
+    }
+
+    private void OnModeLedCycleColorsEdited()
+    {
+        AddModeLedCycleColorCommand.RaiseCanExecuteChanged();
+        RemoveModeLedCycleColorCommand.RaiseCanExecuteChanged();
+        RaiseModeLedPreview();
+        MarkDirty();
+        StoreWorkingModeLedRule();
+    }
+
+    private void RaiseModeLedPreview()
+    {
+        OnPropertyChanged(nameof(ModeLedPreviewColor));
+        OnPropertyChanged(nameof(ModeLedPreviewBrush));
+    }
+
+    private static T Frozen<T>(T freezable)
+        where T : System.Windows.Freezable
+    {
+        freezable.Freeze();
+        return freezable;
     }
 
     private void AddTimelineKeyframe()
@@ -850,22 +1053,31 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
                 ModeLedCode = rule.PresetCode;
                 SelectedModeLedEffect = rule.Effect;
                 ModeLedEffectSpeed = rule.EffectSpeed;
-                IsModeLedCustomColor = rule.IsCustomColor;
+                SelectedModeLedSource = rule.Source;
                 ModeLedCustomBrightness = rule.CustomBrightness;
 
-                // A preset rule keeps whatever custom color is in the field, ready if the user switches over.
+                // With no custom color saved, the field keeps what it shows, ready if the user switches over.
                 if (rule.CustomColor is RgbColor custom)
                 {
                     ModeLedCustomHex = ToHex(custom);
                 }
+
+                SetModeLedCycleColors(rule.CycleColors is { Count: >= ModeLedCycle.MinColors } colors
+                    ? colors.Select(ToHex)
+                    : DefaultModeLedCycleHex);
+                ModeLedCycleSeconds = rule.CycleTimePerColorMs / 1000.0;
+                ModeLedCycleFade = rule.CycleFade;
             }
             else
             {
                 ModeLedCode = ThermalModeMap.ToStockLedCode(SelectedModeLedTarget);
                 SelectedModeLedEffect = ModeLedEffect.Static;
                 ModeLedEffectSpeed = 0;
-                IsModeLedCustomColor = false;
+                SelectedModeLedSource = ModeLedSource.Preset;
                 ModeLedCustomBrightness = ModeLedRule.DefaultCustomBrightness;
+                SetModeLedCycleColors(DefaultModeLedCycleHex);
+                ModeLedCycleSeconds = ModeLedRule.DefaultCycleTimePerColorMs / 1000.0;
+                ModeLedCycleFade = true;
             }
         }
     }

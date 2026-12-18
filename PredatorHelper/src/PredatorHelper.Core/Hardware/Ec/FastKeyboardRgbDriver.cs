@@ -12,8 +12,6 @@ public sealed class FastKeyboardRgbDriver
 
     private const byte OpcodeApplyKeyboard = 0xC2;
     private const byte MaxBrightness = 100;
-    private const int BaseBackoffMs = 50;
-    private const int MaxBackoffMs = 2000;
 
     private readonly IIt5570EcClient _ecClient;
 
@@ -23,21 +21,7 @@ public sealed class FastKeyboardRgbDriver
         _ecClient = ecClient;
     }
 
-    public TimeSpan RecommendedBackoffDelay
-    {
-        get
-        {
-            int errors = _ecClient.ConsecutiveBusErrors;
-            if (errors <= 0)
-            {
-                return TimeSpan.Zero;
-            }
-
-            int shift = Math.Min(errors - 1, 10);
-            int delayMs = Math.Min(BaseBackoffMs << shift, MaxBackoffMs);
-            return TimeSpan.FromMilliseconds(delayMs);
-        }
-    }
+    public TimeSpan RecommendedBackoffDelay => EcBusBackoff.For(_ecClient.ConsecutiveBusErrors);
 
     public HardwareResult ApplyZones(KeyboardZones zones, bool waitQuietWindow = false)
     {
