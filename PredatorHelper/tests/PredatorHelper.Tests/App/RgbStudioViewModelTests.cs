@@ -157,6 +157,10 @@ public sealed class RgbStudioViewModelTests
             vm.ModeLedCustomHex = "#FF40";
             Assert.True((await vm.SaveModeLedRulesAsync()).IsOk);
 
+            // Startup set the thermal mode, and the EC's flash for that would undo a colour written during
+            // it, so the colour may wait up to 2 s.
+            await rig.Host.ModeLedDaemon.DeferredWriteTask;
+
             ModeLedRule saved = rig.ConfigStore.Load().Config.Global.ModeLedRules[mode];
             Assert.Equal(ModeLedSource.CustomColor, saved.Source);
             Assert.Equal(new RgbColor(0xFF, 0x40, 0x00), saved.CustomColor);
@@ -225,6 +229,7 @@ public sealed class RgbStudioViewModelTests
         Assert.Equal(6, swatch.GradientStops.Count);
 
         Assert.True((await vm.SaveModeLedRulesAsync()).IsOk);
+        await rig.Host.ModeLedDaemon.DeferredWriteTask; // past the flash from startup's mode set
         ModeLedRule saved = rig.ConfigStore.Load().Config.Global.ModeLedRules[mode];
         Assert.True(saved.IsColorCycle);
         Assert.Equal([new RgbColor(0xFF, 0, 0), new RgbColor(0xFF, 0x20, 0x60), new RgbColor(0x22, 0xC5, 0x5E)], saved.CycleColors!);

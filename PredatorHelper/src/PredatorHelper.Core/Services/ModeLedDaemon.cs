@@ -34,6 +34,13 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     private static readonly TimeSpan DefaultDisposeLockTimeout = TimeSpan.FromSeconds(5);
     private const byte PresetMask = 0x7F;
 
+    // A preset write (opcode 0xCD, sent by the EC itself whenever the thermal mode is set, even to the mode
+    // it already has) plays a flash of about 1.5 s that ends by putting the preset colour back, so a colour
+    // written during it is lost. Colour writes wait this long after the flash starts.
+    internal static readonly TimeSpan FirmwareFlashDuration = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan DeferredWriteRetryDelay = TimeSpan.FromMilliseconds(500);
+    private const int DeferredWriteAttempts = 3;
+
     private readonly IIt5570EcClient _ecClient;
     private readonly ModeLedController _controller;
     private readonly ModeLedCycleRunner _cycleRunner;
@@ -61,17 +68,25 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     // the stock preset too, so a mode not seen yet counts as "stock preset". The effect state survives mode changes: whether the
     // EC's preset write stops breathing or cycling isn't known, so a non-static effect is always undone
     // explicitly (that write doesn't flash). A custom colour (page F281) lasts until the next preset write,
-    // so a mode change, or any preset this daemon sends, puts the LED back on a preset.
+    // so a mode change, or any preset this daemon sends, puts the LED back on a preset. That includes
+    // software cycle frames that land during the flash: its end paints the preset over them.
     private ThermalMode? _ledMode;
     private byte _ledPreset;
     private bool _ledShowsCustomColor;
     private bool _ledEffectNonStatic;
 
-    // True while software cycle frames may have landed after the EC's last preset write. Set when a cycle
-    // starts; cleared when the cycle is stopped before the EC writes a preset (an app mode change) or before
-    // a write of ours that settles the colour. A mode change seen only by polling keeps it set: frames went on
-    // until the poll noticed, so the new mode's stock preset may have been painted over.
-    private bool _cycleMayCoverPreset;
+    // Timestamps of _timeProvider (0 = none): when the last known preset flash ends, and when a flash that
+    // may be playing would end (the LED's state was unknown at startup or resume), so a custom colour is
+    // written at once and again after that time. Also the mode the app last set and when: setting the thermal
+    // mode flashes even when the mode doesn't change.
+    private long _flashEndsAt;
+    private long _possibleFlashEndsAt;
+    private (ThermalMode Mode, long At)? _appSetMode;
+
+    // A colour or cycle start that waits for a flash to end. Bumping the generation drops it; the task is
+    // the latest one scheduled, for tests.
+    private long _deferredWriteGeneration;
+    private Task _deferredWrite = Task.CompletedTask;
 
     private ITimer? _pollTimer;
     private CancellationTokenSource? _loopCts;
@@ -191,16 +206,19 @@ public sealed class ModeLedDaemon : IModeLedDaemon
             }
 
             stopCycle = _ledMode is not null && _ledMode != mode;
+            if (stopCycle)
+            {
+                // A colour still waiting for the old mode's flash is for the wrong mode now.
+                _deferredWriteGeneration++;
+            }
+
+            _appSetMode = (mode, _timeProvider.GetTimestamp());
         }
 
-        // Stop the software cycle before the EC writes the new mode's preset, so no frame paints over it.
+        // The EC's preset flash for the new mode would undo the frames anyway; stop sending them.
         if (stopCycle && _cycleRunner.IsRunning)
         {
             _cycleRunner.Stop();
-            lock (_stateSync)
-            {
-                _cycleMayCoverPreset = false;
-            }
         }
     }
 
@@ -209,10 +227,6 @@ public sealed class ModeLedDaemon : IModeLedDaemon
         Volatile.Write(ref _suspended, 1);
         CancelPendingSettle();
         _cycleRunner.Stop();
-        lock (_stateSync)
-        {
-            _cycleMayCoverPreset = false;
-        }
     }
 
     public void OnSystemResumed()
@@ -383,8 +397,8 @@ public sealed class ModeLedDaemon : IModeLedDaemon
 
         if (externalTransitionMode.HasValue && Volatile.Read(ref _disposed) == 0)
         {
-            // The EC already wrote the new mode's preset; stop the frames now rather than after the settle
-            // delay. _cycleMayCoverPreset stays set, so a preset rule for the new mode is written again.
+            // The EC already wrote the new mode's preset, and its flash undoes any frame; stop sending them
+            // now rather than after the settle delay.
             _cycleRunner.Stop();
             ExternalModeObserved?.Invoke(externalTransitionMode.Value);
         }
@@ -674,7 +688,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
             _disposeCts.Token);
 
         _pendingSettleCts = settleCts;
-        return new ApplyReservation(mode, generation, waitSettleDelay, settleCts, linkedCts);
+        return new ApplyReservation(mode, generation, waitSettleDelay, _timeProvider.GetTimestamp(), settleCts, linkedCts);
     }
 
     private void CancelPendingSettle()
@@ -689,6 +703,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     private void CancelPendingSettleLocked()
     {
         _pendingMode = null;
+        _deferredWriteGeneration++;
         CancellationTokenSource? pending = _pendingSettleCts;
         _pendingSettleCts = null;
 
@@ -745,7 +760,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                         return HardwareResult.Ok();
                     }
 
-                    plan = PlanLedWritesLocked(reservation.Mode, rule);
+                    plan = PlanLedWritesLocked(reservation.Mode, rule, reservation.CreatedTimestamp);
                 }
 
                 if (!_ecClient.IsAvailable)
@@ -760,58 +775,33 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                 // need to pause and repaint even if nothing more is sent here.
                 flashTriggered = plan.FirmwareFlashed;
 
-                if (!plan.SendCycle && _cycleRunner.IsRunning)
+                if (!(plan.SendCycle && plan.WriteNow) && _cycleRunner.IsRunning)
                 {
-                    // Nothing from the cycle may land after the write below.
+                    // Nothing from the cycle may land after the write below, or during a flash.
                     _cycleRunner.Stop();
                 }
 
-                if (!plan.SendCycle)
+                if (plan.SendCycle || plan.SendColor)
                 {
-                    lock (_stateSync)
+                    if (plan.WriteNow)
                     {
-                        _cycleMayCoverPreset = false;
+                        result = WriteCustomLed(rule);
+                        if (!result.IsOk)
+                        {
+                            AbandonAfterFailedWrite(reservation, result);
+                            return result;
+                        }
                     }
-                }
-
-                if (plan.SendCycle)
-                {
-                    // Brightness and the first (or current) colour, then frames in the background.
-                    ModeLedCycle cycle = rule.ToCycle()!;
-                    result = ExecuteEcCall(() => _cycleRunner.Show(cycle, rule.CustomBrightness));
-                    if (!result.IsOk)
+                    else
                     {
-                        AbandonAfterFailedWrite(reservation, result);
-                        return result;
-                    }
-
-                    lock (_stateSync)
-                    {
-                        _ledShowsCustomColor = true;
-                        _ledEffectNonStatic = false;
-                        _cycleMayCoverPreset = true;
+                        result = HardwareResult.Ok();
                     }
 
                     MarkHandled(reservation);
-                }
-                else if (plan.SendColor)
-                {
-                    // Colour, brightness and effect in one flash-free write.
-                    RgbColor color = rule.CustomColor!.Value;
-                    result = ExecuteEcCall(() => _controller.ApplyColor(color, rule.CustomBrightness, rule.Effect, rule.EffectSpeed));
-                    if (!result.IsOk)
+                    if (plan.WriteLaterIn > TimeSpan.Zero)
                     {
-                        AbandonAfterFailedWrite(reservation, result);
-                        return result;
+                        ScheduleDeferredWrite(reservation.Mode, rule, plan.WriteLaterIn, plan.DeferredGeneration);
                     }
-
-                    lock (_stateSync)
-                    {
-                        _ledShowsCustomColor = true;
-                        _ledEffectNonStatic = rule.Effect != ModeLedEffect.Static;
-                    }
-
-                    MarkHandled(reservation);
                 }
                 else
                 {
@@ -830,6 +820,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                         {
                             _ledPreset = (byte)(rule.PresetCode & PresetMask);
                             _ledShowsCustomColor = false;
+                            NoteFlashStartedLocked(_timeProvider.GetTimestamp());
                         }
                     }
 
@@ -904,32 +895,208 @@ public sealed class ModeLedDaemon : IModeLedDaemon
     /// the same thermal mode isn't known. A custom colour is always sent for the same reason, and it costs
     /// no flash; leaving it for a preset takes a 0xCD, since nothing else puts a preset colour back. A software
     /// colour cycle is (re)started or refreshed every time, like the custom colour.
+    /// <para>
+    /// A custom colour or cycle written during a preset flash is lost when the flash ends, so after the app
+    /// sets the thermal mode (even to the same mode), a mode change seen by polling (counted from when the
+    /// change was seen, which is never before the EC's own 0xCD) or a preset of ours, it waits until the flash
+    /// is over. While a flash may be playing but isn't known to be (the LED's state is unknown at startup or
+    /// resume), it's written at once and again when that flash would be over.
+    /// </para>
     /// </summary>
-    private LedWritePlan PlanLedWritesLocked(ThermalMode mode, ModeLedRule rule)
+    private LedWritePlan PlanLedWritesLocked(ThermalMode mode, ModeLedRule rule, long seenAt)
     {
         byte stock = ThermalModeMap.ToStockLedCode(mode);
-        bool firmwareFlashed = _ledMode is not null && _ledMode != mode;
+        long now = _timeProvider.GetTimestamp();
+        bool ledStateUnknown = _ledMode is null;
+        bool firmwareFlashed = !ledStateUnknown && _ledMode != mode;
         if (_ledMode != mode)
         {
             _ledMode = mode;
             _ledPreset = stock;
-            _ledShowsCustomColor = _cycleMayCoverPreset;
+            _ledShowsCustomColor = false;
         }
 
-        if (rule.IsColorCycle)
+        // The app set this mode just before applying its rule: the EC flashed, even if the mode didn't change.
+        bool appSetMode = false;
+        if (_appSetMode is { } set && set.Mode == mode)
         {
-            return new LedWritePlan(SendCycle: true, SendColor: false, SendPreset: false, SendEffect: false, firmwareFlashed);
+            appSetMode = _timeProvider.GetElapsedTime(set.At, now) < FirmwareFlashDuration;
+            _appSetMode = null;
         }
 
-        if (rule.IsCustomColor)
+        if (firmwareFlashed || appSetMode)
         {
-            return new LedWritePlan(SendCycle: false, SendColor: true, SendPreset: false, SendEffect: false, firmwareFlashed);
+            _flashEndsAt = Later(_flashEndsAt, FlashEndFrom(seenAt));
+        }
+        else if (ledStateUnknown)
+        {
+            _possibleFlashEndsAt = Later(_possibleFlashEndsAt, FlashEndFrom(seenAt));
+        }
+
+        if (rule.IsColorCycle || rule.IsCustomColor)
+        {
+            TimeSpan flashLeft = TimeUntil(_flashEndsAt, now);
+            TimeSpan possibleFlashLeft = TimeUntil(_possibleFlashEndsAt, now);
+            bool writeNow = true;
+            TimeSpan writeLaterIn = TimeSpan.Zero;
+            if (flashLeft > TimeSpan.Zero)
+            {
+                writeNow = false;
+                writeLaterIn = flashLeft;
+            }
+            else if (possibleFlashLeft > TimeSpan.Zero)
+            {
+                writeLaterIn = possibleFlashLeft;
+            }
+
+            return new LedWritePlan(
+                SendCycle: rule.IsColorCycle,
+                SendColor: !rule.IsColorCycle,
+                SendPreset: false,
+                SendEffect: false,
+                firmwareFlashed,
+                writeNow,
+                writeLaterIn,
+                _deferredWriteGeneration);
         }
 
         byte wanted = (byte)(rule.PresetCode & PresetMask);
         bool sendPreset = wanted != stock || _ledPreset != stock || _ledShowsCustomColor;
         bool sendEffect = sendPreset || rule.Effect != ModeLedEffect.Static || _ledEffectNonStatic;
         return new LedWritePlan(SendCycle: false, SendColor: false, sendPreset, sendEffect, firmwareFlashed);
+    }
+
+    private void NoteFlashStartedLocked(long startedAt) => _flashEndsAt = Later(_flashEndsAt, FlashEndFrom(startedAt));
+
+    private long FlashEndFrom(long startedAt) =>
+        startedAt + (long)(FirmwareFlashDuration.Ticks * (double)_timeProvider.TimestampFrequency / TimeSpan.TicksPerSecond);
+
+    private static long Later(long current, long candidate) => current == 0 || candidate > current ? candidate : current;
+
+    private TimeSpan TimeUntil(long deadline, long now) =>
+        deadline == 0 ? TimeSpan.Zero : _timeProvider.GetElapsedTime(now, deadline);
+
+    /// <summary>
+    /// Writes a custom colour (with its brightness and effect, in one flash-free write) or starts the colour
+    /// cycle (brightness and the first or current colour, then frames in the background). Caller holds the
+    /// SMBus lock.
+    /// </summary>
+    private HardwareResult WriteCustomLed(ModeLedRule rule)
+    {
+        if (rule.ToCycle() is { } cycle)
+        {
+            HardwareResult cycleResult = ExecuteEcCall(() => _cycleRunner.Show(cycle, rule.CustomBrightness));
+            if (cycleResult.IsOk)
+            {
+                lock (_stateSync)
+                {
+                    _ledShowsCustomColor = true;
+                    _ledEffectNonStatic = false;
+                }
+            }
+
+            return cycleResult;
+        }
+
+        RgbColor color = rule.CustomColor!.Value;
+        HardwareResult result = ExecuteEcCall(() => _controller.ApplyColor(color, rule.CustomBrightness, rule.Effect, rule.EffectSpeed));
+        if (result.IsOk)
+        {
+            lock (_stateSync)
+            {
+                _ledShowsCustomColor = true;
+                _ledEffectNonStatic = rule.Effect != ModeLedEffect.Static;
+            }
+        }
+
+        return result;
+    }
+
+    private void ScheduleDeferredWrite(ThermalMode mode, ModeLedRule rule, TimeSpan delay, long generation)
+    {
+        lock (_stateSync)
+        {
+            if (generation != _deferredWriteGeneration || Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            _deferredWrite = RunDeferredWriteAsync(mode, rule, delay, generation);
+        }
+    }
+
+    /// <summary>The latest colour write waiting for a flash to end; completed when there's none.</summary>
+    internal Task DeferredWriteTask
+    {
+        get
+        {
+            lock (_stateSync)
+            {
+                return _deferredWrite;
+            }
+        }
+    }
+
+    private async Task RunDeferredWriteAsync(ThermalMode mode, ModeLedRule rule, TimeSpan delay, long generation)
+    {
+        try
+        {
+            for (int attempt = 1; ; attempt++)
+            {
+                await Task.Delay(delay, _timeProvider, _disposeCts.Token).ConfigureAwait(false);
+                await _smbusLock.WaitAsync(_disposeCts.Token).ConfigureAwait(false);
+                HardwareResult result;
+                try
+                {
+                    lock (_stateSync)
+                    {
+                        if (Volatile.Read(ref _disposed) != 0 ||
+                            Volatile.Read(ref _suspended) != 0 ||
+                            generation != _deferredWriteGeneration ||
+                            _ledMode != mode ||
+                            !_rules.TryGetValue(mode, out ModeLedRule? current) ||
+                            !current.Equals(rule))
+                        {
+                            return;
+                        }
+                    }
+
+                    if (!_ecClient.IsAvailable)
+                    {
+                        return;
+                    }
+
+                    result = WriteCustomLed(rule);
+                }
+                finally
+                {
+                    _smbusLock.Release();
+                }
+
+                if (result.IsOk)
+                {
+                    return;
+                }
+
+                if (result.Status == HardwareStatus.InvalidArgument || attempt >= DeferredWriteAttempts)
+                {
+                    Trace.WriteLine($"ModeLedDaemon could not write the Mode LED colour after the flash: {result.Message}");
+                    return;
+                }
+
+                delay = DeferredWriteRetryDelay;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"ModeLedDaemon deferred Mode LED write failed: {ex.Message}");
+        }
     }
 
     private void MarkHandled(ApplyReservation reservation)
@@ -1035,7 +1202,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                 _ledMode = modeResult.Value;
                 _ledPreset = stockCode;
                 _ledShowsCustomColor = false;
-                _cycleMayCoverPreset = false;
+                NoteFlashStartedLocked(_timeProvider.GetTimestamp());
             }
         }
 
@@ -1068,12 +1235,21 @@ public sealed class ModeLedDaemon : IModeLedDaemon
         }
     }
 
-    private readonly record struct LedWritePlan(bool SendCycle, bool SendColor, bool SendPreset, bool SendEffect, bool FirmwareFlashed);
+    private readonly record struct LedWritePlan(
+        bool SendCycle,
+        bool SendColor,
+        bool SendPreset,
+        bool SendEffect,
+        bool FirmwareFlashed,
+        bool WriteNow = true,
+        TimeSpan WriteLaterIn = default,
+        long DeferredGeneration = 0);
 
     private sealed record ApplyReservation(
         ThermalMode Mode,
         long Generation,
         bool WaitSettleDelay,
+        long CreatedTimestamp,
         CancellationTokenSource SettleCts,
         CancellationTokenSource LinkedCts);
 }

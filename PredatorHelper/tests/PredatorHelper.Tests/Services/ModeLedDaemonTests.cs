@@ -967,7 +967,8 @@ public sealed class ModeLedDaemonTests
     public async Task ApplyForModeAsync_CustomColour_IsSentWithoutAPreset_EveryTime()
     {
         var fakeEc = new FakeIt5570EcClient();
-        using var daemon = new ModeLedDaemon(fakeEc, new FakeTimeProvider());
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
         Dictionary<ThermalMode, ModeLedRule> rules = AppConfig.CreateDefaultModeLedRules();
         rules[ThermalMode.Balanced] = new ModeLedRule(3, ModeLedEffect.Static, 0, new RgbColor(0xFF, 0x40, 0x00), 70, ModeLedSource.CustomColor);
         daemon.UpdateRules(rules, restoreStockOnExit: false);
@@ -976,9 +977,9 @@ public sealed class ModeLedDaemonTests
 
         Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
         Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+        Assert.Equal(2, fakeEc.SnapshotSequences().Count);
 
         IReadOnlyList<(IReadOnlyList<SmbusStep> Steps, bool WaitQuietWindow)> sequences = fakeEc.SnapshotSequences();
-        Assert.Equal(2, sequences.Count);
         foreach ((IReadOnlyList<SmbusStep> steps, bool waitQuiet) in sequences)
         {
             Assert.True(waitQuiet);
@@ -991,8 +992,53 @@ public sealed class ModeLedDaemonTests
             AssertWriteByte(steps[5], 0x01, 0xA0);
         }
 
+        // What the LED showed at startup isn't known, and a flash may have been playing: written once more
+        // when it would be over, then only on each apply.
+        fakeTime.Advance(TimeSpan.FromMilliseconds(1990));
+        Assert.Equal(2, fakeEc.SnapshotSequences().Count);
+        fakeTime.Advance(TimeSpan.FromMilliseconds(10));
+        await daemon.DeferredWriteTask;
+        Assert.Equal(3, fakeEc.SnapshotSequences().Count);
+        fakeTime.Advance(TimeSpan.FromSeconds(5));
+        Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+        fakeTime.Advance(TimeSpan.FromSeconds(5));
+        await daemon.DeferredWriteTask;
+        Assert.Equal(4, fakeEc.SnapshotSequences().Count);
+
         // No 0xCD was sent and the mode didn't change, so nothing flashed.
         Assert.Empty(yields);
+    }
+
+    [Fact]
+    public async Task ApplyForModeAsync_CustomColour_WhenTheAppSetsTheMode_EvenTheSameOne_WaitsForTheFlash()
+    {
+        var fakeEc = new FakeIt5570EcClient();
+        var fakeTime = new FakeTimeProvider();
+        using var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+        Dictionary<ThermalMode, ModeLedRule> rules = AppConfig.CreateDefaultModeLedRules();
+        rules[ThermalMode.Balanced] = new ModeLedRule(3, ModeLedEffect.Static, 0, new RgbColor(0x10, 0x20, 0x30), 100, ModeLedSource.CustomColor);
+        daemon.UpdateRules(rules, restoreStockOnExit: false);
+
+        // Setting the thermal mode makes the EC flash its preset, even at startup and even to the same mode
+        // (seen on camera), so a colour written right away would be lost.
+        for (int round = 0; round < 2; round++)
+        {
+            fakeEc.ClearSequences();
+            daemon.BeginAppModeTransition(ThermalMode.Balanced);
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            fakeTime.Advance(FirmwareFlash - TimeSpan.FromMilliseconds(10));
+            Assert.Empty(fakeEc.SnapshotSequences());
+            fakeTime.Advance(TimeSpan.FromMilliseconds(10));
+            await daemon.DeferredWriteTask;
+            (IReadOnlyList<SmbusStep> steps, bool _) = Assert.Single(fakeEc.SnapshotSequences());
+            AssertBlockWrite(steps[1], 0x03, [0x10, 0x20, 0x30]);
+            fakeTime.Advance(TimeSpan.FromSeconds(3));
+        }
+
+        // A rule edit sets no mode, so it's written at once.
+        fakeEc.ClearSequences();
+        Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+        Assert.Single(fakeEc.SnapshotSequences());
     }
 
     [Fact]
@@ -1012,11 +1058,19 @@ public sealed class ModeLedDaemonTests
         Assert.True((await daemon.PollOnceAsync()).IsOk);
         Assert.Empty(fakeEc.SnapshotSequences());
 
-        // The Mode key switched to Turbo; the EC wrote Turbo's stock preset (with its flash) by itself.
+        fakeTime.Advance(TimeSpan.FromSeconds(3));
+
+        // The Mode key switched to Turbo; the EC wrote Turbo's stock preset (with its flash) by itself. That
+        // flash ends by putting the preset back, so the colour waits until 2 s after the change was seen.
         fakeEc.CurrentEcMode = ThermalMode.Turbo;
         Task<HardwareResult> poll = daemon.PollOnceAsync();
         fakeTime.Advance(IModeLedDaemon.DefaultSettleDelay);
         Assert.True((await poll).IsOk);
+        Assert.Equal(IModeLedDaemon.DefaultRgbYieldDuration, Assert.Single(yields));
+        fakeTime.Advance(FirmwareFlash - IModeLedDaemon.DefaultSettleDelay - TimeSpan.FromMilliseconds(10));
+        Assert.Empty(fakeEc.SnapshotSequences());
+        fakeTime.Advance(TimeSpan.FromMilliseconds(10));
+        await daemon.DeferredWriteTask;
 
         (IReadOnlyList<SmbusStep> steps, bool _) = Assert.Single(fakeEc.SnapshotSequences());
         Assert.Equal(8, steps.Count);
@@ -1028,7 +1082,7 @@ public sealed class ModeLedDaemonTests
         AssertBlockWrite(steps[5], 0x03, [0x01, 3]);
         AssertWriteWord(steps[6], 0x00, 0xE080);
         AssertWriteByte(steps[7], 0x01, 0xA1);
-        Assert.Equal(IModeLedDaemon.DefaultRgbYieldDuration, Assert.Single(yields));
+        Assert.Single(yields);
         fakeEc.ClearSequences();
 
         // Back to Balanced (stock, static): the EC's preset already shows cyan; only the breathing is stopped.
@@ -1100,6 +1154,134 @@ public sealed class ModeLedDaemonTests
         AssertWriteWord(steps[0], 0x00, 0xF281);
     }
 
+    private static readonly TimeSpan FirmwareFlash = TimeSpan.FromSeconds(2);
+
+    private static (ModeLedDaemon Daemon, FakeIt5570EcClient Ec, FakeTimeProvider Time, Dictionary<ThermalMode, ModeLedRule> Rules) KnownStateRig()
+    {
+        // Startup applied stock Balanced and any flash it may have caused is long over.
+        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
+        var fakeTime = new FakeTimeProvider();
+        var daemon = new ModeLedDaemon(fakeEc, fakeTime);
+        Dictionary<ThermalMode, ModeLedRule> rules = AppConfig.CreateDefaultModeLedRules();
+        daemon.UpdateRules(rules, restoreStockOnExit: false);
+        Assert.True(daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false).GetAwaiter().GetResult().IsOk);
+        Assert.True(daemon.PollOnceAsync().GetAwaiter().GetResult().IsOk);
+        fakeTime.Advance(TimeSpan.FromSeconds(3));
+        Assert.Empty(fakeEc.SnapshotSequences());
+        return (daemon, fakeEc, fakeTime, rules);
+    }
+
+    private static int ColourWrites(FakeIt5570EcClient ec) =>
+        ec.SnapshotSequences().Count(s => s.Steps[0].WordOrByte == 0xF281);
+
+    [Fact]
+    public async Task CustomColour_WaitingForTheFlash_FailedWriteIsRetried()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, Dictionary<ThermalMode, ModeLedRule> rules) = KnownStateRig();
+        using (daemon)
+        {
+            rules[ThermalMode.Turbo] = new ModeLedRule(5, CustomColor: new RgbColor(0xFF, 0, 0), Source: ModeLedSource.CustomColor);
+            daemon.UpdateRules(rules, restoreStockOnExit: false);
+            int attempts = 0;
+            ec.SequenceHandler = (_, _) => ++attempts == 1 ? HardwareResult.Fail(HardwareStatus.BusError, "NAK") : HardwareResult.Ok();
+
+            daemon.BeginAppModeTransition(ThermalMode.Turbo);
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false)).IsOk);
+            Assert.Equal(0, ColourWrites(ec));
+
+            // The write resumes on the thread pool, so time moves in small steps until the retry lands.
+            time.Advance(FirmwareFlash);
+            Assert.True(SpinWait.SpinUntil(() => ColourWrites(ec) == 1, TimeSpan.FromSeconds(5)));
+            long failedAt = time.GetTimestamp();
+            for (int step = 0; step < 100 && ColourWrites(ec) < 2; step++)
+            {
+                time.Advance(TimeSpan.FromMilliseconds(50));
+                SpinWait.SpinUntil(() => ColourWrites(ec) == 2, TimeSpan.FromMilliseconds(20));
+            }
+
+            await daemon.DeferredWriteTask;
+            Assert.Equal(2, ColourWrites(ec));
+            Assert.True(time.GetElapsedTime(failedAt) >= TimeSpan.FromMilliseconds(500), "The retry waits 500 ms.");
+
+            time.Advance(TimeSpan.FromSeconds(5));
+            Assert.Equal(2, ColourWrites(ec));
+        }
+    }
+
+    [Fact]
+    public async Task CustomColour_RightAfterAPresetOfOurs_WaitsForThatFlashToEnd()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, Dictionary<ThermalMode, ModeLedRule> rules) = KnownStateRig();
+        using (daemon)
+        {
+            rules[ThermalMode.Balanced] = new ModeLedRule(7);
+            daemon.UpdateRules(rules, restoreStockOnExit: false);
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            Assert.True(SentPreset(ec));
+            ec.ClearSequences();
+            time.Advance(TimeSpan.FromMilliseconds(500));
+
+            rules[ThermalMode.Balanced] = new ModeLedRule(7, CustomColor: new RgbColor(0, 0xFF, 0), Source: ModeLedSource.CustomColor);
+            daemon.UpdateRules(rules, restoreStockOnExit: false);
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            time.Advance(TimeSpan.FromMilliseconds(1490));
+            Assert.Empty(ec.SnapshotSequences());
+            time.Advance(TimeSpan.FromMilliseconds(10));
+            await daemon.DeferredWriteTask;
+            Assert.Equal(1, ColourWrites(ec));
+        }
+    }
+
+    [Fact]
+    public async Task CustomColour_WaitingForTheFlash_IsDroppedWhenTheModeChangesAgain()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, Dictionary<ThermalMode, ModeLedRule> rules) = KnownStateRig();
+        using (daemon)
+        {
+            rules[ThermalMode.Turbo] = new ModeLedRule(5, CustomColor: new RgbColor(0xFF, 0, 0), Source: ModeLedSource.CustomColor);
+            daemon.UpdateRules(rules, restoreStockOnExit: false);
+
+            ec.CurrentEcMode = ThermalMode.Turbo;
+            Task<HardwareResult> poll = daemon.PollOnceAsync();
+            time.Advance(IModeLedDaemon.DefaultSettleDelay);
+            Assert.True((await poll).IsOk);
+            Task pending = daemon.DeferredWriteTask;
+            Assert.False(pending.IsCompleted);
+
+            // Back to Balanced before Turbo's flash is over: the red is for the wrong mode now.
+            time.Advance(TimeSpan.FromMilliseconds(800));
+            daemon.BeginAppModeTransition(ThermalMode.Balanced);
+            ec.CurrentEcMode = ThermalMode.Balanced;
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            time.Advance(TimeSpan.FromSeconds(5));
+            await pending;
+            Assert.Equal(0, ColourWrites(ec));
+        }
+    }
+
+    [Fact]
+    public async Task CustomColour_WaitingForTheFlash_IsDroppedWhenTheRuleChanges()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, Dictionary<ThermalMode, ModeLedRule> rules) = KnownStateRig();
+        using (daemon)
+        {
+            rules[ThermalMode.Turbo] = new ModeLedRule(5, CustomColor: new RgbColor(0xFF, 0, 0), Source: ModeLedSource.CustomColor);
+            daemon.UpdateRules(rules, restoreStockOnExit: false);
+            daemon.BeginAppModeTransition(ThermalMode.Turbo);
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false)).IsOk);
+            Task pending = daemon.DeferredWriteTask;
+
+            // Turbo goes back to its stock preset while the EC's flash is still restoring it: nothing to send.
+            rules[ThermalMode.Turbo] = new ModeLedRule(ThermalModeMap.ToStockLedCode(ThermalMode.Turbo));
+            daemon.UpdateRules(rules, restoreStockOnExit: false);
+            time.Advance(TimeSpan.FromMilliseconds(400));
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false)).IsOk);
+            time.Advance(TimeSpan.FromSeconds(5));
+            await pending;
+            Assert.Empty(ec.SnapshotSequences());
+        }
+    }
+
     private static readonly RgbColor CycleRed = new(0xFF, 0, 0);
     private static readonly RgbColor CycleBlue = new(0, 0, 0xFF);
 
@@ -1115,10 +1297,7 @@ public sealed class ModeLedDaemonTests
     private static (ModeLedDaemon Daemon, FakeIt5570EcClient Ec, FakeTimeProvider Time, Dictionary<ThermalMode, ModeLedRule> Rules) CycleRig(
         ModeLedRule balancedRule)
     {
-        var fakeEc = new FakeIt5570EcClient { CurrentEcMode = ThermalMode.Balanced };
-        var fakeTime = new FakeTimeProvider();
-        var daemon = new ModeLedDaemon(fakeEc, fakeTime);
-        Dictionary<ThermalMode, ModeLedRule> rules = AppConfig.CreateDefaultModeLedRules();
+        (ModeLedDaemon daemon, FakeIt5570EcClient fakeEc, FakeTimeProvider fakeTime, Dictionary<ThermalMode, ModeLedRule> rules) = KnownStateRig();
         rules[ThermalMode.Balanced] = balancedRule;
         daemon.UpdateRules(rules, restoreStockOnExit: false);
         return (daemon, fakeEc, fakeTime, rules);
@@ -1240,24 +1419,52 @@ public sealed class ModeLedDaemonTests
     }
 
     [Fact]
-    public async Task ColorCycle_ModeChangeSeenByPolling_StopsTheFrames_AndWritesTheNewModesPresetAgain()
+    public async Task ColorCycle_ModeChangeSeenByPolling_StopsTheFrames_AndLeavesTheEcsPreset()
     {
         (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: true));
         using (daemon)
         {
             Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
-            Assert.True((await daemon.PollOnceAsync()).IsOk);
             time.Advance(TimeSpan.FromMilliseconds(300));
 
-            // Acer's own service switched to Turbo; frames went on until the poll saw it and may cover the preset.
+            // Acer's own service switched to Turbo. Frames went on until the poll saw it, but the EC's flash ends
+            // by putting Turbo's preset back over them, so no 0xCD of ours (and no second flash) is needed.
             ec.CurrentEcMode = ThermalMode.Turbo;
             Task<HardwareResult> poll = daemon.PollOnceAsync();
             ec.ClearSequences();
             time.Advance(IModeLedDaemon.DefaultSettleDelay);
             Assert.True((await poll).IsOk);
+            time.Advance(TimeSpan.FromSeconds(3));
+            await daemon.DeferredWriteTask;
 
-            Assert.Empty(CycleFrames(ec));
-            Assert.True(SentPreset(ec));
+            Assert.Empty(ec.SnapshotSequences());
+        }
+    }
+
+    [Fact]
+    public async Task ColorCycle_AfterAModeChange_StartsOnlyOnceTheEcsFlashIsOver()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, Dictionary<ThermalMode, ModeLedRule> rules) =
+            CycleRig(new ModeLedRule(ThermalModeMap.ToStockLedCode(ThermalMode.Balanced)));
+        using (daemon)
+        {
+            rules[ThermalMode.Turbo] = CycleRule(fade: false);
+            daemon.UpdateRules(rules, restoreStockOnExit: false);
+
+            daemon.BeginAppModeTransition(ThermalMode.Turbo);
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Turbo, waitSettleDelay: false)).IsOk);
+            time.Advance(FirmwareFlash - TimeSpan.FromMilliseconds(10));
+            Assert.Empty(ec.SnapshotSequences());
+
+            time.Advance(TimeSpan.FromMilliseconds(10));
+            await daemon.DeferredWriteTask;
+            (IReadOnlyList<SmbusStep> start, bool _) = Assert.Single(ec.SnapshotSequences());
+            AssertBlockWrite(start[1], 0x03, [0xFF, 0, 0]);
+            AssertBlockWrite(start[3], 0x03, [50]);
+
+            // The cycle runs from its start, not from the mode change.
+            time.Advance(TimeSpan.FromMilliseconds(1070));
+            Assert.Equal([CycleBlue], CycleFrames(ec));
         }
     }
 
