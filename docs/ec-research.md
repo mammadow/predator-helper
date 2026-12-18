@@ -260,6 +260,20 @@ Tested on camera (the minimum was narrowed down step by step):
   starts at `EF81` doesn't reach F2. Longer writes from `EF81`/`EE81` do reach it (F2 at offset
   3/4), which is what the page sweep saw; when those writes put `00` into F8, the button went dark.
 * The same writes with low byte `80` (`F280`) are the keyboard zones, not the button.
+* **Effects with a custom colour:** breathing (`0xA1`) runs in any custom colour, but only one;
+  a second colour in `F5–F7` is ignored. The colour cycle (`0xA2`) keeps its fixed sequence. It
+  starts by fading from the current colour, so a custom colour only changes its first second.
+  Writing `F5–F7`, `F9–FB`, `E0–F1` (zeros or `FF`), or a third byte in page FD changed nothing
+  measurable in the cycle. `F8` does scale it (`10` → about 36 % of the light), and FD sets the
+  speed as before. With speed `09`, `0xA3` showed the preset colour steady, ignoring `F281`.
+* **Custom cycles in software:** because a colour write doesn't flash, software can play any
+  sequence by writing `F281` + commit + `0xA0` once per frame. Timed inside the elevated process,
+  each write took about 8 ms (4 SMBus transactions, no quiet-window wait). At 15 and 30 frames
+  per second the camera saw a smooth hue rotation, and the keyboard didn't change. At 30 fps,
+  3 of 600 writes failed (0.5 %; one took 83 ms), most likely by colliding with the EC's own
+  once-a-second sensor read on the same channel. The next frame covers a lost one. Waiting for a
+  quiet window instead makes each write take about 1 s, so it's no use for animation. The
+  keyboard's software effects use the same bus, so running both means keeping the rates modest.
 
 ## 3. Corrections to the old notes / tool
 
