@@ -353,7 +353,12 @@ internal sealed class AppTestRig : IDisposable
             {
                 return HardwareResult.Fail(HardwareStatus.Unavailable, "EC unavailable");
             }
-            LightingSequences.Add(steps.ToArray());
+            // The Mode LED colour cycle writes from a timer thread.
+            lock (LightingSequences)
+            {
+                LightingSequences.Add(steps.ToArray());
+            }
+
             return HardwareResult.Ok();
         }
         public void Dispose() { }
