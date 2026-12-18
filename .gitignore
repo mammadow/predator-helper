@@ -25,9 +25,8 @@ modules.order
 *.aml
 *.fd
 
-# isolated worktrees and local superpowers scratch
+# isolated worktrees
 /.worktrees/
-/.superpowers/
 
 # PredatorHelper .NET build outputs
 PredatorHelper/**/bin/

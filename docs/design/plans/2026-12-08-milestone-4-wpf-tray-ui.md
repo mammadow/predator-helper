@@ -1,14 +1,12 @@
 # PredatorHelper Milestone 4 — WPF Tray App, Studio Windows, & Bloatware Migration Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use `executing-plans` or `subagent-driven-development` to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Build the compact `.NET 10` WPF system-tray application (`PredatorHelper.App`), on-demand studio windows (Fans & GPU OC, RGB Studio, Scenarios & Hotkeys, Monitoring & Health, Acer Services & Bloatware Cleanup), click-through OSD toast, and safe `inpoutx64.sys` kernel driver recovery so every PHN16-71 hardware control can be verified and Acer's background stack disabled cleanly.
 
 **Architecture:** `PredatorHelper.App` is a UI-thin pure WPF executable (`UseWPF=true`, no WinForms dependency, zero third-party NuGet packages) anchored by a Win32 `Shell_NotifyIconW` tray host and single-instance wakeup IPC (`Local\PredatorHelper_SingleInstance` + `Local\PredatorHelper_ShowPopupEvent`). `AppRuntimeHost` composes Milestone 1–3 `PredatorHelper.Core` services with clean constructor seams and guarantees emergency BIOS `Auto` fan + gamma + hook restoration on exit/crash, while ViewModels hold all testable logic and `WindowCoordinator` creates and dereferences secondary windows on demand to keep idle tray RAM minimal (~15–30 MB).
 
 **Tech Stack:** C# / .NET 10 (`net10.0-windows`, `UseWPF=true`), Win32 `Shell_NotifyIconW` / `HwndSource` / `advapi32.dll` SCM `CreateServiceW`, MVVM ViewModels, `xUnit`. Zero third-party NuGet dependencies.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-predator-helper-design.md`
+**Spec:** `docs/design/specs/2026-12-07-predator-helper-design.md`
 
 ## Global Constraints
 

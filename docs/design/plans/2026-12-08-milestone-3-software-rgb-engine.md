@@ -1,14 +1,12 @@
 # PredatorHelper Milestone 3 — Software RGB Engine Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Build and deterministically test the real-time 4-zone software keyboard RGB engine on top of `FastKeyboardRgbDriver` and `IAcerGamingWmi`, including pure math effects, custom keyframe timelines, WASAPI loopback FFT audio visualizer, privacy-preserving typing-reactive ripple, DXGI Desktop Duplication ambient sync, session/display pause watcher, and `RgbAnimationEngine` integration with `ScenarioEngine` and `ModeLedDaemon`.
 
 **Architecture:** Effects implement a stateless/frame-pure `IRgbEffect` contract driven by `TimeProvider` and snapshot providers (`IAudioSpectrumProvider`, `ITypingActivitySource`, `IScreenAmbientSampler`, `ISessionDisplayWatcher`), while `RgbAnimationEngine` enforces mutual exclusion between BIOS WMI hardware lighting (`HardwareStatic` / `HardwarePulsar`) and EC SMBus-D (`0xF280`/`0xC2`) streaming, yields `600 ms` on `ModeLedDaemon.HardwareFlashTriggered`, honors `FastKeyboardRgbDriver.RecommendedBackoffDelay` on bus errors, and stops optional live captures whenever paused or inactive. All production capture backends use direct Win32/COM interop with testable analyzer/pure helpers so `dotnet test` runs with zero live hardware or OS hooks.
 
 **Tech Stack:** C# / .NET 10 (`net10.0-windows`), `AllowUnsafeBlocks` (`PredatorHelper.Core`), Win32/COM interop (`ole32.dll`, `dxgi.dll`, `d3d11.dll`, `wtsapi32.dll`, `user32.dll`, `IKeyboardHookNative`), `xUnit`. No new NuGet packages in `PredatorHelper.Core`.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-predator-helper-design.md`
+**Spec:** `docs/design/specs/2026-12-07-predator-helper-design.md`
 
 ## Global Constraints
 

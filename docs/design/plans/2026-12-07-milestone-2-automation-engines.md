@@ -1,14 +1,12 @@
 # PredatorHelper Milestone 2 — Core Automation Engines Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Build and unit-test all Core automation engines on top of Milestone 1's live-verified PHN16-71 hardware backends: live-probe refinements (`Killer Network Service` name fix, Win32 Raw Input hotkey listener, active misc register helpers), atomic `AppConfigStore`, `FanCurveEngine` with thermal and power-event fail-safes, `ModeLedDaemon`, `ScenarioEngine` with AC/DC and process-running orchestration, `WindowsKeyFilter`, `BatteryCalibrationController`, and `TaskSchedulerHelper`.
 
 **Architecture:** All engines live in the UI-free `PredatorHelper.Core` library behind constructor-injected interfaces (`IAcerGamingWmi`, `IAcerBatteryWmi`, `IIt5570EcClient`, `INvApiController`, `IDisplayController`, `IPowerPlanWatcher`, `IProcessSnapshotProvider`, `IWindowsKeyFilter`, `ITaskSchedulerBackend`, and `TimeProvider`) so every state machine, fail-safe, and timing window is deterministically unit-tested without touching live hardware or OS settings.
 
 **Tech Stack:** C# / .NET 10 (`net10.0-windows`), `System.Text.Json`, Win32 P/Invoke (`user32.dll`, `kernel32.dll`), Task Scheduler COM (`Schedule.Service`), `xUnit`. No new NuGet packages added to `PredatorHelper.Core`.
 
-**Spec:** `docs/superpowers/specs/2026-12-07-predator-helper-design.md`
+**Spec:** `docs/design/specs/2026-12-07-predator-helper-design.md`
 
 ## Global Constraints
 
