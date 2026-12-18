@@ -1469,6 +1469,73 @@ public sealed class ModeLedDaemonTests
     }
 
     [Fact]
+    public async Task ColorCycle_AppSetsTheSameMode_StopsBeforeTheFlash_AndStartsAgainOnceItIsOver()
+    {
+        (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: true));
+        using (daemon)
+        {
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            time.Advance(TimeSpan.FromMilliseconds(300));
+            Assert.NotEmpty(CycleFrames(ec));
+
+            // A scenario re-applies Balanced: the EC flashes anyway, so no frame may go out until it's over.
+            daemon.BeginAppModeTransition(ThermalMode.Balanced);
+            ec.ClearSequences();
+            Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+            time.Advance(FirmwareFlash - TimeSpan.FromMilliseconds(10));
+            Assert.Empty(ec.SnapshotSequences());
+
+            time.Advance(TimeSpan.FromMilliseconds(10));
+            await daemon.DeferredWriteTask;
+            (IReadOnlyList<SmbusStep> start, bool _) = Assert.Single(ec.SnapshotSequences());
+            AssertBlockWrite(start[1], 0x03, [0xFF, 0, 0]);
+            AssertBlockWrite(start[3], 0x03, [50]);
+            time.Advance(TimeSpan.FromMilliseconds(300));
+            Assert.NotEmpty(CycleFrames(ec));
+        }
+    }
+
+    [Fact]
+    public async Task ColorCycle_StoppedForAModeSetThatNoApplyFollows_StartsAgainOnlyIfTheEcKeptTheMode()
+    {
+        foreach (bool modeSetWorked in new[] { false, true })
+        {
+            (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: true));
+            using (daemon)
+            {
+                Assert.True((await daemon.ApplyForModeAsync(ThermalMode.Balanced, waitSettleDelay: false)).IsOk);
+                time.Advance(TimeSpan.FromMilliseconds(300));
+
+                // The app starts a switch to Turbo, then either the WMI call fails (the EC stays on Balanced)
+                // or it works but the LED apply hasn't come yet.
+                daemon.BeginAppModeTransition(ThermalMode.Turbo);
+                if (modeSetWorked)
+                {
+                    ec.CurrentEcMode = ThermalMode.Turbo;
+                }
+
+                ec.ClearSequences();
+                time.Advance(FirmwareFlash - TimeSpan.FromMilliseconds(10));
+                Assert.Empty(ec.SnapshotSequences());
+                time.Advance(TimeSpan.FromMilliseconds(10));
+                await daemon.DeferredWriteTask;
+                time.Advance(TimeSpan.FromMilliseconds(300));
+
+                if (modeSetWorked)
+                {
+                    // Balanced's cycle must not paint over Turbo's preset.
+                    Assert.Empty(ec.SnapshotSequences());
+                }
+                else
+                {
+                    AssertBlockWrite(ec.SnapshotSequences()[0].Steps[1], 0x03, [0xFF, 0, 0]);
+                    Assert.NotEmpty(CycleFrames(ec));
+                }
+            }
+        }
+    }
+
+    [Fact]
     public async Task ColorCycle_FailedFrame_IsSkipped_AndTheSharedBackoffHoldsTheNextOnes()
     {
         (ModeLedDaemon daemon, FakeIt5570EcClient ec, FakeTimeProvider time, _) = CycleRig(CycleRule(fade: true, timePerColorMs: 2000));

@@ -190,7 +190,6 @@ public sealed class ModeLedDaemon : IModeLedDaemon
             return;
         }
 
-        bool stopCycle;
         lock (_stateSync)
         {
             if (Volatile.Read(ref _disposed) != 0)
@@ -205,20 +204,26 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                 CancelPendingSettleLocked();
             }
 
-            stopCycle = _ledMode is not null && _ledMode != mode;
-            if (stopCycle)
-            {
-                // A colour still waiting for the old mode's flash is for the wrong mode now.
-                _deferredWriteGeneration++;
-            }
-
+            // The EC flashes its preset on every mode set, even to the mode it already has. A colour still
+            // waiting for an earlier flash would land in this one; the apply that follows plans it again.
+            _deferredWriteGeneration++;
             _appSetMode = (mode, _timeProvider.GetTimestamp());
         }
 
-        // The EC's preset flash for the new mode would undo the frames anyway; stop sending them.
-        if (stopCycle && _cycleRunner.IsRunning)
+        // The flash's end undoes cycle frames, and writes during the flash are best kept off the bus.
+        _cycleRunner.Stop();
+
+        lock (_stateSync)
         {
-            _cycleRunner.Stop();
+            // If no apply follows (the mode set failed, so nothing flashed), put the custom colour or cycle back
+            // once a flash would be over, provided the EC still reports the mode the LED shows.
+            if (Volatile.Read(ref _disposed) == 0 &&
+                _ledMode is { } ledMode &&
+                _rules.TryGetValue(ledMode, out ModeLedRule? rule) &&
+                (rule.IsColorCycle || rule.IsCustomColor))
+            {
+                ScheduleDeferredWrite(ledMode, rule, FirmwareFlashDuration, _deferredWriteGeneration, onlyIfEcShowsMode: true);
+            }
         }
     }
 
@@ -1012,7 +1017,12 @@ public sealed class ModeLedDaemon : IModeLedDaemon
         return result;
     }
 
-    private void ScheduleDeferredWrite(ThermalMode mode, ModeLedRule rule, TimeSpan delay, long generation)
+    private void ScheduleDeferredWrite(
+        ThermalMode mode,
+        ModeLedRule rule,
+        TimeSpan delay,
+        long generation,
+        bool onlyIfEcShowsMode = false)
     {
         lock (_stateSync)
         {
@@ -1021,7 +1031,7 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                 return;
             }
 
-            _deferredWrite = RunDeferredWriteAsync(mode, rule, delay, generation);
+            _deferredWrite = RunDeferredWriteAsync(mode, rule, delay, generation, onlyIfEcShowsMode);
         }
     }
 
@@ -1037,7 +1047,12 @@ public sealed class ModeLedDaemon : IModeLedDaemon
         }
     }
 
-    private async Task RunDeferredWriteAsync(ThermalMode mode, ModeLedRule rule, TimeSpan delay, long generation)
+    private async Task RunDeferredWriteAsync(
+        ThermalMode mode,
+        ModeLedRule rule,
+        TimeSpan delay,
+        long generation,
+        bool onlyIfEcShowsMode)
     {
         try
         {
@@ -1064,6 +1079,16 @@ public sealed class ModeLedDaemon : IModeLedDaemon
                     if (!_ecClient.IsAvailable)
                     {
                         return;
+                    }
+
+                    if (onlyIfEcShowsMode)
+                    {
+                        HardwareResult<ThermalMode> ecMode = ReadCurrentEcModeSafe();
+                        if (!ecMode.IsOk || ecMode.Value != mode)
+                        {
+                            // The mode did change (or can't be read); the apply for the new mode handles the LED.
+                            return;
+                        }
                     }
 
                     result = WriteCustomLed(rule);
