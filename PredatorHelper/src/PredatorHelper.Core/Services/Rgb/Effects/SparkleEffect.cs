@@ -1,11 +1,12 @@
-using PredatorHelper.Core.Config;
+﻿using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
 
 namespace PredatorHelper.Core.Services.Rgb.Effects;
 
 public sealed class SparkleEffect : IRgbEffect
 {
-    private const double BaseStepSeconds = 0.25;
+    // At the top speed (4×) a step lasts one of the keyboard's frames (10 a second), so no sparkle is skipped.
+    private const double BaseStepSeconds = 0.4;
     private const double SparkleThreshold = 0.45;
     private const double AmbientBaseScale = 0.15;
 

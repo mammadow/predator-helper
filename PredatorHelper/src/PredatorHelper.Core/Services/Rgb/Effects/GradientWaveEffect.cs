@@ -1,11 +1,12 @@
-using PredatorHelper.Core.Config;
+﻿using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
 
 namespace PredatorHelper.Core.Services.Rgb.Effects;
 
 public sealed class GradientWaveEffect : IRgbEffect
 {
-    private const double BaseCyclesPerSecond = 0.5;
+    // At the keyboard's 10 frames a second the top speed (4×) still takes 10 frames per cycle.
+    private const double BaseCyclesPerSecond = 0.25;
     private const double ZonePhaseStep = 0.25;
 
     public RgbEffectMetadata Metadata { get; } = new(
