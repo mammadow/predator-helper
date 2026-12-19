@@ -215,7 +215,8 @@
                                             </Ellipse>
                                             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding TempText}" Margin="0,0,16,0" />
-                                                <TextBlock Text="{Binding WearText}" Foreground="{StaticResource TextMutedBrush}" />
+                                                <TextBlock Text="{Binding LifeText}" Foreground="{StaticResource TextMutedBrush}"
+                                                           ToolTip="Life left: 100 minus the drive's own percentage used, as CrystalDiskInfo shows it" />
                                             </StackPanel>
                                             <StackPanel>
                                                 <TextBlock Text="{Binding Model}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />

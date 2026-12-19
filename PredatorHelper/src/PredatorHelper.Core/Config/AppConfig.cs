@@ -229,6 +229,10 @@ public sealed record ScenarioProfile(
 /// Model and BIOS (<see cref="SystemIdentity.Id"/>) the user chose to run on despite the startup
 /// hardware warning; null until then. Another model or BIOS version is asked about again.
 /// </param>
+/// <param name="OverlayShowSsd">
+/// Whether the in-game overlay shows the NVMe drives' temperatures. Off by default, so the drives aren't read
+/// while the overlay shows unless asked for.
+/// </param>
 public sealed record GlobalHardwareConfig(
     bool BatteryChargeLimit80,
     bool UsbPowerOffCharging,
@@ -249,7 +253,8 @@ public sealed record GlobalHardwareConfig(
     int OverlayOpacityPercent = GlobalHardwareConfig.DefaultOverlayOpacityPercent,
     bool OverlayShowFps = true,
     OverlayLayout OverlayLayout = OverlayLayout.Full,
-    OverlaySize OverlaySize = OverlaySize.Normal)
+    OverlaySize OverlaySize = OverlaySize.Normal,
+    bool OverlayShowSsd = false)
 {
     public const int DefaultOverlayOpacityPercent = 85;
     public const int MinOverlayOpacityPercent = 40;
@@ -280,7 +285,8 @@ public sealed record GlobalHardwareConfig(
             OverlayOpacityPercent: DefaultOverlayOpacityPercent,
             OverlayShowFps: true,
             OverlayLayout: OverlayLayout.Full,
-            OverlaySize: OverlaySize.Normal)
+            OverlaySize: OverlaySize.Normal,
+            OverlayShowSsd: false)
     {
     }
 }

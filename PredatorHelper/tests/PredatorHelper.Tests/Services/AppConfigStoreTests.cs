@@ -1020,6 +1020,7 @@ public sealed class AppConfigStoreTests : IDisposable
             nameof(GlobalHardwareConfig.OverlayHotkeyEnabled), nameof(GlobalHardwareConfig.OverlayCorner),
             nameof(GlobalHardwareConfig.OverlayOpacityPercent), nameof(GlobalHardwareConfig.OverlayShowFps),
             nameof(GlobalHardwareConfig.OverlayLayout), nameof(GlobalHardwareConfig.OverlaySize),
+            nameof(GlobalHardwareConfig.OverlayShowSsd),
         })
         {
             Assert.True(global.Remove(name), name);
@@ -1035,6 +1036,7 @@ public sealed class AppConfigStoreTests : IDisposable
         Assert.Equal(GlobalHardwareConfig.DefaultOverlayOpacityPercent, loaded.OverlayOpacityPercent);
         Assert.Equal(OverlayLayout.Full, loaded.OverlayLayout);
         Assert.Equal(OverlaySize.Normal, loaded.OverlaySize);
+        Assert.False(loaded.OverlayShowSsd);
     }
 
     [Theory]

@@ -406,7 +406,7 @@ internal static class Program
             {
                 foreach (NvmeSmartSummary drive in nvmeHealth.Value)
                 {
-                    Console.WriteLine($"NVMe [{drive.DeviceId}]: {drive.Model}, Healthy={drive.Healthy}, Temp={FormatOpt(drive.TemperatureC, "C")}, Wear={FormatOpt(drive.WearPercent, "%")}");
+                    Console.WriteLine($"NVMe [{drive.DeviceId}]: {drive.Model}, Healthy={drive.Healthy}, Temp={FormatOpt(drive.TemperatureC, "C")}, Used={FormatOpt(drive.WearPercent, "%")}, Health={FormatOpt(drive.HealthPercent, "%")}");
                 }
             }
         }

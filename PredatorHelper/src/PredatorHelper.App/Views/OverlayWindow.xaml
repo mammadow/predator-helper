@@ -19,6 +19,8 @@
         <infra:BoolToVisibilityConverter x:Key="BoolToVisibility" />
         <infra:BoolToVisibilityConverter x:Key="BoolToCollapsed" Invert="True" />
         <infra:TemperatureToBrushConverter x:Key="TempBrush" />
+        <!-- SSDs run cooler than the CPU and GPU, and most start slowing down in the 70s. -->
+        <infra:TemperatureToBrushConverter x:Key="SsdTempBrush" WarmThreshold="60" HotThreshold="70" />
         <infra:FpsToBrushConverter x:Key="FpsBrush" />
         <Style x:Key="Label" TargetType="TextBlock">
             <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
@@ -66,6 +68,7 @@
             <!-- Full card: mode and frame rate on top, then one row per reading. -->
             <StackPanel Width="214"
                         Margin="12,9,12,10"
+                        Grid.IsSharedSizeScope="True"
                         Visibility="{Binding IsCompact, Converter={StaticResource BoolToCollapsed}}">
                 <DockPanel Margin="0,0,0,4">
                     <Ellipse Width="8"
@@ -98,12 +101,14 @@
                 </DockPanel>
 
                 <Grid>
+                    <!-- The SSD rows are their own grids; shared sizes keep their columns in line with these. -->
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayLabel" />
+                        <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayValue" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -137,17 +142,41 @@
                                Foreground="{Binding GpuTempC, Converter={StaticResource TempBrush}}" />
                     <TextBlock Grid.Row="2" Grid.Column="2" Style="{StaticResource Detail}" Text="{Binding GpuDetailText}" />
 
-                    <TextBlock Grid.Row="3" Style="{StaticResource Label}" Text="RAM" />
-                    <TextBlock Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource Detail}" Text="{Binding MemoryText}" />
+                    <ItemsControl Grid.Row="3"
+                                  Grid.ColumnSpan="3"
+                                  Focusable="False"
+                                  ItemsSource="{Binding SsdRows}"
+                                  Visibility="{Binding ShowSsd, Converter={StaticResource BoolToVisibility}}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayLabel" />
+                                        <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayValue" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Style="{StaticResource Label}" Text="SSD" />
+                                    <TextBlock Grid.Column="1"
+                                               Style="{StaticResource Value}"
+                                               Text="{Binding TempText}"
+                                               Foreground="{Binding TempC, Converter={StaticResource SsdTempBrush}}" />
+                                    <TextBlock Grid.Column="2" Style="{StaticResource Detail}" Text="{Binding Name}" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
 
-                    <TextBlock Grid.Row="4" Style="{StaticResource Label}" Text="FANS" />
-                    <TextBlock Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource Detail}" Text="{Binding FansText}" />
+                    <TextBlock Grid.Row="4" Style="{StaticResource Label}" Text="RAM" />
+                    <TextBlock Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource Detail}" Text="{Binding MemoryText}" />
 
-                    <TextBlock Grid.Row="5"
+                    <TextBlock Grid.Row="5" Style="{StaticResource Label}" Text="FANS" />
+                    <TextBlock Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Style="{StaticResource Detail}" Text="{Binding FansText}" />
+
+                    <TextBlock Grid.Row="6"
                                Style="{StaticResource Label}"
                                Text="BATT"
                                Visibility="{Binding ShowBattery, Converter={StaticResource BoolToVisibility}}" />
-                    <TextBlock Grid.Row="5"
+                    <TextBlock Grid.Row="6"
                                Grid.Column="1"
                                Grid.ColumnSpan="2"
                                Style="{StaticResource Detail}"
@@ -156,7 +185,7 @@
                 </Grid>
             </StackPanel>
 
-            <!-- Compact strip: frame rate and the two temperatures on one line. -->
+            <!-- Compact strip: frame rate and the temperatures on one line; the hottest SSD when they're on. -->
             <StackPanel Orientation="Horizontal"
                         Margin="10,5,12,5"
                         Visibility="{Binding IsCompact, Converter={StaticResource BoolToVisibility}}">
@@ -186,6 +215,15 @@
                            Margin="0"
                            Text="{Binding GpuTempText}"
                            Foreground="{Binding GpuTempC, Converter={StaticResource TempBrush}}" />
+                <StackPanel Orientation="Horizontal"
+                            Margin="12,0,0,0"
+                            Visibility="{Binding ShowSsd, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Style="{StaticResource Label}" Margin="0,0,5,0" Text="SSD" />
+                    <TextBlock Style="{StaticResource Value}"
+                               Margin="0"
+                               Text="{Binding SsdHottestText}"
+                               Foreground="{Binding SsdHottestC, Converter={StaticResource SsdTempBrush}}" />
+                </StackPanel>
             </StackPanel>
         </Grid>
     </Border>
