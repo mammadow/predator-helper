@@ -1,4 +1,4 @@
-# EC research: thermal modes and the Mode-button LED
+﻿# EC research: thermal modes and the Mode-button LED
 
 Reverse-engineering notes for the Mode-button LED on the Acer Predator Helios Neo 16
 PHN16-71 (Quanta "Compass_RTX" board, BIOS V1.20, ITE **IT5570E** EC, chip ID `0x5570`).
@@ -299,6 +299,12 @@ Tested on camera (the minimum was narrowed down step by step):
   PredatorHelper runs software keyboard effects over WMI at up to 10 fps, dropped the button's
   software cycle, and holds keyboard frames while a button write (which still goes to the EC,
   after a quiet-bus wait) is on its way.
+* **Keyboard writes over WMI during the preset flash stick.** Tested on 2026-12-19 (WMI only, checked by eye and by
+  reading the zones and effect back): a static colour or a firmware effect sent right after the thermal mode was set
+  showed once the flash was over, just as one sent 2.5 s later did, and a flash during a firmware effect brought that
+  effect back afterwards. So hardware layers need no hold; software frames are still held, as the flash paints over them.
+  A firmware effect call (`SetGamingKBBacklight`) other than Static also stores its colour in all four zones (read
+  back with `GetGamingRgbKb`). The Static call keeps the zones as they are, whatever colour it carries.
 
 ## 3. Corrections to the old notes / tool
 
