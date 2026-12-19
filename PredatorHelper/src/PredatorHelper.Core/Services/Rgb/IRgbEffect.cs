@@ -1,4 +1,4 @@
-using System.Collections.Frozen;
+﻿using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
@@ -130,6 +130,7 @@ public sealed class RgbEffectRegistry
             new RainbowWaveEffect(),
             new BreathingEffect(),
             new SparkleEffect(),
+            new ChristmasTreeEffect(),
             new CustomTimelineEffect(),
             new TempReactiveEffect(),
             new BatteryBarEffect(),
