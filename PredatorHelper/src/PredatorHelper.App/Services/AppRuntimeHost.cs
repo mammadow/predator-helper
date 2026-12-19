@@ -544,13 +544,20 @@ public sealed class AppRuntimeHost : IDisposable
             return saveRes;
         }
 
+        AppConfig previous;
         lock (_sync)
         {
+            previous = _currentConfig;
             _currentConfig = updated;
         }
 
         ConfigChanged?.Invoke(updated);
-        return await ScenarioEngine.ApplyConfigAsync(updated, ct).ConfigureAwait(false);
+
+        // A lighting or Mode LED change (RGB Studio, the quick panel's colours and brightness) leaves the thermal mode
+        // alone: setting it again would flash the Mode button and the keyboard and hold software effects for 2 s.
+        return AppConfigChanges.OnlyLightingChanged(previous, updated)
+            ? await ScenarioEngine.ApplyLightingAsync(updated, ct).ConfigureAwait(false)
+            : await ScenarioEngine.ApplyConfigAsync(updated, ct).ConfigureAwait(false);
     }
 
     /// <summary>Re-reads every firmware switch and raises <see cref="FirmwareSettingsChanged"/>.</summary>

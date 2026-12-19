@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.Ec;
@@ -140,89 +140,153 @@ public sealed class ScenarioEngine : IDisposable
                 "AppConfig must contain at least one scenario."));
         }
 
-        return ExecuteLockedAsync(ct, async (pending, token) =>
+        return ExecuteLockedAsync(ct, (pending, token) => ApplyFullConfigLockedAsync(config, pending, token));
+    }
+
+    private async Task<HardwareResult> ApplyFullConfigLockedAsync(
+        AppConfig config,
+        PendingEvents pending,
+        CancellationToken token)
+    {
+        Volatile.Write(ref _config, config);
+        _isOnAcPower = _powerPlanWatcher.IsOnAcPower;
+        _manualModeOverride = null;
+        _baseScenarioId = ResolveBaseScenario(config, config.ActiveBaseScenarioId).Id;
+        _pendingGlobalHardwareSync = true;
+
+        (ScenarioProfile targetScenario, bool isAutoMatched) = ResolveTargetScenario(config);
+
+        if (Volatile.Read(ref _suspended) != 0)
         {
-            Volatile.Write(ref _config, config);
-            _isOnAcPower = _powerPlanWatcher.IsOnAcPower;
-            _manualModeOverride = null;
-            _baseScenarioId = ResolveBaseScenario(config, config.ActiveBaseScenarioId).Id;
-            _pendingGlobalHardwareSync = true;
-
-            (ScenarioProfile targetScenario, bool isAutoMatched) = ResolveTargetScenario(config);
-
-            if (Volatile.Read(ref _suspended) != 0)
-            {
-                SyncLogicalStateWhileSuspended(
-                    targetScenario,
-                    isAutoMatched,
-                    _isOnAcPower,
-                    manualOverride: null,
-                    pending);
-                return HardwareResult.Ok();
-            }
-
-            HardwareResult? firstFailure = null;
-
-            if (_batteryWmi is not null)
-            {
-                RecordFirstFailure(ref firstFailure, _batteryWmi.SetChargeLimit(config.Global.BatteryChargeLimit80));
-            }
-
-            if (Volatile.Read(ref _suspended) != 0)
-            {
-                SyncLogicalStateWhileSuspended(
-                    targetScenario,
-                    isAutoMatched,
-                    _isOnAcPower,
-                    manualOverride: null,
-                    pending);
-                return firstFailure ?? HardwareResult.Ok();
-            }
-
-            RecordOptionalFailure(ref firstFailure, _display.SetBlueLightLevel(config.Global.BlueLight));
-            _modeLedDaemon.UpdateRules(config.Global.ModeLedRules, config.Global.RestoreStockModeLedOnExit);
-            _pendingGlobalHardwareSync = false;
-
-            if (Volatile.Read(ref _suspended) != 0)
-            {
-                if (config.Global.BlueLight != BlueLightLevel.Off)
-                {
-                    _ = _display.RestoreGammaRamp();
-                }
-
-                _pendingGlobalHardwareSync = true;
-                SyncLogicalStateWhileSuspended(
-                    targetScenario,
-                    isAutoMatched,
-                    _isOnAcPower,
-                    manualOverride: null,
-                    pending);
-                return firstFailure ?? HardwareResult.Ok();
-            }
-
-            HardwareResult applyResult = await ApplyScenarioCoreAsync(
-                config,
+            SyncLogicalStateWhileSuspended(
                 targetScenario,
                 isAutoMatched,
                 _isOnAcPower,
                 manualOverride: null,
-                pending,
-                OsNotificationPolicy.None,
-                forceStateChanged: true,
-                token).ConfigureAwait(false);
+                pending);
+            return HardwareResult.Ok();
+        }
 
-            if (Volatile.Read(ref _suspended) != 0)
+        HardwareResult? firstFailure = null;
+
+        if (_batteryWmi is not null)
+        {
+            RecordFirstFailure(ref firstFailure, _batteryWmi.SetChargeLimit(config.Global.BatteryChargeLimit80));
+        }
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            SyncLogicalStateWhileSuspended(
+                targetScenario,
+                isAutoMatched,
+                _isOnAcPower,
+                manualOverride: null,
+                pending);
+            return firstFailure ?? HardwareResult.Ok();
+        }
+
+        RecordOptionalFailure(ref firstFailure, _display.SetBlueLightLevel(config.Global.BlueLight));
+        _modeLedDaemon.UpdateRules(config.Global.ModeLedRules, config.Global.RestoreStockModeLedOnExit);
+        _pendingGlobalHardwareSync = false;
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            if (config.Global.BlueLight != BlueLightLevel.Off)
             {
-                _pendingGlobalHardwareSync = true;
-                SyncLogicalStateWhileSuspended(
-                    targetScenario,
-                    isAutoMatched,
-                    _isOnAcPower,
-                    manualOverride: null,
-                    pending);
+                _ = _display.RestoreGammaRamp();
             }
 
-            RecordFirstFailure(ref firstFailure, applyResult);
+            _pendingGlobalHardwareSync = true;
+            SyncLogicalStateWhileSuspended(
+                targetScenario,
+                isAutoMatched,
+                _isOnAcPower,
+                manualOverride: null,
+                pending);
+            return firstFailure ?? HardwareResult.Ok();
+        }
+
+        HardwareResult applyResult = await ApplyScenarioCoreAsync(
+            config,
+            targetScenario,
+            isAutoMatched,
+            _isOnAcPower,
+            manualOverride: null,
+            pending,
+            OsNotificationPolicy.None,
+            forceStateChanged: true,
+            token).ConfigureAwait(false);
+
+        if (Volatile.Read(ref _suspended) != 0)
+        {
+            _pendingGlobalHardwareSync = true;
+            SyncLogicalStateWhileSuspended(
+                targetScenario,
+                isAutoMatched,
+                _isOnAcPower,
+                manualOverride: null,
+                pending);
+        }
+
+        RecordFirstFailure(ref firstFailure, applyResult);
+        return firstFailure ?? HardwareResult.Ok();
+    }
+
+    /// <summary>
+    /// Applies a config that differs from the applied one only in keyboard lighting and Mode LED settings
+    /// (<see cref="AppConfigChanges.OnlyLightingChanged"/>): the active scenario's lighting and the Mode LED rule for the
+    /// current mode. Unlike <see cref="ApplyConfigAsync"/> it doesn't set the thermal mode again, which makes the EC play
+    /// its preset flash on the Mode button and the keyboard and holds software keyboard frames for
+    /// <see cref="PresetFlash.Duration"/>, so a lighting change shows at once. Before any config has been applied it's
+    /// <see cref="ApplyConfigAsync"/>.
+    /// </summary>
+    public Task<HardwareResult> ApplyLightingAsync(AppConfig config, CancellationToken ct = default)
+    {
+        ThrowIfDisposed();
+        ArgumentNullException.ThrowIfNull(config);
+        ct.ThrowIfCancellationRequested();
+
+        if (config.Scenarios is null || config.Scenarios.Count == 0)
+        {
+            return Task.FromResult(HardwareResult.Fail(
+                HardwareStatus.InvalidArgument,
+                "AppConfig must contain at least one scenario."));
+        }
+
+        if (!Volatile.Read(ref _hasAppliedConfig) || _config is null)
+        {
+            return ApplyConfigAsync(config, ct);
+        }
+
+        return ExecuteLockedAsync(ct, async (pending, token) =>
+        {
+            if (!_hasAppliedConfig || _config is null)
+            {
+                // Lost a race with whatever applies the first config: nothing to keep, so apply it in full.
+                return await ApplyFullConfigLockedAsync(config, pending, token).ConfigureAwait(false);
+            }
+
+            Volatile.Write(ref _config, config);
+            _modeLedDaemon.UpdateRules(config.Global.ModeLedRules, config.Global.RestoreStockModeLedOnExit);
+
+            // While suspended the resume re-applies the whole scenario, with this config.
+            if (Volatile.Read(ref _suspended) != 0)
+            {
+                return HardwareResult.Ok();
+            }
+
+            HardwareResult? firstFailure = null;
+            ScenarioProfile active = GetActiveScenarioLocked(config);
+            if (_rgbAnimationEngine is not null)
+            {
+                RecordOptionalFailure(ref firstFailure, _rgbAnimationEngine.ApplyLighting(active.Lighting, _isOnAcPower));
+            }
+
+            HardwareResult ledResult = await _modeLedDaemon.ApplyForModeAsync(
+                _state.ActiveMode,
+                waitSettleDelay: false,
+                token).ConfigureAwait(false);
+            RecordOptionalFailure(ref firstFailure, ledResult);
             return firstFailure ?? HardwareResult.Ok();
         });
     }

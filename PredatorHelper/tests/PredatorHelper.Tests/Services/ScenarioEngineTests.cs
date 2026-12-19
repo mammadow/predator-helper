@@ -1,4 +1,4 @@
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.Gpu;
@@ -350,6 +350,38 @@ public sealed class ScenarioEngineTests
         public HardwareResult<bool> IsOnDefaultOutput() => HardwareResult<bool>.Ok(true);
     }
 
+    private sealed class FakeRgbEngine : IRgbAnimationEngine
+    {
+        public List<KeyboardLightingConfig> Applied { get; } = [];
+        public List<TimeSpan> Holds { get; } = [];
+
+        public RgbEngineState CurrentState { get; } = new(
+            KeyboardLightingLayer.HardwareStatic,
+            "gradient-wave",
+            IsStreaming: false,
+            IsPaused: false,
+            PauseReason: null,
+            HardwareLayerApplied: false,
+            default);
+
+        public event Action<KeyboardZones>? FrameRendered { add { } remove { } }
+        public event Action<RgbEngineState>? StateChanged { add { } remove { } }
+
+        public HardwareResult ApplyLighting(KeyboardLightingConfig config, bool isOnAcPower)
+        {
+            Applied.Add(config);
+            return HardwareResult.Ok();
+        }
+
+        public HardwareResult OnPowerSourceChanged(bool isOnAcPower) => HardwareResult.Ok();
+        public void OnSystemSuspending() { }
+        public void OnSystemResumed(bool isOnAcPower, bool applyImmediately = true) { }
+        public void UpdateLiveTelemetry(ThermalSnapshot? thermal, int? batteryPercent) { }
+        public HardwareResult TickOnce() => HardwareResult.Ok();
+        public void HoldForPresetFlash(TimeSpan duration) => Holds.Add(duration);
+        public void Dispose() { }
+    }
+
     private sealed class EngineHarness : IDisposable
     {
         public FakeAcerGamingWmi GamingWmi { get; } = new();
@@ -364,7 +396,11 @@ public sealed class ScenarioEngineTests
         public FakeAudioPresets Audio { get; } = new();
         public ScenarioEngine Engine { get; }
 
-        public EngineHarness(bool onAcPower = true, bool includeBatteryWmi = true, bool includeAudio = false)
+        public EngineHarness(
+            bool onAcPower = true,
+            bool includeBatteryWmi = true,
+            bool includeAudio = false,
+            IRgbAnimationEngine? rgb = null)
         {
             PowerWatcher.IsOnAcPower = onAcPower;
             Engine = new ScenarioEngine(
@@ -377,7 +413,7 @@ public sealed class ScenarioEngineTests
                 Processes,
                 WinKey,
                 includeBatteryWmi ? BatteryWmi : null,
-                rgbAnimationEngine: null,
+                rgbAnimationEngine: rgb,
                 audioPresets: includeAudio ? Audio : null);
         }
 
@@ -386,6 +422,64 @@ public sealed class ScenarioEngineTests
 
     private static KeyboardLightingConfig DefaultLighting() =>
         AppConfig.CreateDefault().Scenarios[0].Lighting;
+
+    [Fact]
+    public async Task ApplyLighting_AppliesLightingAndTheModeLedRule_WithoutSettingTheModeAgain()
+    {
+        var rgb = new FakeRgbEngine();
+        using var harness = new EngineHarness(rgb: rgb);
+        AppConfig config = AppConfig.CreateDefault();
+        Assert.True((await harness.Engine.ApplyConfigAsync(config)).IsOk);
+        ThermalMode mode = harness.Engine.State.ActiveMode;
+        string scenarioId = harness.Engine.State.ActiveScenarioId;
+        harness.GamingWmi.SetThermalModeCalls.Clear();
+        harness.ModeLed.AppliedModes.Clear();
+        rgb.Applied.Clear();
+        rgb.Holds.Clear();
+
+        KeyboardLightingConfig lighting = config.Scenarios.First(s => s.Id == scenarioId).Lighting with
+        {
+            ActiveLayer = KeyboardLightingLayer.SoftwareEffect,
+            SoftwareEffectId = "christmas-tree",
+        };
+        var rules = new Dictionary<ThermalMode, ModeLedRule>(config.Global.ModeLedRules)
+        {
+            [mode] = new ModeLedRule(7),
+        };
+        AppConfig edited = config with
+        {
+            Scenarios = config.Scenarios.Select(s => s.Id == scenarioId ? s with { Lighting = lighting } : s).ToList(),
+            Global = config.Global with { ModeLedRules = rules },
+        };
+        Assert.True(AppConfigChanges.OnlyLightingChanged(config, edited));
+
+        Assert.True((await harness.Engine.ApplyLightingAsync(edited)).IsOk);
+
+        // No mode set means no preset flash, so software frames aren't held either.
+        Assert.Empty(harness.GamingWmi.SetThermalModeCalls);
+        Assert.Empty(rgb.Holds);
+        Assert.Equal(lighting, Assert.Single(rgb.Applied));
+        Assert.Equal(new ModeLedRule(7), harness.ModeLed.LastRules[mode]);
+        Assert.Equal((mode, false), Assert.Single(harness.ModeLed.AppliedModes));
+        Assert.Equal(scenarioId, harness.Engine.State.ActiveScenarioId);
+        Assert.Equal(mode, harness.Engine.State.ActiveMode);
+
+        // The next full apply uses the edited config.
+        Assert.True((await harness.Engine.ApplyConfigAsync(edited)).IsOk);
+        Assert.Equal(lighting, rgb.Applied[^1]);
+    }
+
+    [Fact]
+    public async Task ApplyLighting_BeforeAnyConfig_AppliesItInFull()
+    {
+        var rgb = new FakeRgbEngine();
+        using var harness = new EngineHarness(rgb: rgb);
+
+        Assert.True((await harness.Engine.ApplyLightingAsync(AppConfig.CreateDefault())).IsOk);
+
+        Assert.NotEmpty(harness.GamingWmi.SetThermalModeCalls);
+        Assert.Single(rgb.Applied);
+    }
 
     [Fact]
     public async Task EvaluateRunningProcesses_PriorityOrderedMatchWins_AndRestoresBaseScenarioOnExit()
