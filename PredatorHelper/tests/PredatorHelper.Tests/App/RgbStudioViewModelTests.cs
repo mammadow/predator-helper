@@ -1,4 +1,4 @@
-using PredatorHelper.App.ViewModels;
+﻿using PredatorHelper.App.ViewModels;
 using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.Ec;
@@ -37,7 +37,7 @@ public sealed class RgbStudioViewModelTests
     }
 
     [Fact]
-    public async Task HardwareStaticPulsar_AllTenSoftwareEffects_TimelineAndModeLedPalette_PersistCleanly()
+    public async Task HardwareStaticPulsar_AllSoftwareEffects_TimelineAndModeLedPalette_PersistCleanly()
     {
         using var rig = new AppTestRig();
         await rig.InitializeAsync();
@@ -45,7 +45,7 @@ public sealed class RgbStudioViewModelTests
         using var vm = new RgbStudioViewModel(rig.Host);
         Assert.True(vm.IsEcAvailable);
         Assert.False(vm.ShowEcUnavailableBadge);
-        Assert.Equal(10, vm.SoftwareEffects.Count);
+        Assert.Equal(11, vm.SoftwareEffects.Count);
         Assert.True(vm.NamedModeLedPresets.Count >= 14);
         Assert.Equal(128, vm.PaletteCodes.Count);
 

@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows.Media;
 using PredatorHelper.App.Infrastructure;
@@ -360,6 +360,7 @@ public sealed class RgbStudioViewModel : EditorViewModelBase, IDisposable
             return opt.Id switch
             {
                 "custom-timeline" => "Plays your own keyframes in a loop. Add frames below.",
+                "christmas-tree" => "Every zone flashes its own color, like Christmas lights. Speed sets how often they change.",
                 _ => string.Empty,
             };
         }

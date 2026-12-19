@@ -1,11 +1,12 @@
-using PredatorHelper.Core.Config;
+﻿using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
 
 namespace PredatorHelper.Core.Services.Rgb.Effects;
 
 public sealed class RainbowWaveEffect : IRgbEffect
 {
-    private const double BaseDegreesPerSecond = 120.0;
+    // The keyboard shows about 10 frames a second, so the top speed (4×) turns 24° a frame: a wave, not a strobe.
+    private const double BaseDegreesPerSecond = 60.0;
     private const double ZoneHueStepDegrees = 90.0;
 
     public RgbEffectMetadata Metadata { get; } = new(

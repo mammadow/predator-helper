@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using System.Management;
 using System.Runtime.InteropServices;
 
@@ -209,12 +209,15 @@ public sealed class BatterySmartMonitor
             DischargeRateMw: null));
     }
 
+    /// <summary>
+    /// NVMe drives with their health, temperature and wear. Temperature and wear come from each drive's own health log
+    /// (<see cref="NvmeHealthLogReader"/>); Windows' reliability counters are only the fallback, as they can be fixed,
+    /// wrong values (60 °C and 0 % for both drives of a PHN16-71).
+    /// </summary>
     public HardwareResult<IReadOnlyList<NvmeSmartSummary>> ReadNvmeHealth()
     {
         try
         {
-            Dictionary<string, ReliabilitySample> reliabilityByDeviceId = TryReadReliabilityCounters();
-
             var scope = new ManagementScope(RootStorageScope);
             scope.Connect();
 
@@ -224,6 +227,7 @@ public sealed class BatterySmartMonitor
             using ManagementObjectCollection disks = searcher.Get();
 
             var results = new List<NvmeSmartSummary>();
+            Dictionary<string, ReliabilitySample>? reliabilityByDeviceId = null;
             foreach (ManagementBaseObject item in disks)
             {
                 using (item)
@@ -247,14 +251,25 @@ public sealed class BatterySmartMonitor
                     int? tempC = null;
                     int? wearPercent = null;
 
-                    if (reliabilityByDeviceId.TryGetValue(deviceId, out ReliabilitySample sample))
+                    // A local disk's DeviceId is its disk number (\\.\PhysicalDriveN).
+                    if (TryReadHealthLog(deviceId, out NvmeHealthLog log))
                     {
-                        tempC = sample.TemperatureC;
-                        wearPercent = sample.WearPercent;
+                        tempC = log.TemperatureC;
+                        wearPercent = log.PercentageUsed;
+                        healthy &= !log.HasHealthWarning;
                     }
-                    else if (item is ManagementObject diskObj)
+                    else
                     {
-                        (tempC, wearPercent) = TryReadAssociatedReliability(diskObj);
+                        reliabilityByDeviceId ??= TryReadReliabilityCounters();
+                        if (reliabilityByDeviceId.TryGetValue(deviceId, out ReliabilitySample sample))
+                        {
+                            tempC = sample.TemperatureC;
+                            wearPercent = sample.WearPercent;
+                        }
+                        else if (item is ManagementObject diskObj)
+                        {
+                            (tempC, wearPercent) = TryReadAssociatedReliability(diskObj);
+                        }
                     }
 
                     results.Add(new NvmeSmartSummary(
@@ -278,6 +293,40 @@ public sealed class BatterySmartMonitor
         {
             return TryReadFallbackDiskDriveHealth(ex);
         }
+    }
+
+    /// <summary>The disk number in a storage DeviceId ("1") or a Win32_DiskDrive DeviceID (@"\\.\PHYSICALDRIVE1").</summary>
+    internal static bool TryParseDiskNumber(string deviceId, out int diskNumber)
+    {
+        diskNumber = -1;
+        string trimmed = deviceId.Trim();
+        const string prefix = @"\\.\PHYSICALDRIVE";
+        if (trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[prefix.Length..];
+        }
+
+        return trimmed.Length > 0 &&
+               trimmed.All(char.IsAsciiDigit) &&
+               int.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out diskNumber);
+    }
+
+    private static bool TryReadHealthLog(string deviceId, out NvmeHealthLog log)
+    {
+        log = default;
+        if (!TryParseDiskNumber(deviceId, out int diskNumber))
+        {
+            return false;
+        }
+
+        HardwareResult<NvmeHealthLog> read = NvmeHealthLogReader.Read(diskNumber);
+        if (!read.IsOk)
+        {
+            return false;
+        }
+
+        log = read.Value;
+        return true;
     }
 
     private static HardwareResult<IReadOnlyList<NvmeSmartSummary>> TryReadFallbackDiskDriveHealth(Exception primaryError)
@@ -323,12 +372,21 @@ public sealed class BatterySmartMonitor
                         }
                     }
 
+                    int? tempC = null;
+                    int? wearPercent = null;
+                    if (TryReadHealthLog(deviceId, out NvmeHealthLog log))
+                    {
+                        tempC = log.TemperatureC;
+                        wearPercent = log.PercentageUsed;
+                        healthy &= !log.HasHealthWarning;
+                    }
+
                     results.Add(new NvmeSmartSummary(
                         Model: model.Length > 0 ? model : "NVMe Drive",
                         DeviceId: deviceId,
                         Healthy: healthy,
-                        TemperatureC: null,
-                        WearPercent: null));
+                        TemperatureC: tempC,
+                        WearPercent: wearPercent));
                 }
             }
 

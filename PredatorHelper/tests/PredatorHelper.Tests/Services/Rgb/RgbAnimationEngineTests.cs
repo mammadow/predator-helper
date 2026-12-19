@@ -1,4 +1,4 @@
-using PredatorHelper.Core.Config;
+﻿using PredatorHelper.Core.Config;
 using PredatorHelper.Core.Hardware;
 using PredatorHelper.Core.Hardware.Ec;
 using PredatorHelper.Core.Hardware.Gpu;
@@ -12,15 +12,16 @@ namespace PredatorHelper.Tests.Services.Rgb;
 public sealed class RgbAnimationEngineTests
 {
     [Fact]
-    public void BuiltInRegistry_ContainsAllTenMilestoneThreeEffects()
+    public void BuiltInRegistry_ContainsAllElevenEffects()
     {
         RgbEffectRegistry registry = RgbEffectRegistry.CreateBuiltIn();
-        string[] allTen =
+        string[] all =
         [
             "gradient-wave",
             "rainbow-wave",
             "breathing",
             "sparkle",
+            "christmas-tree",
             "custom-timeline",
             "temp-reactive",
             "battery-bar",
@@ -29,8 +30,8 @@ public sealed class RgbAnimationEngineTests
             "screen-ambient",
         ];
 
-        Assert.Equal(10, registry.Effects.Count);
-        foreach (string id in allTen)
+        Assert.Equal(11, registry.Effects.Count);
+        foreach (string id in all)
         {
             Assert.True(registry.TryGetEffect(id, out _), $"Missing built-in effect '{id}'.");
         }
