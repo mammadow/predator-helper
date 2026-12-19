@@ -14,12 +14,17 @@ public readonly record struct BatteryTelemetry(
     int? ChargeRateMw,
     int? DischargeRateMw);
 
+/// <param name="WearPercent">The drive's "percentage used" of its rated life; it can pass 100.</param>
 public readonly record struct NvmeSmartSummary(
     string Model,
     string DeviceId,
     bool Healthy,
     int? TemperatureC,
-    int? WearPercent);
+    int? WearPercent)
+{
+    /// <summary>Life left, 100 minus <see cref="WearPercent"/> and never below 0, as CrystalDiskInfo's health shows it.</summary>
+    public int? HealthPercent => WearPercent is int used ? Math.Max(0, 100 - used) : null;
+}
 
 public sealed class BatterySmartMonitor
 {
@@ -293,6 +298,40 @@ public sealed class BatterySmartMonitor
         {
             return TryReadFallbackDiskDriveHealth(ex);
         }
+    }
+
+    /// <summary>
+    /// <paramref name="drives"/> from <see cref="ReadNvmeHealth"/> with temperature and wear read again from each
+    /// drive's health log, without the WMI query: that's one request to each drive, cheap enough to repeat every few
+    /// seconds while a window shows the temperatures. A drive whose log can't be read keeps its last values, and a
+    /// drive the log now flags turns unhealthy.
+    /// </summary>
+    public static IReadOnlyList<NvmeSmartSummary> RefreshNvmeTemperatures(IReadOnlyList<NvmeSmartSummary> drives) =>
+        RefreshNvmeTemperatures(drives, NvmeHealthLogReader.Read);
+
+    internal static IReadOnlyList<NvmeSmartSummary> RefreshNvmeTemperatures(
+        IReadOnlyList<NvmeSmartSummary> drives,
+        Func<int, HardwareResult<NvmeHealthLog>> readLog)
+    {
+        ArgumentNullException.ThrowIfNull(drives);
+        ArgumentNullException.ThrowIfNull(readLog);
+
+        var refreshed = new NvmeSmartSummary[drives.Count];
+        for (int i = 0; i < drives.Count; i++)
+        {
+            NvmeSmartSummary drive = drives[i];
+            refreshed[i] = TryParseDiskNumber(drive.DeviceId ?? string.Empty, out int disk) &&
+                           readLog(disk) is { IsOk: true } read
+                ? drive with
+                {
+                    TemperatureC = read.Value.TemperatureC,
+                    WearPercent = read.Value.PercentageUsed,
+                    Healthy = drive.Healthy && !read.Value.HasHealthWarning,
+                }
+                : drive;
+        }
+
+        return refreshed;
     }
 
     /// <summary>The disk number in a storage DeviceId ("1") or a Win32_DiskDrive DeviceID (@"\\.\PHYSICALDRIVE1").</summary>

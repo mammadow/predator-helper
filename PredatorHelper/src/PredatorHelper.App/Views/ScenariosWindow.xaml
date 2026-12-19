@@ -287,6 +287,10 @@
                                       ToolTip="Counts frames of DirectX games through Windows event tracing, only while the overlay is showing. Vulkan and OpenGL games show no number.">
                                 <TextBlock Text="Show FPS" />
                             </CheckBox>
+                            <CheckBox Style="{StaticResource ToggleSwitchStyle}" IsChecked="{Binding OverlayShowSsd}" Margin="0,3,24,3" VerticalAlignment="Center"
+                                      ToolTip="Adds each NVMe drive's temperature to the full card and the hottest one to the compact strip. Temperatures are read every 4 seconds while the overlay shows.">
+                                <TextBlock Text="Show SSD" />
+                            </CheckBox>
                         </StackPanel>
                     </DockPanel>
                     <Grid Margin="0,6,0,0">
@@ -299,7 +303,7 @@
                         <ComboBox ItemsSource="{Binding OverlayLayoutOptions}" DisplayMemberPath="Label" SelectedValuePath="Layout"
                                   SelectedValue="{Binding OverlayLayout}" MinWidth="140" Margin="0,0,12,0" VerticalAlignment="Center"
                                   AutomationProperties.Name="Overlay layout"
-                                  ToolTip="Full card: mode, frame rate, frame time, CPU, GPU, memory, fans and battery. Compact strip: frame rate and temperatures on one line." />
+                                  ToolTip="Full card: mode, frame rate, frame time, CPU, GPU, SSDs if they're on, memory, fans and battery. Compact strip: frame rate and temperatures on one line." />
                         <ComboBox Grid.Column="1" ItemsSource="{Binding OverlaySizeOptions}" DisplayMemberPath="Label" SelectedValuePath="Size"
                                   SelectedValue="{Binding OverlaySize}" MinWidth="100" Margin="0,0,12,0" VerticalAlignment="Center"
                                   AutomationProperties.Name="Overlay size"

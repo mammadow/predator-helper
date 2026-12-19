@@ -273,6 +273,113 @@ public sealed class OverlayCardTests
         Assert.True(want.IsFrozen);
     }
 
+    [Theory]
+    [InlineData("Micron_3400_MTFDKBA1T0TFH", "Micron 3400")]
+    [InlineData("Samsung SSD 990 PRO 1TB", "Samsung 990")]
+    [InlineData("Micron 3400 1TB (simulated)", "Micron 3400")]
+    [InlineData("KINGSTON SNV2S1000G", "KINGSTON SNV2S1000G")]
+    [InlineData("NVMe Drive", "NVMe Drive")]
+    [InlineData("  ", "SSD")]
+    [InlineData(null, "SSD")]
+    public void ShortDriveName_KeepsTheMakerAndModel(string? model, string expected) =>
+        Assert.Equal(expected, OverlayViewModel.ShortDriveName(model));
+
+    [Fact]
+    public async Task Overlay_ReadsTheSsds_OnlyWhileItShowsThem()
+    {
+        // Not initialized, so no background poll reads behind the test's back.
+        using var rig = new AppTestRig();
+        long clock = 1_000_000;
+        rig.Host.TickClock = () => clock;
+        using OverlayViewModel overlay = CreateOverlay(rig);
+
+        overlay.Activate();
+        _ = rig.Host.RefreshTelemetry(readEverything: false);
+        Assert.Equal(0, rig.NvmeReads);
+        Assert.False(overlay.ShowSsd);
+        Assert.Empty(overlay.SsdRows);
+
+        Assert.True((await rig.Host.UpdateAndApplyConfigAsync(c => c with { Global = c.Global with { OverlayShowSsd = true } })).IsOk);
+        Assert.True(overlay.ShowSsd);
+        _ = rig.Host.RefreshTelemetry(readEverything: false);
+        Assert.Equal(1, rig.NvmeReads);
+        Assert.Equal([new OverlaySsdRow("54°", 54, "Micron 3400"), new OverlaySsdRow("49°", 49, "Samsung 990")], overlay.SsdRows);
+        Assert.Equal("54°", overlay.SsdHottestText);
+        Assert.Equal(54, overlay.SsdHottestC);
+
+        // Between the full reads only the temperatures are read again.
+        rig.NvmeRefreshedTemperatureC = 61;
+        clock += 4_000;
+        _ = rig.Host.RefreshTelemetry(readEverything: false);
+        Assert.Equal((1, 1), (rig.NvmeReads, rig.NvmeTemperatureReads));
+        Assert.Equal("61°", overlay.SsdHottestText);
+
+        // Hidden, it reads nothing, however long it stays hidden.
+        overlay.Deactivate();
+        clock += 31_000;
+        _ = rig.Host.RefreshTelemetry(readEverything: false);
+        Assert.Equal((1, 1), (rig.NvmeReads, rig.NvmeTemperatureReads));
+
+        // Shown again it reads at once; turned off while it shows, it stops.
+        overlay.Activate();
+        _ = rig.Host.RefreshTelemetry(readEverything: false);
+        Assert.Equal(2, rig.NvmeReads);
+        Assert.True((await rig.Host.UpdateAndApplyConfigAsync(c => c with { Global = c.Global with { OverlayShowSsd = false } })).IsOk);
+        Assert.False(overlay.ShowSsd);
+        Assert.Empty(overlay.SsdRows);
+        Assert.Equal("--", overlay.SsdHottestText);
+        Assert.Null(overlay.SsdHottestC);
+        clock += 31_000;
+        _ = rig.Host.RefreshTelemetry(readEverything: false);
+        Assert.Equal((2, 1), (rig.NvmeReads, rig.NvmeTemperatureReads));
+    }
+
+    [Fact]
+    public async Task Overlay_MarksAWarnedDrive_AndShowsDashesWithoutReadings()
+    {
+        using var rig = new AppTestRig();
+        using OverlayViewModel overlay = CreateOverlay(rig);
+        Assert.True((await rig.Host.UpdateAndApplyConfigAsync(c => c with { Global = c.Global with { OverlayShowSsd = true } })).IsOk);
+        overlay.Activate();
+
+        overlay.ApplySnapshot(Snapshot(null) with { NvmeDrives = [new NvmeSmartSummary("Micron_3400_MTFDKBA1T0TFH", "0", false, null, 7)] });
+        Assert.Equal([new OverlaySsdRow("--", null, "Micron 3400 · warning")], overlay.SsdRows);
+        Assert.Equal("--", overlay.SsdHottestText);
+
+        overlay.ApplySnapshot(Snapshot(null));
+        Assert.Equal([new OverlaySsdRow("--", null, string.Empty)], overlay.SsdRows);
+    }
+
+    [Fact]
+    public async Task Overlay_KeepsTheSameSsdRows_WhenNothingOnThemChanged()
+    {
+        using var rig = new AppTestRig();
+        using OverlayViewModel overlay = CreateOverlay(rig);
+        Assert.True((await rig.Host.UpdateAndApplyConfigAsync(c => c with { Global = c.Global with { OverlayShowSsd = true } })).IsOk);
+        overlay.Activate();
+        LiveHardwareSnapshot snap = Snapshot(null) with { NvmeDrives = rig.NvmeDrivesValue };
+        overlay.ApplySnapshot(snap);
+        IReadOnlyList<OverlaySsdRow> rows = overlay.SsdRows;
+
+        overlay.ApplySnapshot(snap with { NvmeDrives = [.. rig.NvmeDrivesValue] });
+
+        Assert.Same(rows, overlay.SsdRows);
+    }
+
+    [Theory]
+    [InlineData(45, "Cool")]
+    [InlineData(60, "Warm")]
+    [InlineData(70, "Hot")]
+    public void SsdTemperatures_TurnAmberAt60_AndRedAt70(int celsius, string expected)
+    {
+        var converter = new TemperatureToBrushConverter { WarmThreshold = 60, HotThreshold = 70 };
+        var cpu = new TemperatureToBrushConverter();
+        var brush = (SolidColorBrush)converter.Convert(celsius, typeof(Brush), null, CultureInfo.InvariantCulture);
+        Color want = ((SolidColorBrush)cpu.Convert(expected switch { "Hot" => 95, "Warm" => 80, _ => 40 }, typeof(Brush), null, CultureInfo.InvariantCulture)).Color;
+
+        Assert.Equal(want, brush.Color);
+    }
+
     private static BatteryTelemetry Battery(int? percent, bool onAc, int? dischargeMw) =>
         new(percent, onAc, 80_000, 76_000, 5, 120, null, dischargeMw);
 

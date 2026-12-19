@@ -62,6 +62,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         nameof(ModeKeyBehavior),
         nameof(OverlayHotkeyEnabled),
         nameof(OverlayShowFps),
+        nameof(OverlayShowSsd),
         nameof(OverlayCorner),
         nameof(OverlayOpacityPercent),
         nameof(OverlayLayout),
@@ -121,6 +122,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     private string _modeKeyNote = string.Empty;
     private bool _overlayHotkeyEnabled = true;
     private bool _overlayShowFps = true;
+    private bool _overlayShowSsd;
     private OverlayCorner _overlayCorner = OverlayCorner.TopLeft;
     private int _overlayOpacityPercent = GlobalHardwareConfig.DefaultOverlayOpacityPercent;
     private OverlayLayout _overlayLayout = OverlayLayout.Full;
@@ -456,6 +458,9 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
     /// <summary>Whether the overlay counts the frame rate of the game in front (needs administrator rights).</summary>
     public bool OverlayShowFps { get => _overlayShowFps; set => SetProperty(ref _overlayShowFps, value); }
 
+    /// <summary>Whether the overlay shows the NVMe drives' temperatures.</summary>
+    public bool OverlayShowSsd { get => _overlayShowSsd; set => SetProperty(ref _overlayShowSsd, value); }
+
     public OverlayCorner OverlayCorner { get => _overlayCorner; set => SetProperty(ref _overlayCorner, value); }
 
     public int OverlayOpacityPercent
@@ -527,7 +532,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
         bool showOsd = ShowModeOsd, auto60 = Auto60HzOnBattery, usbOff = UsbPowerOffCharging;
         bool bootSound = BootAnimationSound, kbTimeout = KeyboardTimeout30s, overdrive = LcdOverdrive;
         ModeKeyBehavior modeKey = ModeKeyBehavior;
-        bool overlayHotkey = OverlayHotkeyEnabled, overlayFps = OverlayShowFps;
+        bool overlayHotkey = OverlayHotkeyEnabled, overlayFps = OverlayShowFps, overlaySsd = OverlayShowSsd;
         OverlayCorner overlayCorner = OverlayCorner;
         int overlayOpacity = OverlayOpacityPercent;
         OverlayLayout overlayLayout = OverlayLayout;
@@ -590,6 +595,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
                     ModeKeyBehavior = modeKey,
                     OverlayHotkeyEnabled = overlayHotkey,
                     OverlayShowFps = overlayFps,
+                    OverlayShowSsd = overlaySsd,
                     OverlayCorner = overlayCorner,
                     OverlayOpacityPercent = overlayOpacity,
                     OverlayLayout = overlayLayout,
@@ -1110,6 +1116,7 @@ public sealed class ScenariosViewModel : EditorViewModelBase, IDisposable, IConf
                 : string.Empty;
             OverlayHotkeyEnabled = cfg.Global.OverlayHotkeyEnabled;
             OverlayShowFps = cfg.Global.OverlayShowFps;
+            OverlayShowSsd = cfg.Global.OverlayShowSsd;
             OverlayCorner = cfg.Global.OverlayCorner;
             OverlayOpacityPercent = cfg.Global.OverlayOpacityPercent;
             OverlayLayout = cfg.Global.OverlayLayout;

@@ -38,7 +38,7 @@ public enum TelemetryDetail
     /// </summary>
     LiveSensors = 2 | Thermals,
 
-    /// <summary>SSD health, refreshed every 30 s.</summary>
+    /// <summary>SSD health, read in full every 30 s, with the temperatures refreshed every 4 s in between.</summary>
     StorageHealth = 4,
 }
 
@@ -58,6 +58,7 @@ public sealed class AppRuntimeHost : IDisposable
     private readonly Func<HardwareResult<BatteryTelemetry>> _readBatteryTelemetry;
     private readonly Func<CpuTelemetry> _readCpuTelemetry;
     private readonly Func<IReadOnlyList<NvmeSmartSummary>> _readNvmeSmart;
+    private readonly Func<IReadOnlyList<NvmeSmartSummary>, IReadOnlyList<NvmeSmartSummary>> _refreshNvmeTemperatures;
     private readonly Func<HardwareResult<BatteryTelemetry>>? _readBatteryBasic;
     private readonly IGpuPowerStateReader _gpuPowerState;
     private readonly IAcerFirmwareSettings _firmwareSettings;
@@ -91,12 +92,20 @@ public sealed class AppRuntimeHost : IDisposable
     private int _gpuModeRefreshDue = 1;
     private long _nextThermalReadTick;
     private long _nextStorageReadTick;
+    private long _nextStorageTemperatureTick;
     private BatteryTelemetry? _lastFullBattery;
+
+    /// <summary>The telemetry tick's clock in milliseconds; tests move it on instead of waiting.</summary>
+    internal Func<long> TickClock { get; set; } = static () => Environment.TickCount64;
 
     private static readonly TimeSpan BackgroundPollInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan SharedThermalMaxAge = TimeSpan.FromMilliseconds(2500);
     private const int IdleThermalIntervalMs = 10_000;
     private const int StorageHealthIntervalMs = 30_000;
+
+    // Every other 2 s tick. SSD temperatures move several degrees within seconds of disk activity, and a health log
+    // read is one request to the drive; reading much more often could keep the drive out of its low-power states.
+    private const int StorageTemperatureIntervalMs = 3_500;
 
     /// <param name="laptopModel">
     /// Model read by the startup hardware check (<c>Win32_ComputerSystem.Model</c>). Picks the measured keyboard
@@ -160,7 +169,8 @@ public sealed class AppRuntimeHost : IDisposable
             isKeyDown: OverlayHotkey.IsKeyDownNow,
             frameRate: new EtwFrameRateMonitor(),
             firmwareInfo: WmiFirmwareInfoReader.Instance,
-            keyboardColorProfile: keyboardColorProfile)
+            keyboardColorProfile: keyboardColorProfile,
+            refreshNvmeTemperatures: BatterySmartMonitor.RefreshNvmeTemperatures)
     {
     }
 
@@ -199,7 +209,8 @@ public sealed class AppRuntimeHost : IDisposable
         Func<bool>? acerOpensOverlay = null,
         IFrameRateSource? frameRate = null,
         IFirmwareInfoReader? firmwareInfo = null,
-        KeyboardColorProfile? keyboardColorProfile = null)
+        KeyboardColorProfile? keyboardColorProfile = null,
+        Func<IReadOnlyList<NvmeSmartSummary>, IReadOnlyList<NvmeSmartSummary>>? refreshNvmeTemperatures = null)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _gamingWmi = gamingWmi ?? throw new ArgumentNullException(nameof(gamingWmi));
@@ -219,6 +230,7 @@ public sealed class AppRuntimeHost : IDisposable
         _readBatteryTelemetry = readBatteryTelemetry ?? (() => HardwareResult<BatteryTelemetry>.Fail(HardwareStatus.Unavailable));
         _readCpuTelemetry = readCpuTelemetry ?? (() => new CpuTelemetry(null, null));
         _readNvmeSmart = readNvmeSmart ?? (() => []);
+        _refreshNvmeTemperatures = refreshNvmeTemperatures ?? (drives => drives);
         _readBatteryBasic = readBatteryBasic;
         _gpuPowerState = gpuPowerState ?? UnknownGpuPowerStateReader.Instance;
         _firmwareSettings = firmwareSettings ?? UnavailableFirmwareSettings.Instance;
@@ -401,7 +413,8 @@ public sealed class AppRuntimeHost : IDisposable
             isKeyDown: OverlayHotkey.IsKeyDownNow,
             frameRate: sim.FrameRate,
             firmwareInfo: sim.FirmwareInfo,
-            keyboardColorProfile: KeyboardColorProfile.ForModel(sim.FirmwareInfo.Read().Value?.Model))
+            keyboardColorProfile: KeyboardColorProfile.ForModel(sim.FirmwareInfo.Read().Value?.Model),
+            refreshNvmeTemperatures: _ => sim.ReadNvmeSmart())
         {
             IsSimulated = true,
             ServiceBackupJsonPath = sim.ServiceBackupJsonPath,
@@ -827,7 +840,7 @@ public sealed class AppRuntimeHost : IDisposable
     {
         bool live = readEverything || Volatile.Read(ref _liveSensorDemand) > 0;
         bool storage = readEverything || Volatile.Read(ref _storageDemand) > 0;
-        long now = Environment.TickCount64;
+        long now = TickClock();
         LiveHardwareSnapshot previous;
         lock (_sync)
         {
@@ -888,6 +901,7 @@ public sealed class AppRuntimeHost : IDisposable
         if (storage && now >= Volatile.Read(ref _nextStorageReadTick))
         {
             Volatile.Write(ref _nextStorageReadTick, now + StorageHealthIntervalMs);
+            Volatile.Write(ref _nextStorageTemperatureTick, now + StorageTemperatureIntervalMs);
             try
             {
                 nvme = _readNvmeSmart();
@@ -895,6 +909,19 @@ public sealed class AppRuntimeHost : IDisposable
             catch
             {
                 // Ignore transient storage WMI errors.
+            }
+        }
+        else if (storage && nvme.Count > 0 && now >= Volatile.Read(ref _nextStorageTemperatureTick))
+        {
+            // Between the full reads, only the drives' health logs, for fresh temperatures.
+            Volatile.Write(ref _nextStorageTemperatureTick, now + StorageTemperatureIntervalMs);
+            try
+            {
+                nvme = _refreshNvmeTemperatures(nvme);
+            }
+            catch
+            {
+                // Keep the last readings.
             }
         }
 

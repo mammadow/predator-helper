@@ -120,6 +120,40 @@ public sealed class NvmeHealthLogTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void RefreshNvmeTemperatures_ReReadsEachLog_AndKeepsDrivesItCantRead()
+    {
+        NvmeSmartSummary[] drives =
+        [
+            new("Micron_3400_MTFDKBA1T0TFH", "0", true, 34, 7),
+            new("Samsung SSD 990 PRO 1TB", "1", true, 29, 1),
+            new("Other", "{not-a-disk-number}", true, 40, 3),
+        ];
+        var asked = new List<int>();
+
+        IReadOnlyList<NvmeSmartSummary> refreshed = BatterySmartMonitor.RefreshNvmeTemperatures(drives, disk =>
+        {
+            asked.Add(disk);
+            return disk == 0
+                ? HardwareResult<NvmeHealthLog>.Ok(new NvmeHealthLog(CriticalWarning: 0x01, TemperatureC: 56, PercentageUsed: 8))
+                : HardwareResult<NvmeHealthLog>.Fail(HardwareStatus.Unavailable, "no log");
+        });
+
+        Assert.Equal([0, 1], asked);
+        Assert.Equal(new NvmeSmartSummary("Micron_3400_MTFDKBA1T0TFH", "0", false, 56, 8), refreshed[0]);
+        Assert.Equal(drives[1], refreshed[1]);
+        Assert.Equal(drives[2], refreshed[2]);
+    }
+
+    [Theory]
+    [InlineData(7, 93)]
+    [InlineData(0, 100)]
+    [InlineData(100, 0)]
+    [InlineData(130, 0)]
+    [InlineData(null, null)]
+    public void HealthPercent_IsWhatIsLeftOfTheRatedLife(int? used, int? health) =>
+        Assert.Equal(health, new NvmeSmartSummary("SSD", "0", true, 30, used).HealthPercent);
+
+    [Fact]
     public void Read_RejectsNegativeDiskNumbers()
     {
         Assert.Equal(HardwareStatus.InvalidArgument, NvmeHealthLogReader.Read(-1).Status);

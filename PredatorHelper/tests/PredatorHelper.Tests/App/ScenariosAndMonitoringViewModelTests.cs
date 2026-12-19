@@ -83,6 +83,8 @@ public sealed class ScenariosAndMonitoringViewModelTests
         Assert.Equal("Not available", vm.CpuWattsText);
         Assert.Equal(2, vm.NvmeDrives.Count);
         Assert.Contains("Micron 3400 1TB", vm.NvmeDrives[0].Model);
+        Assert.Equal("99% health", vm.NvmeDrives[0].LifeText);
+        Assert.Equal("100% health", vm.NvmeDrives[1].LifeText);
         Assert.Contains("13.3%", vm.BatteryWearText);
         Assert.Contains("207", vm.BatteryCycleCountText);
 
@@ -197,6 +199,7 @@ public sealed class ScenariosAndMonitoringViewModelTests
 
         Assert.True(vm.OverlayHotkeyEnabled);
         Assert.True(vm.OverlayShowFps);
+        Assert.False(vm.OverlayShowSsd);
         Assert.Equal(OverlayCorner.TopLeft, vm.OverlayCorner);
         Assert.Equal(85, vm.OverlayOpacityPercent);
         Assert.Equal(string.Empty, vm.OverlayNote);
@@ -209,6 +212,7 @@ public sealed class ScenariosAndMonitoringViewModelTests
 
         vm.OverlayHotkeyEnabled = false;
         vm.OverlayShowFps = false;
+        vm.OverlayShowSsd = true;
         vm.OverlayCorner = OverlayCorner.BottomRight;
         vm.OverlayOpacityPercent = 20;
         Assert.Equal(40, vm.OverlayOpacityPercent);
@@ -220,6 +224,7 @@ public sealed class ScenariosAndMonitoringViewModelTests
         GlobalHardwareConfig saved = rig.ConfigStore.Load().Config.Global;
         Assert.False(saved.OverlayHotkeyEnabled);
         Assert.False(saved.OverlayShowFps);
+        Assert.True(saved.OverlayShowSsd);
         Assert.Equal(OverlayCorner.BottomRight, saved.OverlayCorner);
         Assert.Equal(40, saved.OverlayOpacityPercent);
         Assert.Equal(OverlayLayout.Compact, saved.OverlayLayout);

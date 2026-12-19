@@ -10,7 +10,8 @@ using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.App.ViewModels;
 
-public sealed record NvmeDriveItem(string Model, string DeviceId, bool IsHealthy, string HealthText, string TempText, string WearText);
+/// <param name="LifeText">Life left, for example "93% health" (100 minus the drive's percentage used).</param>
+public sealed record NvmeDriveItem(string Model, string DeviceId, bool IsHealthy, string HealthText, string TempText, string LifeText);
 
 public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmingViewModel
 {
@@ -320,7 +321,7 @@ public sealed class MonitoringViewModel : ViewModelBase, IDisposable, IConfirmin
                 d.Healthy,
                 d.Healthy ? "Healthy" : "Warning",
                 d.TemperatureC is int t ? $"{t} °C" : "-- °C",
-                d.WearPercent is int w ? $"{w}% used" : "--%"));
+                d.HealthPercent is int health ? $"{health}% health" : "--% health"));
         }
     }
 

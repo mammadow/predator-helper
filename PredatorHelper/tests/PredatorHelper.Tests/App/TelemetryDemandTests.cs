@@ -98,6 +98,55 @@ public class TelemetryDemandTests
     }
 
     [Fact]
+    public void StorageHealthLease_RefreshesTemperaturesEvery4Seconds_BetweenFullReads()
+    {
+        using var rig = new AppTestRig();
+        long clock = 1_000_000;
+        rig.Host.TickClock = () => clock;
+        rig.NvmeRefreshedTemperatureC = 61;
+        using IDisposable lease = rig.Host.RequestTelemetryDetail(TelemetryDetail.StorageHealth);
+
+        LiveHardwareSnapshot first = rig.Host.RefreshTelemetry(readEverything: false);
+        Assert.Equal((1, 0), (rig.NvmeReads, rig.NvmeTemperatureReads));
+        Assert.Equal(54, first.NvmeDrives[0].TemperatureC);
+
+        clock += 2_000;
+        _ = rig.Host.RefreshTelemetry(readEverything: false);
+        Assert.Equal(0, rig.NvmeTemperatureReads);
+
+        clock += 2_000;
+        LiveHardwareSnapshot refreshed = rig.Host.RefreshTelemetry(readEverything: false);
+        Assert.Equal((1, 1), (rig.NvmeReads, rig.NvmeTemperatureReads));
+        Assert.All(refreshed.NvmeDrives, d => Assert.Equal(61, d.TemperatureC));
+        Assert.Equal("Samsung SSD 990 PRO 1TB", refreshed.NvmeDrives[1].Model);
+
+        // The full read comes back every 30 s and puts the temperature refresh off again.
+        clock += 26_000;
+        _ = rig.Host.RefreshTelemetry(readEverything: false);
+        Assert.Equal((2, 1), (rig.NvmeReads, rig.NvmeTemperatureReads));
+        clock += 2_000;
+        _ = rig.Host.RefreshTelemetry(readEverything: false);
+        Assert.Equal((2, 1), (rig.NvmeReads, rig.NvmeTemperatureReads));
+    }
+
+    [Fact]
+    public void TemperatureRefresh_WaitsForAStorageLease()
+    {
+        using var rig = new AppTestRig();
+        long clock = 1_000_000;
+        rig.Host.TickClock = () => clock;
+        using (rig.Host.RequestTelemetryDetail(TelemetryDetail.StorageHealth))
+        {
+            _ = rig.Host.RefreshTelemetry(readEverything: false);
+        }
+
+        clock += 10_000;
+        _ = rig.Host.RefreshTelemetry(readEverything: false);
+
+        Assert.Equal((1, 0), (rig.NvmeReads, rig.NvmeTemperatureReads));
+    }
+
+    [Fact]
     public void ThermalsLease_ReadsBiosSensorsEveryTick()
     {
         using var rig = new AppTestRig();

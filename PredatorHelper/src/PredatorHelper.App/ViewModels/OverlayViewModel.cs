@@ -8,10 +8,14 @@ using PredatorHelper.Core.Services;
 
 namespace PredatorHelper.App.ViewModels;
 
+/// <summary>One SSD on the overlay: its temperature and a short name, for example "54°" and "Micron 3400".</summary>
+public sealed record OverlaySsdRow(string TempText, int? TempC, string Name);
+
 /// <summary>
-/// The in-game overlay's readings: mode, CPU, GPU, memory, fans and the frame rate of the game in front. Sensors are
-/// read only while the overlay is shown (it holds a telemetry lease then), and the NVIDIA GPU is read only when it's
-/// already awake, so a hidden overlay costs nothing.
+/// The in-game overlay's readings: mode, CPU, GPU, memory, fans, optionally the SSDs, and the frame rate of the game in
+/// front. Sensors are read only while the overlay is shown (it holds a telemetry lease then; the SSDs get one of their
+/// own while they're turned on), and the NVIDIA GPU is read only when it's already awake, so a hidden overlay costs
+/// nothing.
 /// </summary>
 public sealed class OverlayViewModel : ViewModelBase, IDisposable
 {
@@ -20,6 +24,7 @@ public sealed class OverlayViewModel : ViewModelBase, IDisposable
     private readonly Func<MemoryUsage?> _readMemory;
     private readonly Action<Action> _marshalToUi;
     private IDisposable? _lease;
+    private IDisposable? _storageLease;
     private bool _disposed;
     private bool _fpsUnavailable;
 
@@ -42,6 +47,10 @@ public sealed class OverlayViewModel : ViewModelBase, IDisposable
     private OverlayLayout _layout = OverlayLayout.Full;
     private double _scale = 1.0;
     private bool _showFps = true;
+    private bool _showSsd;
+    private IReadOnlyList<OverlaySsdRow> _ssdRows = [];
+    private string _ssdHottestText = "--";
+    private int? _ssdHottestC;
     private double _cardOpacity = GlobalHardwareConfig.DefaultOverlayOpacityPercent / 100.0;
     private OverlayCorner _corner = OverlayCorner.TopLeft;
 
@@ -102,6 +111,16 @@ public sealed class OverlayViewModel : ViewModelBase, IDisposable
     /// <summary>How much bigger or smaller than normal the card is drawn.</summary>
     public double Scale { get => _scale; private set => SetProperty(ref _scale, value); }
     public bool ShowFps { get => _showFps; private set => SetProperty(ref _showFps, value); }
+
+    /// <summary>Whether the SSD rows show; their temperatures are read every 4 s while they do.</summary>
+    public bool ShowSsd { get => _showSsd; private set => SetProperty(ref _showSsd, value); }
+
+    /// <summary>One row per NVMe drive for the full card; empty while <see cref="ShowSsd"/> is off.</summary>
+    public IReadOnlyList<OverlaySsdRow> SsdRows { get => _ssdRows; private set => SetProperty(ref _ssdRows, value); }
+
+    /// <summary>The hottest drive's temperature, for the compact strip.</summary>
+    public string SsdHottestText { get => _ssdHottestText; private set => SetProperty(ref _ssdHottestText, value); }
+    public int? SsdHottestC { get => _ssdHottestC; private set => SetProperty(ref _ssdHottestC, value); }
     public double CardOpacity { get => _cardOpacity; private set => SetProperty(ref _cardOpacity, value); }
     public OverlayCorner Corner { get => _corner; private set => SetProperty(ref _corner, value); }
 
@@ -132,6 +151,8 @@ public sealed class OverlayViewModel : ViewModelBase, IDisposable
 
         _host.TelemetryUpdated -= OnTelemetryUpdated;
         _host.ConfigChanged -= OnConfigChanged;
+        _storageLease?.Dispose();
+        _storageLease = null;
         _lease.Dispose();
         _lease = null;
         _host.FrameRate.Stop();
@@ -208,6 +229,32 @@ public sealed class OverlayViewModel : ViewModelBase, IDisposable
         FansText = thermal is { } fans
             ? $"{fans.CpuFanRpm?.ToString(CultureInfo.InvariantCulture) ?? "--"} · {fans.GpuFanRpm?.ToString(CultureInfo.InvariantCulture) ?? "--"} RPM"
             : "--";
+
+        ApplySsds(snap.NvmeDrives);
+    }
+
+    /// <summary>
+    /// A drive model cut to its first two words, so it fits beside the temperature: "Micron_3400_MTFDKBA1T0TFH" gives
+    /// "Micron 3400" and "Samsung SSD 990 PRO 1TB" gives "Samsung 990".
+    /// </summary>
+    internal static string ShortDriveName(string? model)
+    {
+        string[] words = (model ?? string.Empty)
+            .Replace('_', ' ')
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(w => !w.Equals("SSD", StringComparison.OrdinalIgnoreCase) && !w.StartsWith('('))
+            .Take(2)
+            .ToArray();
+        return words.Length > 0 ? string.Join(' ', words) : "SSD";
+    }
+
+    internal static OverlaySsdRow ToSsdRow(NvmeSmartSummary drive)
+    {
+        string name = ShortDriveName(drive.Model);
+        return new OverlaySsdRow(
+            drive.TemperatureC is int t ? $"{t}°" : "--",
+            drive.TemperatureC,
+            drive.Healthy ? name : $"{name} · warning");
     }
 
     /// <summary>"64% · 42 W" from the battery's charge and discharge rate.</summary>
@@ -278,6 +325,42 @@ public sealed class OverlayViewModel : ViewModelBase, IDisposable
             Fps = null;
             FrameText = "--";
         }
+
+        bool showSsd = global.OverlayShowSsd;
+        if (showSsd != ShowSsd)
+        {
+            ShowSsd = showSsd;
+            ApplySsds(_host.CurrentTelemetry.NvmeDrives);
+        }
+
+        // SSD health is read only while something shows it, so hold that lease only while the rows are on.
+        if (_lease is not null && showSsd && _storageLease is null)
+        {
+            _storageLease = _host.RequestTelemetryDetail(TelemetryDetail.StorageHealth);
+        }
+        else if (!showSsd && _storageLease is not null)
+        {
+            _storageLease.Dispose();
+            _storageLease = null;
+        }
+    }
+
+    private void ApplySsds(IReadOnlyList<NvmeSmartSummary>? drives)
+    {
+        IReadOnlyList<OverlaySsdRow> rows = !ShowSsd
+            ? []
+            : drives is { Count: > 0 }
+                ? [.. drives.Select(ToSsdRow)]
+                : [new OverlaySsdRow("--", null, string.Empty)];
+
+        // Telemetry arrives every second; only hand the card new rows when something on them changed.
+        if (!rows.SequenceEqual(SsdRows))
+        {
+            SsdRows = rows;
+        }
+
+        SsdHottestC = rows.Max(r => r.TempC);
+        SsdHottestText = SsdHottestC is int hottest ? $"{hottest}°" : "--";
     }
 
     private void OnTelemetryUpdated(LiveHardwareSnapshot snap) => _marshalToUi(() =>

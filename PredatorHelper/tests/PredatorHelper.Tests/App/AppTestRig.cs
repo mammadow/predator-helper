@@ -53,6 +53,12 @@ internal sealed class AppTestRig : IDisposable
     public StubGpuPowerStateReader GpuPower { get; } = new();
     public int CpuReads { get; private set; }
     public int NvmeReads { get; private set; }
+
+    /// <summary>Temperature-only refreshes from the drives' health logs, between full reads.</summary>
+    public int NvmeTemperatureReads { get; private set; }
+
+    /// <summary>What a temperature-only refresh reads; null keeps the drives as they are.</summary>
+    public int? NvmeRefreshedTemperatureC { get; set; }
     public int BatteryFullReads { get; private set; }
     public int BatteryBasicReads { get; private set; }
 
@@ -116,7 +122,12 @@ internal sealed class AppTestRig : IDisposable
             isKeyDown: vk => HeldKeys.Contains(vk),
             acerOpensOverlay: () => AcerOpensOverlay,
             frameRate: FrameRate,
-            keyboardColorProfile: keyboardColorProfile);
+            keyboardColorProfile: keyboardColorProfile,
+            refreshNvmeTemperatures: drives =>
+            {
+                NvmeTemperatureReads++;
+                return NvmeRefreshedTemperatureC is int t ? [.. drives.Select(d => d with { TemperatureC = t })] : drives;
+            });
     }
 
     /// <summary>Frame counting in memory: rates per process id, and whether starting fails like it does without admin.</summary>
